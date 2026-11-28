@@ -5,7 +5,7 @@
 using microros_stm32h723_bridge::MotorModeGate;
 using namespace std::chrono_literals;
 
-int main()
+static void check_protocol(uint8_t version)
 {
   const auto now = MotorModeGate::Clock::now();
   MotorModeGate legacy;
@@ -15,7 +15,7 @@ int main()
   assert(!legacy.allows_mit(0x7f, false, now, 1s));
 
   MotorModeGate::Snapshot status;
-  status.protocol_version = 2;
+  status.protocol_version = version;
   status.boot_id = 12;
   status.source_stamp = 100;
   status.control_epoch = 3;
@@ -42,7 +42,7 @@ int main()
   changed = status; changed.operation_state = 1; reject(changed);
   changed = status; changed.error_code = 12; reject(changed);
   changed = status; changed.fault_code = 11; reject(changed);
-  changed = status; changed.protocol_version = 3; reject(changed);
+  changed = status; changed.protocol_version = 4; reject(changed);
   changed = status; changed.boot_id = 0; reject(changed);
   changed = status; changed.source_stamp = 0; reject(changed);
   changed = status; changed.control_epoch = 0; reject(changed);
@@ -108,4 +108,10 @@ int main()
   status.enabled_joint_mask = 0; status.mode = 0; status.source_stamp++;
   stop.observe(status, now);
   assert(!stop.confirms_disable(10, 12, now, 1s));
+}
+
+int main()
+{
+  check_protocol(2);
+  check_protocol(3);
 }

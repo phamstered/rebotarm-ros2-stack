@@ -1,3 +1,5 @@
+# Protocol version 3 additionally accepts action=5 (RECOVER), control_mode=0, lease_id=0.
+# Same wire layout; recovery is implemented by the paired executor firmware.
 # One bounded MCU service. CONFIGURE is asynchronous; response is admission only.
 uint8 CONFIGURE=1
 uint8 ACQUIRE=2

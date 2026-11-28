@@ -97,3 +97,12 @@ colcon test-result --verbose
 
 寄存器能否在失能时写入、POS_VEL HOLD 的速度/方向/单位、真实 watchdog 和输出关闭效果，
 仍需 executor 按实际电机型号验收。没有这些证据时固件应保持该轴 POS_VEL 能力关闭。
+
+
+## 协议版本 3 的故障恢复兼容
+
+配套 executor 固件用 `MotorControlStatus.protocol_version=3` 声明显式清驱动故障能力；ROS 消息和服务的序列化字段布局不变。MicroRosSystem 同时接受版本 2 和 3，未知版本仍拒绝。版本 3 不放宽新鲜度、boot/epoch、MIT 模式、owner/lease、故障和失能反馈门禁。
+
+清故障由 Rebotarm Debug Desk 的 Motor 页面通过 Bridge 发起现有 MotorControl 服务 `action=5`，不是由 ros2_control 自动执行。恢复中有 switching/owner 或故障时，硬件插件仍禁止运动；成功后也不会自动恢复此前已锁存停止的生命周期。用户需先在 Motor 恢复整组 MIT、确认无故障并释放控制权，再明确重新激活 Controller。
+
+升级时先更新本 ROS 硬件插件及桌面/Bridge，再烧录协议版本 3 固件。旧插件会拒绝版本 3 状态。固件 clear-error 事务及现场确认要求见配套 executor 与 debug-desk 文档；此兼容改动不改变限位、速度、增益或任何电机参数。
