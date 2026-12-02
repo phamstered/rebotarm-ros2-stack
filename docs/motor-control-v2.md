@@ -106,3 +106,11 @@ colcon test-result --verbose
 清故障由 Rebotarm Debug Desk 的 Motor 页面通过 Bridge 发起现有 MotorControl 服务 `action=5`，不是由 ros2_control 自动执行。恢复中有 switching/owner 或故障时，硬件插件仍禁止运动；成功后也不会自动恢复此前已锁存停止的生命周期。用户需先在 Motor 恢复整组 MIT、确认无故障并释放控制权，再明确重新激活 Controller。
 
 升级时先更新本 ROS 硬件插件及桌面/Bridge，再烧录协议版本 3 固件。旧插件会拒绝版本 3 状态。固件 clear-error 事务及现场确认要求见配套 executor 与 debug-desk 文档；此兼容改动不改变限位、速度、增益或任何电机参数。
+
+## MIT 单轴与部分轴控制（协议 v4）
+
+新增 `microros_stm32h723_bridge/msg/JointCommandMasked`，发布到 `/stm32/joint_commands_masked`。字段与旧 MIT `JointCommand` 相同，另有 `uint32 active_joint_mask`，bit 0–6 对应 joint1–joint7。非 DISABLE 帧的掩码必须非零且为固件可用轴的子集；未选中轴的 position/velocity/kp/kd/effort 全部为零。零目标位置仍可使能选中轴。
+
+配套协议 v4 固件仅向选中轴发送使能与控制帧，通信超时 HOLD 保留原掩码。改变掩码或从旧 MIT Topic 接管，须先完成显式 DISABLE 并读回确认；不支持运行中扩展使能范围。全局 DISABLE 与故障保护保持有效。`MotorControlStatus` 的线格式不变，版本为 4；MIT 运行/HOLD 时 selected_joint_mask 报告已接收掩码，不代表 POS_VEL 租约。
+
+旧 `JointCommand` 与 `/stm32/joint_commands` 保持原有整组语义，供现有 ros2_control Controller 使用，不能用清零未选中通道来替代关节掩码。桌面 Bridge 对旧固件拒绝部分轴 MIT，不会回退到整组使能。部署必须同时更新消息包、Bridge 与 MCU 固件。

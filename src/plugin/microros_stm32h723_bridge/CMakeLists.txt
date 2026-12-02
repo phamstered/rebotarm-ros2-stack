@@ -40,6 +40,7 @@ find_package(yaml-cpp REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/JointCommand.msg"
+  "msg/JointCommandMasked.msg"
   "msg/HardwareStatus.msg"
   "msg/JointCommandV2.msg"
   "msg/MotorControlStatus.msg"

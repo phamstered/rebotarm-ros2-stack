@@ -54,7 +54,7 @@ public:
       if (next.boot_id == retired_boots_[index]) {return false;}
     }
     // Version 3 adds explicit drive recovery without changing this status layout.
-    if ((next.protocol_version != 2 && next.protocol_version != 3) || next.boot_id == 0 || next.source_stamp == 0 ||
+    if ((next.protocol_version != 2 && next.protocol_version != 3 && next.protocol_version != 4) || next.boot_id == 0 || next.source_stamp == 0 ||
       next.control_epoch == 0 || next.operation_state > 4)
     {
       valid_ = false;
