@@ -1,0 +1,68 @@
+#include <cassert>
+#include <limits>
+#include "microros_stm32h723_bridge/trajectory_drive.hpp"
+using namespace microros_stm32h723_bridge;
+using namespace std::chrono_literals;
+int main()
+{
+  const auto now = MotorModeGate::Clock::now();
+  MotorModeGate::Snapshot status;
+  status.protocol_version = 4; status.boot_id = 11; status.control_epoch = 3;
+  status.source_stamp = 100; status.owner_source_id = 27; status.lease_id = 5;
+  status.selected_joint_mask = 0x41; status.verified_joint_mask = 0x7f;
+  status.pos_vel_supported_mask = 0x7f; status.control_modes.fill(2);
+  status.position_min.fill(-3); status.position_max.fill(3); status.velocity_limit_max.fill(1);
+  MotorModeGate gate;
+  gate.observe(status, now);
+  auto allowed = [&](MotorModeGate & g) {return g.allows_pos_vel(0x41, 27, 5, 11, 3, now, 1s);};
+  assert(allowed(gate));
+  assert(!gate.allows_pos_vel(0x41, 27, 5, 11, 3, now + 1s, 1s));
+  assert(!gate.allows_pos_vel(0x41, 27, 0, 11, 3, now, 1s));
+  assert(!gate.allows_pos_vel(1, 27, 5, 11, 3, now, 1s));
+  const auto rejects = [&](MotorModeGate::Snapshot changed) {
+      MotorModeGate other; other.observe(changed, now); assert(!allowed(other));
+    };
+  auto c = status; c.boot_id++; rejects(c);
+  c = status; c.control_epoch++; rejects(c);
+  c = status; c.owner_source_id++; rejects(c);
+  c = status; c.lease_id++; rejects(c);
+  c = status; c.control_modes[6] = 1; rejects(c);
+  c = status; c.enabled_joint_mask = 2; rejects(c);
+  c = status; c.selected_joint_mask = 1; rejects(c);
+  c = status; c.pos_vel_supported_mask = 1; rejects(c);
+  c = status; c.verified_joint_mask = 1; rejects(c);
+  c = status; c.switching = true; rejects(c);
+  c = status; c.fault_code = 11; rejects(c);
+  c = status; c.error_code = 12; rejects(c);
+  c = status; c.operation_state = 1; rejects(c);
+
+  TrajectoryDrive::Values q{}, dq{}, effort{}, scale{}, offset{}, lo{}, hi{}, cap{};
+  scale.fill(1); lo.fill(-2.8); hi.fill(2.8); cap.fill(.2);
+  // Calibrated prismatic gripper: metres -> motor rad, negative direction.
+  scale[6] = -.01; offset[6] = .02; lo[6] = 0; hi[6] = .05; cap[6] = .002;
+  q[0] = -.3; dq[0] = -.1; q[6] = .03; dq[6] = -.001;
+  TrajectoryDrive::PosVelFrame frame;
+  std::string error;
+  const auto encode = [&] {return TrajectoryDrive::encode_pos_vel(
+      0x41, q, dq, effort, scale, offset, lo, hi, cap, status, frame, error);};
+  assert(encode());
+  assert(std::abs(frame.position[0] + .3F) < 1e-6F);
+  assert(std::abs(frame.position[6] + 1.F) < 1e-6F);
+  assert(std::abs(frame.velocity_limit[6] - .2F) < 1e-6F);
+  for (std::size_t i = 1; i < 6; ++i) {
+    assert(frame.position[i] == 0 && frame.velocity_limit[i] == 0);
+  }
+  dq.fill(0); assert(encode()); assert(frame.velocity_limit[0] > 0); // Arrival still holds.
+  q[0] = -2.8; status.position_min[0] = -2.8F;
+  assert(encode()); // Same on-wire float32 endpoint, not a false precision rejection.
+  q[0] = -2.81; assert(!encode()); q[0] = 0;
+  effort[0] = .1; assert(!encode()); effort[0] = 0;
+  dq[0] = .21; assert(!encode()); dq[0] = 0;
+  cap[6] = .02; assert(!encode()); cap[6] = .002;
+  scale[6] = 0; assert(!encode()); scale[6] = -.01;
+  q[6] = std::numeric_limits<double>::quiet_NaN(); assert(!encode());
+  for (std::size_t i = 0; i < 7; ++i) {
+    assert(frame.position[i] == 0 && frame.velocity_limit[i] == 0);
+  }
+  assert(!error.empty());
+}

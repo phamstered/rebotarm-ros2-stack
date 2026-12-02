@@ -16,7 +16,11 @@
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "microros_stm32h723_bridge/msg/hardware_status.hpp"
 #include "microros_stm32h723_bridge/msg/joint_command.hpp"
+#include "microros_stm32h723_bridge/msg/joint_command_v2.hpp"
+#include "microros_stm32h723_bridge/msg/joint_command_masked.hpp"
+#include "microros_stm32h723_bridge/trajectory_drive.hpp"
 #include "microros_stm32h723_bridge/msg/motor_control_status.hpp"
+#include "microros_stm32h723_bridge/srv/motor_control.hpp"
 #include "microros_stm32h723_bridge/motor_mode_gate.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -75,8 +79,14 @@ private:
   void status_callback(const msg::HardwareStatus::SharedPtr message);
   void motor_control_callback(const msg::MotorControlStatus::SharedPtr message);
   bool motor_control_ready();
+  bool activate_managed_drive();
+  bool drive_ready_locked();
+  bool publish_pos_vel(const std::array<double, kJointCount> & targets);
   void inhibit_motion(const char * reason);
   void request_safe_stop(
+    const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
+    std::shared_ptr<std_srvs::srv::Trigger::Response> response);
+  void request_hold(
     const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
     std::shared_ptr<std_srvs::srv::Trigger::Response> response);
   void request_disable(
@@ -120,15 +130,20 @@ private:
   bool status_received_{false};  // Guarded by status_mutex_.
   std::mutex motor_control_mutex_;
   MotorModeGate motor_mode_gate_;
+  std::condition_variable motor_control_cv_;
   bool motor_boot_changed_{false};  // Guarded by motor_control_mutex_.
 
   std::shared_ptr<rclcpp::Node> node_;
   rclcpp::Publisher<msg::JointCommand>::SharedPtr command_publisher_;
+  rclcpp::Publisher<msg::JointCommandV2>::SharedPtr pos_vel_publisher_;
+  rclcpp::Publisher<msg::JointCommandMasked>::SharedPtr masked_mit_publisher_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr state_subscription_;
   rclcpp::Subscription<msg::HardwareStatus>::SharedPtr status_subscription_;
   rclcpp::Subscription<msg::MotorControlStatus>::SharedPtr motor_control_subscription_;
+  rclcpp::Client<srv::MotorControl>::SharedPtr motor_control_client_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr safe_stop_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr disable_service_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr hold_service_;
   std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
   std::thread executor_thread_;
 
@@ -136,6 +151,7 @@ private:
   std::vector<std::size_t> configured_protocol_indices_;
   std::atomic<uint8_t> command_mode_{msg::JointCommand::MODE_HOLD};
   std::atomic<bool> active_{false};
+  std::atomic<bool> activation_in_progress_{false};
   std::atomic<bool> required_joints_active_{false};
   std::atomic<bool> safe_stop_requested_{false};
   std::atomic<bool> disable_requested_{false};
@@ -145,12 +161,21 @@ private:
   std::chrono::steady_clock::time_point return_started_at_{};
   std::chrono::milliseconds state_timeout_{100};
   std::chrono::milliseconds activation_timeout_{3000};
+  std::chrono::milliseconds drive_activation_timeout_{10000};
   std::chrono::milliseconds return_duration_{3000};
   uint32_t sequence_{0};
   uint32_t disable_sequence_{0};
   uint32_t required_joint_mask_{0x7FU};
   uint32_t configured_joint_mask_{0U};
   bool drag_teaching_{false};
+  bool pos_vel_drive_{false};
+  bool managed_drive_{false};
+  double pos_vel_raw_speed_cap_{0.2};
+  // Established only by the explicit activation transaction, never by readback alone.
+  uint64_t drive_source_id_{0};
+  uint64_t drive_boot_id_{0};
+  uint32_t drive_epoch_{0};
+  uint32_t drive_lease_id_{0};
   double zero_tolerance_{0.03};
   std::string command_topic_{"/stm32/joint_commands"};
   std::string state_topic_{"/stm32/joint_states"};

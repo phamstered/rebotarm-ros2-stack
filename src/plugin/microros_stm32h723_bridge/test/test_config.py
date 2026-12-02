@@ -467,3 +467,56 @@ def test_gazebo_keeps_its_independent_controller_and_publication_rates():
         params = config[name]['ros__parameters']
         assert params['state_publish_rate'] == 200.0
         assert params['action_monitor_rate'] == 50.0
+
+
+def test_managed_trajectory_launch_rejects_incompatible_controllers():
+    # Exercise the same validation called before launching any process.
+    import importlib.util
+    from launch import LaunchContext
+    path = PACKAGE_ROOT / 'launch' / 'stm32h723_arm.launch.py'
+    spec = importlib.util.spec_from_file_location('trajectory_launch', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def validate(**changes):
+        context = LaunchContext()
+        context.launch_configurations.update({
+            'trajectory_drive_mode': 'POS_VEL',
+            'position_controller': 'trajectory',
+            'enable_gravity_controller': 'false',
+            'enable_joint4_calibration': 'false',
+            'pos_vel_velocity_limit': '0.2',
+            **changes,
+        })
+        return module.validate_trajectory_drive(context)
+
+    import pytest
+    assert validate() == []
+    assert validate(trajectory_drive_mode='MIT', enable_gravity_controller='true') == []
+    for changes in (
+        {'enable_gravity_controller': 'true'},
+        {'enable_joint4_calibration': 'true'},
+        {'position_controller': 'teleop'},
+        {'position_controller': 'teaching'},
+        {'trajectory_drive_mode': 'invalid'},
+        {'pos_vel_velocity_limit': 'nan'},
+        {'pos_vel_velocity_limit': '-0.1'},
+        {'pos_vel_velocity_limit': '0'},
+    ):
+        with pytest.raises(ValueError):
+            validate(**changes)
+
+
+def test_xacro_passes_selected_drive_and_motor_speed_to_hardware():
+    import xacro
+    for filename in ('rebotarm.arm.micro_ros.xacro', 'rebotarm.micro_ros.xacro'):
+        for mode in ('legacy', 'MIT', 'POS_VEL'):
+            xml = xacro.process_file(str(PACKAGE_ROOT / 'urdf' / filename), mappings={
+                'trajectory_drive_mode': mode,
+                'pos_vel_velocity_limit': '0.17',
+            }).toxml()
+            root = ET.fromstring(xml)
+            hardware = root.find('./ros2_control/hardware')
+            values = {item.attrib['name']: item.text for item in hardware.findall('param')}
+            assert values['trajectory_drive_mode'] == mode
+            assert float(values['pos_vel_velocity_limit']) == 0.17

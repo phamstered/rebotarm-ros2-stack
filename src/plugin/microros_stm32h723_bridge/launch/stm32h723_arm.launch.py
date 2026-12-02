@@ -1,5 +1,7 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+import math
+
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import (
     Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution,
@@ -7,6 +9,23 @@ from launch.substitutions import (
 )
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+
+
+def validate_trajectory_drive(context):
+    drive = LaunchConfiguration('trajectory_drive_mode').perform(context)
+    position = LaunchConfiguration('position_controller').perform(context)
+    gravity = LaunchConfiguration('enable_gravity_controller').perform(context).lower() == 'true'
+    calibration = LaunchConfiguration('enable_joint4_calibration').perform(context).lower() == 'true'
+    speed = float(LaunchConfiguration('pos_vel_velocity_limit').perform(context))
+    if drive not in ('legacy', 'MIT', 'POS_VEL'):
+        raise ValueError('Unknown trajectory_drive_mode')
+    if drive != 'legacy' and position != 'trajectory':
+        raise ValueError('Managed drive selection requires position_controller=trajectory')
+    if drive == 'POS_VEL' and (gravity or calibration):
+        raise ValueError('POS_VEL cannot run gravity/effort or joint4 calibration controllers')
+    if not math.isfinite(speed) or speed <= 0:
+        raise ValueError('POS_VEL speed limit must be finite and positive (motor rad/s)')
+    return []
 
 
 def generate_launch_description():
@@ -79,6 +98,8 @@ def generate_launch_description():
             FindExecutable(name='xacro'), ' ', xacro_file,
             ' gains_file:=', gains_file,
             ' enable_gripper:=', enable_gripper,
+            ' trajectory_drive_mode:=', LaunchConfiguration('trajectory_drive_mode'),
+            ' pos_vel_velocity_limit:=', LaunchConfiguration('pos_vel_velocity_limit'),
             ' require_motor_control_status:=', LaunchConfiguration('require_motor_control_status'),
             ' drag_teaching:=', PythonExpression(["'true' if '", position_controller, "' == 'teaching' else 'false'"]),
         ])
@@ -125,6 +146,13 @@ def generate_launch_description():
                 'Publish STM32 feedback and robot description without '
                 'starting ros2_control or command controllers.'),
         ),
+        DeclareLaunchArgument(
+            'trajectory_drive_mode', default_value='legacy', choices=['legacy', 'MIT', 'POS_VEL'],
+            description='Explicit managed trajectory drive; requires prior verified DISABLE.'),
+        DeclareLaunchArgument(
+            'pos_vel_velocity_limit', default_value='0.2',
+            description='Positive motor-side POS_VEL speed cap in rad/s, including gripper motor.'),
+        OpaqueFunction(function=validate_trajectory_drive),
         Node(
             package='controller_manager',
             executable='ros2_control_node',

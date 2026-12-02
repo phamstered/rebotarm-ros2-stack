@@ -53,6 +53,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 set(HARDWARE_LIBRARY ${PROJECT_NAME}_hardware)
 add_library(${HARDWARE_LIBRARY} SHARED
   src/micro_ros_system.cpp
+  src/drive_activation.cpp
   src/plugin_export.cpp
 )
 target_include_directories(${HARDWARE_LIBRARY} PUBLIC
@@ -151,6 +152,10 @@ install(FILES scripts/feedback_clock.py scripts/teaching_core.py scripts/motor_c
   DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
+  add_executable(test_trajectory_drive test/test_trajectory_drive.cpp)
+  target_include_directories(test_trajectory_drive PRIVATE include)
+  target_compile_options(test_trajectory_drive PRIVATE -UNDEBUG)
+  add_test(NAME trajectory_drive COMMAND test_trajectory_drive)
   add_executable(test_motor_mode_gate test/test_motor_mode_gate.cpp)
   target_include_directories(test_motor_mode_gate PRIVATE include)
   target_compile_options(test_motor_mode_gate PRIVATE -UNDEBUG)
@@ -173,6 +178,11 @@ if(BUILD_TESTING)
   target_compile_definitions(test_stop_lifecycle PRIVATE
     TEACHING_GAINS_FILE="${CMAKE_CURRENT_SOURCE_DIR}/config/teaching_mit_gains.yaml")
   ament_target_dependencies(test_stop_lifecycle hardware_interface rclcpp rclcpp_lifecycle sensor_msgs std_srvs)
+  ament_add_gtest(test_drive_activation test/test_drive_activation.cpp
+    ENV ROS_DOMAIN_ID=217 ROS_LOCALHOST_ONLY=1 TIMEOUT 30)
+  target_include_directories(test_drive_activation PRIVATE include)
+  target_link_libraries(test_drive_activation ${HARDWARE_LIBRARY} "${cpp_typesupport_target}")
+  ament_target_dependencies(test_drive_activation hardware_interface rclcpp rclcpp_lifecycle sensor_msgs std_srvs)
   ament_add_gtest(test_gravity_identification_fit test/test_gravity_identification_fit.cpp)
   target_include_directories(test_gravity_identification_fit PRIVATE include)
 endif()

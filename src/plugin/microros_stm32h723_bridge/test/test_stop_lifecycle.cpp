@@ -37,6 +37,33 @@ struct MicroRosSystemTestAccess
     system.return_gains_.kd.fill(1.0);
   }
 
+  static void pos_vel(MicroRosSystem & system)
+  {
+    system.pos_vel_drive_ = true; system.managed_drive_ = true;
+    system.required_joint_mask_ = system.configured_joint_mask_ = 0x41;
+    system.configured_protocol_indices_ = {0, 6};
+    system.joint_names_ = {"joint1", "gripper_finger_left_joint"};
+    system.drive_source_id_ = 9; system.drive_lease_id_ = 4;
+    system.drive_boot_id_ = 123; system.drive_epoch_ = 1;
+    system.pos_vel_publisher_ = system.node_->create_publisher<msg::JointCommandV2>(
+      "/robot_console_tests/trajectory_v2", rclcpp::QoS(100).best_effort());
+    system.command_effort_.fill(0);
+    system.command_velocity_.fill(0);
+    system.position_claimed_mask_.store(0x41);
+    system.velocity_claimed_mask_.store(0x41);
+    system.position_scales_[6] = -.01;
+    system.command_position_[6] = .01;
+    system.command_velocity_[6] = .001;
+    auto status = std::make_shared<msg::MotorControlStatus>();
+    status->protocol_version = 4; status->boot_id = 123; status->control_epoch = 1;
+    status->owner_source_id = 9; status->lease_id = 4;
+    status->selected_joint_mask = 0x41;
+    status->verified_joint_mask = status->pos_vel_supported_mask = 0x7f;
+    status->control_modes.fill(2); status->position_min.fill(-3); status->position_max.fill(3);
+    status->velocity_limit_max.fill(1); status->header.stamp = system.node_->now();
+    system.motor_control_callback(status);
+  }
+
   static void teaching(MicroRosSystem & system)
   {
     system.drag_teaching_ = true;
@@ -94,6 +121,15 @@ struct MicroRosSystemTestAccess
     system.request_disable(std::make_shared<std_srvs::srv::Trigger::Request>(), response);
     ASSERT_TRUE(response->success);
   }
+
+  static void request_hold(MicroRosSystem & system)
+  {
+    auto response = std::make_shared<std_srvs::srv::Trigger::Response>();
+    system.request_hold(std::make_shared<std_srvs::srv::Trigger::Request>(), response);
+    ASSERT_TRUE(response->success);
+    EXPECT_EQ(response->message.find("command publication inhibited"), 0U);
+  }
+  static void out_of_range(MicroRosSystem & system) {system.command_position_[0] = 4.0;}
 
   static void reject_inactive_disable(MicroRosSystem & system)
   {
@@ -255,6 +291,35 @@ TEST(MotorModeAdmission, TransientOwnershipChangeBetweenWritesStillInhibits)
   EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), before);
 }
 
+TEST(TrajectoryPosVel, ExplicitHoldStopsPublicationWithoutDisablingAndAllowsExplicitDisable)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::pos_vel(system);
+  MicroRosSystemTestAccess::write(system);
+  const auto sequence = MicroRosSystemTestAccess::sequence(system);
+  MicroRosSystemTestAccess::request_hold(system);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), sequence);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  MicroRosSystemTestAccess::disable(system);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_GT(MicroRosSystemTestAccess::sequence(system), sequence);
+  MicroRosSystemTestAccess::assert_disabled(system);
+}
+
+TEST(TrajectoryPosVel, OutOfRangeTargetIsRejectedInsteadOfSilentlyClamped)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::pos_vel(system);
+  MicroRosSystemTestAccess::out_of_range(system);
+  const auto sequence = MicroRosSystemTestAccess::sequence(system);
+  EXPECT_EQ(system.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01)), hardware_interface::return_type::ERROR);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), sequence);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+}
+
 TEST(MotorModeAdmission, StatusTimeoutLatchesAndRequiresVerifiedExplicitShutdownToReactivate)
 {
   MicroRosSystem system;
@@ -364,6 +429,43 @@ TEST(MotorModeAdmission, InhibitedPublisherEmitsNoFramesAndDoesNotDisturbPosVelH
     EXPECT_FLOAT_EQ(messages[0].kp[i], 0); EXPECT_FLOAT_EQ(messages[0].kd[i], 0);
     EXPECT_FLOAT_EQ(messages[0].effort[i], 0);
   }
+}
+
+TEST(TrajectoryPosVel, PublishesConvertedMaskedTargetsAndRejectsGravityClaims)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::pos_vel(system);
+  EXPECT_EQ(system.prepare_command_mode_switch({"joint1/effort"}, {}), hardware_interface::return_type::ERROR);
+  EXPECT_EQ(system.prepare_command_mode_switch({"joint1/position", "joint1/velocity"}, {}), hardware_interface::return_type::OK);
+  auto node = MicroRosSystemTestAccess::node(system);
+  std::vector<msg::JointCommandV2> messages;
+  auto sub = node->create_subscription<msg::JointCommandV2>(
+    "/robot_console_tests/trajectory_v2", rclcpp::QoS(100).best_effort(),
+    [&messages](const msg::JointCommandV2::SharedPtr value) {messages.push_back(*value);});
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (sub->get_publisher_count() == 0 && std::chrono::steady_clock::now() < deadline) {
+    rclcpp::spin_some(node); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_GT(sub->get_publisher_count(), 0U);
+  MicroRosSystemTestAccess::write(system);
+  while (messages.empty() && std::chrono::steady_clock::now() < deadline) {
+    rclcpp::spin_some(node); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].active_joint_mask, 0x41U);
+  EXPECT_EQ(messages[0].mode, msg::JointCommandV2::MODE_TRACK);
+  EXPECT_EQ(messages[0].source_id, 9U); EXPECT_EQ(messages[0].lease_id, 4U);
+  EXPECT_NEAR(messages[0].position[0], .2F, 1e-6);
+  EXPECT_NEAR(messages[0].position[6], -1.F, 1e-6);
+  EXPECT_NEAR(messages[0].velocity_limit[6], .2F, 1e-6);
+  for (unsigned i = 1; i < 6; ++i) {
+    EXPECT_EQ(messages[0].position[i], 0); EXPECT_EQ(messages[0].velocity_limit[i], 0);
+  }
+  MicroRosSystemTestAccess::effort(system, .1);
+  EXPECT_EQ(system.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01)), hardware_interface::return_type::ERROR);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 1U);
 }
 
 TEST(StopLifecycle, CompletedReturnRemainsDisabledAndSequencesAdvance)
