@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <limits>
+#include <cmath>
 #include <yaml-cpp/yaml.h>
 #include "microros_stm32h723_bridge/micro_ros_system.hpp"
 
@@ -138,6 +139,35 @@ struct MicroRosSystemTestAccess
     system.motor_control_callback(status);
   }
 
+  static void assert_inhibited(const MicroRosSystem & system)
+  {
+    EXPECT_TRUE(system.motion_inhibited_.load());
+    EXPECT_FALSE(system.disable_requested_.load());
+    EXPECT_EQ(system.disable_sequence_, 0U);
+  }
+  static void expire_status(MicroRosSystem & system)
+  {
+    system.motor_control_status_timeout_ = std::chrono::milliseconds(0);
+  }
+  static void fresh_status(MicroRosSystem & system)
+  {
+    system.motor_control_status_timeout_ = std::chrono::milliseconds(1000);
+    drive_status(system, 1);
+  }
+  static void feedback(MicroRosSystem & system, bool fresh)
+  {
+    system.feedback_.valid = true;
+    system.feedback_.received_at = std::chrono::steady_clock::now() -
+      (fresh ? std::chrono::seconds(0) : std::chrono::seconds(10));
+    system.required_joints_active_.store(true);
+  }
+  static void reject_safe_return(MicroRosSystem & system)
+  {
+    auto response = std::make_shared<std_srvs::srv::Trigger::Response>();
+    system.request_safe_stop(std::make_shared<std_srvs::srv::Trigger::Request>(), response);
+    EXPECT_FALSE(response->success);
+  }
+
   static void invalid_target(MicroRosSystem & system)
   {
     system.command_position_[0] = std::numeric_limits<double>::quiet_NaN();
@@ -146,7 +176,7 @@ struct MicroRosSystemTestAccess
   static std::shared_ptr<rclcpp::Node> node(MicroRosSystem & system) {return system.node_;}
 };
 
-TEST(MotorModeAdmission, PosVelRejectsControllerClaimsAndLatchesDisable)
+TEST(MotorModeAdmission, PosVelRejectsControllerClaimsAndPreservesFirmwareOwner)
 {
   MicroRosSystem system;
   MicroRosSystemTestAccess::prepare(system);
@@ -154,11 +184,12 @@ TEST(MotorModeAdmission, PosVelRejectsControllerClaimsAndLatchesDisable)
   EXPECT_EQ(system.prepare_command_mode_switch({"joint1/position"}, {}),
     hardware_interface::return_type::ERROR);
   MicroRosSystemTestAccess::invalid_target(system);
-  MicroRosSystemTestAccess::write(system);  // Stop bypasses invalid target parameters.
-  MicroRosSystemTestAccess::assert_disabled(system);
+  MicroRosSystemTestAccess::write(system);  // Inhibition bypasses invalid targets without publishing.
+  MicroRosSystemTestAccess::assert_inhibited(system);
   MicroRosSystemTestAccess::drive_status(system, 1);
   MicroRosSystemTestAccess::write(system);  // Restored MIT cannot resume stale goals.
-  MicroRosSystemTestAccess::assert_disabled(system);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 0U);
 }
 
 TEST(MotorModeAdmission, ConfirmedMitStillRejectsV2Ownership)
@@ -169,10 +200,11 @@ TEST(MotorModeAdmission, ConfirmedMitStillRejectsV2Ownership)
   EXPECT_EQ(system.prepare_command_mode_switch({"joint1/position"}, {}),
     hardware_interface::return_type::ERROR);
   MicroRosSystemTestAccess::write(system);
-  MicroRosSystemTestAccess::assert_disabled(system);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 0U);
 }
 
-TEST(MotorModeAdmission, RebootRebasesStopSequenceAndIgnoresOldLegacyFeedback)
+TEST(MotorModeAdmission, RebootInhibitsMotionAndExplicitStopRebasesSequence)
 {
   MicroRosSystem system;
   MicroRosSystemTestAccess::prepare(system);
@@ -182,6 +214,10 @@ TEST(MotorModeAdmission, RebootRebasesStopSequenceAndIgnoresOldLegacyFeedback)
   MicroRosSystemTestAccess::write(system);
   MicroRosSystemTestAccess::acknowledge(system, previous, msg::HardwareStatus::MODE_TRACK, 0);
   MicroRosSystemTestAccess::drive_status(system, 1, 0, 124, 0);
+  MicroRosSystemTestAccess::write(system);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), previous + 1);
+  MicroRosSystemTestAccess::disable(system);
   MicroRosSystemTestAccess::write(system);
   MicroRosSystemTestAccess::assert_disabled(system);
   EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 1U);
@@ -195,6 +231,7 @@ TEST(MotorModeAdmission, DeactivateRequiresVerifiedPhysicalStopForV2Firmware)
   MicroRosSystem system;
   MicroRosSystemTestAccess::prepare(system);
   MicroRosSystemTestAccess::drive_status(system, 2);
+  MicroRosSystemTestAccess::disable(system);
   MicroRosSystemTestAccess::write(system);
   const auto sequence = MicroRosSystemTestAccess::sequence(system);
   MicroRosSystemTestAccess::acknowledge(system, sequence, msg::HardwareStatus::MODE_DISABLE, 0);
@@ -202,6 +239,131 @@ TEST(MotorModeAdmission, DeactivateRequiresVerifiedPhysicalStopForV2Firmware)
   EXPECT_EQ(system.on_deactivate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::ERROR);
   MicroRosSystemTestAccess::drive_status(system, 2, 0, 123, sequence, 3, true);
   EXPECT_EQ(system.on_deactivate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::SUCCESS);
+}
+
+TEST(MotorModeAdmission, TransientOwnershipChangeBetweenWritesStillInhibits)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::drive_status(system, 1);
+  MicroRosSystemTestAccess::write(system);
+  const auto before = MicroRosSystemTestAccess::sequence(system);
+  MicroRosSystemTestAccess::drive_status(system, 1, 42);
+  MicroRosSystemTestAccess::drive_status(system, 1);
+  MicroRosSystemTestAccess::write(system);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), before);
+}
+
+TEST(MotorModeAdmission, StatusTimeoutLatchesAndRequiresVerifiedExplicitShutdownToReactivate)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::drive_status(system, 1);
+  MicroRosSystemTestAccess::write(system);
+  const auto before = MicroRosSystemTestAccess::sequence(system);
+  MicroRosSystemTestAccess::expire_status(system);
+  MicroRosSystemTestAccess::returning(system); // An anomaly must also stop RETURN.
+  MicroRosSystemTestAccess::write(system);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  MicroRosSystemTestAccess::fresh_status(system);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), before);
+  MicroRosSystemTestAccess::reject_safe_return(system);
+  EXPECT_EQ(system.prepare_command_mode_switch({"joint1/position"}, {}), hardware_interface::return_type::ERROR);
+  EXPECT_EQ(system.on_activate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_deactivate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::ERROR);
+  MicroRosSystemTestAccess::disable(system);
+  MicroRosSystemTestAccess::invalid_target(system);
+  MicroRosSystemTestAccess::write(system);
+  MicroRosSystemTestAccess::assert_disabled(system);
+  const auto stopped = MicroRosSystemTestAccess::sequence(system);
+  EXPECT_GT(stopped, before);
+  MicroRosSystemTestAccess::acknowledge(system, stopped, 3, 0);
+  MicroRosSystemTestAccess::drive_status(system, 1, 0, 123, stopped, 3, true);
+  ASSERT_EQ(system.on_deactivate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::SUCCESS);
+  MicroRosSystemTestAccess::feedback(system, true);
+  ASSERT_EQ(system.on_activate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::SUCCESS);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_GT(MicroRosSystemTestAccess::sequence(system), stopped);
+}
+
+TEST(MotorModeAdmission, StaleJointFeedbackCannotResumeWhenFeedbackReturns)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::feedback(system, false);
+  EXPECT_EQ(system.read(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01)), hardware_interface::return_type::ERROR);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  MicroRosSystemTestAccess::feedback(system, true);
+  EXPECT_EQ(system.read(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01)), hardware_interface::return_type::OK);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 0U);
+}
+
+TEST(MotorModeAdmission, InvalidCommandsLatchWithoutPublishingAndExplicitDisableStillWorks)
+{
+  for (int field = 0; field < 3; ++field) {
+    for (double invalid : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::max()}) {
+      MicroRosSystem system;
+      MicroRosSystemTestAccess::prepare(system);
+      ASSERT_EQ(system.perform_command_mode_switch({"joint1/position", "joint1/velocity"}, {}), hardware_interface::return_type::OK);
+      auto interfaces = system.export_command_interfaces();
+      const auto name = field == 0 ? "joint1/position" : field == 1 ? "joint1/velocity" : "joint1/effort";
+      auto item = std::find_if(interfaces.begin(), interfaces.end(), [&](const auto & i) {return i.get_name() == name;});
+      ASSERT_NE(item, interfaces.end());
+      // Position clamps and effort limits intentionally accept finite huge values.
+      if (field != 1 && std::isfinite(invalid)) {continue;}
+      item->set_value(invalid);
+      EXPECT_EQ(system.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01)), hardware_interface::return_type::ERROR);
+      MicroRosSystemTestAccess::assert_inhibited(system);
+      item->set_value(0.1);
+      const auto before = MicroRosSystemTestAccess::sequence(system);
+      MicroRosSystemTestAccess::write(system);
+      EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), before);
+      MicroRosSystemTestAccess::disable(system);
+      MicroRosSystemTestAccess::write(system);
+      MicroRosSystemTestAccess::assert_disabled(system);
+    }
+  }
+}
+
+TEST(MotorModeAdmission, InhibitedPublisherEmitsNoFramesAndDoesNotDisturbPosVelHold)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  auto node = MicroRosSystemTestAccess::node(system);
+  std::vector<msg::JointCommand> messages;
+  auto sub = node->create_subscription<msg::JointCommand>(
+    "/robot_console_tests/stop_commands", rclcpp::QoS(100).best_effort(),
+    [&messages](const msg::JointCommand::SharedPtr value) {messages.push_back(*value);});
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (sub->get_publisher_count() == 0 && std::chrono::steady_clock::now() < deadline) {
+    rclcpp::spin_some(node); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_GT(sub->get_publisher_count(), 0U);
+  MicroRosSystemTestAccess::drive_status(system, 2, 42); // Existing POS_VEL HOLD owned elsewhere.
+  for (int n = 0; n < 20; ++n) {
+    MicroRosSystemTestAccess::write(system);
+    rclcpp::spin_some(node); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(messages.empty());
+  MicroRosSystemTestAccess::fresh_status(system); // Returning MIT cannot replay the old goal.
+  MicroRosSystemTestAccess::write(system);
+  rclcpp::spin_some(node);
+  EXPECT_TRUE(messages.empty());
+  MicroRosSystemTestAccess::disable(system);
+  MicroRosSystemTestAccess::write(system);
+  while (messages.empty() && std::chrono::steady_clock::now() < deadline) {
+    rclcpp::spin_some(node); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].mode, msg::JointCommand::MODE_DISABLE);
+  for (unsigned i = 0; i < 7; ++i) {
+    EXPECT_FLOAT_EQ(messages[0].position[i], 0); EXPECT_FLOAT_EQ(messages[0].velocity[i], 0);
+    EXPECT_FLOAT_EQ(messages[0].kp[i], 0); EXPECT_FLOAT_EQ(messages[0].kd[i], 0);
+    EXPECT_FLOAT_EQ(messages[0].effort[i], 0);
+  }
 }
 
 TEST(StopLifecycle, CompletedReturnRemainsDisabledAndSequencesAdvance)
@@ -349,12 +511,6 @@ TEST(TrajectoryVelocity, TrackForwardsOwnedVelocityButHoldReturnAndDisableDoNot)
   EXPECT_NEAR(message.velocity[0], 0.12F, 1e-6);
   EXPECT_EQ(message.velocity[1], 0.0F);  // Position-only Teleop does not inherit velocity.
   EXPECT_EQ(message.velocity[6], 0.0F);
-  MicroRosSystemTestAccess::velocity(system, std::numeric_limits<double>::quiet_NaN());
-  EXPECT_EQ(system.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01)),
-    hardware_interface::return_type::ERROR);
-  MicroRosSystemTestAccess::velocity(system, std::numeric_limits<double>::max());
-  EXPECT_EQ(system.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01)),
-    hardware_interface::return_type::ERROR);
   MicroRosSystemTestAccess::hold(system);
   message = frame(); EXPECT_EQ(message.mode, msg::JointCommand::MODE_HOLD);
   for (const auto value : message.velocity) {EXPECT_EQ(value, 0.0F);}
@@ -442,10 +598,11 @@ TEST(DragTeaching, RejectsGravityClaimsDuringPosVelOrV2OwnershipAndCannotResumeA
     EXPECT_EQ(system.prepare_command_mode_switch({"joint1/effort"}, {}),
       hardware_interface::return_type::ERROR);
     MicroRosSystemTestAccess::write(system);
-    MicroRosSystemTestAccess::assert_disabled(system);
+    MicroRosSystemTestAccess::assert_inhibited(system);
     MicroRosSystemTestAccess::drive_status(system, 1);
     MicroRosSystemTestAccess::write(system);
-    MicroRosSystemTestAccess::assert_disabled(system);
+    MicroRosSystemTestAccess::assert_inhibited(system);
+    EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 0U);
   }
 }
 

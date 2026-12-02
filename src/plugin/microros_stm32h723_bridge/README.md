@@ -14,7 +14,15 @@ The package also generates independent `JointCommandV2`, `MotorControlStatus`,
 and `MotorControl` interfaces for manual POS_VEL tasks. The hardware plugin stays
 MIT-only and, once V2 is observed, requires fresh confirmed MIT modes and released
 V2 ownership before activating or writing motion. Loss of that admission latches
-DISABLE. See [the V2 contract and isolated MCU simulator](../../../docs/motor-control-v2.md)
+motion inhibition: the plugin stops publishing without issuing global DISABLE
+or a wrong-protocol HOLD. The paired firmware owns watchdog HOLD and physical
+fault protection; inhibition is not evidence of confirmed position holding.
+Recovered status cannot replay old targets. Explicit output release remains
+available while the hardware write loop is running; verify DISABLE, deactivate,
+and activate a new lifecycle to resume. Joint feedback loss and invalid commands
+also inhibit motion and retain their ROS error return. If the manager stops the
+write loop after an error, use the existing external explicit DISABLE path for
+intentional output release; service acceptance alone never proves release. See [the V2 contract and isolated MCU simulator](../../../docs/motor-control-v2.md)
 for compatibility settings, service transactions, and test commands. Simulated
 capabilities are not physical motor qualification.
 
