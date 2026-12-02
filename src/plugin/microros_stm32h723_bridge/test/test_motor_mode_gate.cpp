@@ -42,7 +42,7 @@ static void check_protocol(uint8_t version)
   changed = status; changed.operation_state = 1; reject(changed);
   changed = status; changed.error_code = 12; reject(changed);
   changed = status; changed.fault_code = 11; reject(changed);
-  changed = status; changed.protocol_version = 4; reject(changed);
+  changed = status; changed.protocol_version = 5; reject(changed);
   changed = status; changed.boot_id = 0; reject(changed);
   changed = status; changed.source_stamp = 0; reject(changed);
   changed = status; changed.control_epoch = 0; reject(changed);
@@ -114,4 +114,5 @@ int main()
 {
   check_protocol(2);
   check_protocol(3);
+  check_protocol(4);
 }
