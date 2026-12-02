@@ -246,8 +246,8 @@ hardware_interface::return_type MicroRosSystem::prepare_command_mode_switch(
   const std::vector<std::string> & start_interfaces,
   const std::vector<std::string> & stop_interfaces)
 {
-  if (!start_interfaces.empty() && !motor_control_ready()) {
-    RCLCPP_ERROR(node_->get_logger(), "Controller activation requires confirmed MIT and released V2 ownership");
+  if (!start_interfaces.empty() && (motion_inhibited_.load() || !motor_control_ready())) {
+    RCLCPP_ERROR(node_->get_logger(), "Controller activation requires a non-inhibited lifecycle, confirmed MIT and released V2 ownership");
     return hardware_interface::return_type::ERROR;
   }
   auto positions = position_claimed_mask_.load();
@@ -318,6 +318,11 @@ hardware_interface::return_type MicroRosSystem::perform_command_mode_switch(
 
 hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_lifecycle::State &)
 {
+  if (active_.load() && motion_inhibited_.load()) {
+    RCLCPP_ERROR(node_->get_logger(),
+      "Motion inhibited; explicitly verify DISABLE and deactivate before a new lifecycle");
+    return hardware_interface::CallbackReturn::ERROR;
+  }
   std::unique_lock<std::mutex> lock(feedback_mutex_);
   if (!feedback_cv_.wait_for(
       lock, activation_timeout_,
@@ -352,6 +357,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
   }
   safe_stop_requested_.store(false);
   disable_requested_.store(false);
+  motion_inhibited_.store(false);
   disable_sequence_ = 0;
   command_mode_.store(msg::JointCommand::MODE_HOLD);
   active_.store(true);
@@ -389,7 +395,7 @@ hardware_interface::return_type MicroRosSystem::read(const rclcpp::Time &, const
     snapshot = feedback_;
   }
   if (!snapshot.valid || std::chrono::steady_clock::now() - snapshot.received_at > state_timeout_) {
-    RCLCPP_ERROR_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "STM32 JointState timeout");
+    inhibit_motion("STM32 JointState timeout");
     return hardware_interface::return_type::ERROR;
   }
   state_position_ = snapshot.position;
@@ -405,15 +411,18 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
   }
 
   if (!motor_control_ready()) {
-    // A drive-mode change, lost status, or V2 owner terminates this MIT
-    // lifecycle. Never send RETURN gains into a POS_VEL drive or auto-resume.
-    disable_requested_.store(true);
-    RCLCPP_ERROR_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
-      "MIT admission lost; requesting DISABLE until this lifecycle is rebuilt");
+    // Never overwrite firmware-local HOLD or another source with a global
+    // DISABLE. Wrong-mode HOLD would also be unauthorized; cease publication
+    // and let the firmware watchdog / physical protections handle the output.
+    inhibit_motion("MIT admission lost");
+  }
+  const bool explicit_disable = disable_requested_.load() || disable_sequence_ != 0;
+  if (motion_inhibited_.load() && !explicit_disable) {
+    return hardware_interface::return_type::OK;
   }
   auto targets = command_position_;
-  if (!disable_requested_.load() && disable_sequence_ == 0 && !all_finite(targets)) {
-    RCLCPP_ERROR(node_->get_logger(), "Rejected non-finite position command");
+  if (!explicit_disable && (!all_finite(targets) || !all_finite(command_effort_))) {
+    inhibit_motion("Non-finite position or effort command");
     return hardware_interface::return_type::ERROR;
   }
   for (const auto protocol_index : configured_protocol_indices_) {
@@ -504,8 +513,10 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     const bool velocity_enabled = message.mode == msg::JointCommand::MODE_TRACK &&
       (velocity_claimed_mask_.load() & (1U << i)) != 0U;
     const double raw_velocity = velocity_enabled ? command_velocity_[i] / position_scales_[i] : 0.0;
-    if (!std::isfinite(raw_velocity) || !std::isfinite(static_cast<float>(raw_velocity))) {
-      RCLCPP_ERROR(node_->get_logger(), "Rejected non-finite velocity command");
+    if (!std::isfinite(raw_position) || !std::isfinite(static_cast<float>(raw_position)) ||
+      !std::isfinite(raw_velocity) || !std::isfinite(static_cast<float>(raw_velocity)))
+    {
+      inhibit_motion("Position or velocity cannot be encoded as finite float32");
       return hardware_interface::return_type::ERROR;
     }
     message.position[i] = gains.kp[i] == 0.0 ? 0.0F : static_cast<float>(raw_position);
@@ -517,7 +528,20 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
       std::clamp(requested_effort, -effort_limits_[i], effort_limits_[i]);
     message.effort[i] = static_cast<float>(effort);
   }
-  command_publisher_->publish(message);
+  {
+    // Serialize the final admission check with reboot/status callbacks. No ROS
+    // service waits are allowed here. Firmware still validates delivered frames.
+    std::lock_guard<std::mutex> lock(motor_control_mutex_);
+    if (message.mode != msg::JointCommand::MODE_DISABLE &&
+      (motion_inhibited_.load() || !motor_mode_gate_.allows_mit(
+        required_joint_mask_, require_motor_control_status_,
+        std::chrono::steady_clock::now(), motor_control_status_timeout_)))
+    {
+      inhibit_motion("MIT admission changed before publication");
+      return hardware_interface::return_type::OK;
+    }
+    command_publisher_->publish(message);
+  }
   return hardware_interface::return_type::OK;
 }
 
@@ -612,10 +636,27 @@ void MicroRosSystem::motor_control_callback(const msg::MotorControlStatus::Share
     std::lock_guard<std::mutex> lock(motor_control_mutex_);
     if (motor_mode_gate_.observe(snapshot, std::chrono::steady_clock::now())) {
       motor_boot_changed_ = true;
-      if (active_.load()) {disable_requested_.store(true);}
+      if (active_.load()) {inhibit_motion("MCU boot identity changed");}
+    }
+    // A transient owner/mode/fault transition must not disappear between two
+    // write cycles just because a later callback restores a valid snapshot.
+    if (active_.load() && !motor_mode_gate_.allows_mit(
+        required_joint_mask_, require_motor_control_status_,
+        std::chrono::steady_clock::now(), motor_control_status_timeout_))
+    {
+      inhibit_motion("MotorControlStatus revoked MIT admission");
     }
   }
   feedback_cv_.notify_all();
+}
+
+void MicroRosSystem::inhibit_motion(const char * reason)
+{
+  if (!motion_inhibited_.exchange(true)) {
+    RCLCPP_ERROR(node_->get_logger(),
+      "Motion inhibited: %s; command publication stopped, firmware HOLD/protection "
+      "requires fresh feedback confirmation; no automatic DISABLE or trajectory resume", reason);
+  }
 }
 
 void MicroRosSystem::request_safe_stop(
@@ -625,6 +666,11 @@ void MicroRosSystem::request_safe_stop(
   if (!active_.load()) {
     response->success = false;
     response->message = "hardware is not active";
+    return;
+  }
+  if (motion_inhibited_.load()) {
+    response->success = false;
+    response->message = "motion inhibited; RETURN cannot resume old commands; inspect firmware hold/protection status";
     return;
   }
   safe_stop_requested_.store(true);

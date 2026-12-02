@@ -75,6 +75,7 @@ private:
   void status_callback(const msg::HardwareStatus::SharedPtr message);
   void motor_control_callback(const msg::MotorControlStatus::SharedPtr message);
   bool motor_control_ready();
+  void inhibit_motion(const char * reason);
   void request_safe_stop(
     const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
     std::shared_ptr<std_srvs::srv::Trigger::Response> response);
@@ -138,6 +139,9 @@ private:
   std::atomic<bool> required_joints_active_{false};
   std::atomic<bool> safe_stop_requested_{false};
   std::atomic<bool> disable_requested_{false};
+  // Never clear on recovered feedback: only verified deactivation/reactivation.
+  // This means no publication, not a claim that firmware HOLD was observed.
+  std::atomic<bool> motion_inhibited_{false};
   std::chrono::steady_clock::time_point return_started_at_{};
   std::chrono::milliseconds state_timeout_{100};
   std::chrono::milliseconds activation_timeout_{3000};
