@@ -431,6 +431,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
     switch_hold_started_ = false;
     motion_inhibited_.store(false);
     disable_sequence_ = 0;
+    managed_disable_sent_at_ = {};
     command_mode_.store(msg::JointCommand::MODE_HOLD);
     active_.store(true);
   }
@@ -490,6 +491,23 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     inhibit_motion("Selected drive admission lost");
   }
   const bool explicit_disable = disable_requested_.load() || disable_sequence_ != 0;
+  if (managed_drive_ && explicit_disable && disable_sequence_ != 0) {
+    std::lock_guard<std::mutex> lock(motor_control_mutex_);
+    const auto now = std::chrono::steady_clock::now();
+    MotorModeGate::Snapshot snapshot;
+    const bool acknowledged = motor_mode_gate_.fresh_snapshot(
+      snapshot, now, motor_control_status_timeout_) &&
+      motor_mode_gate_.confirms_disable(
+      disable_sequence_, sequence_, now, motor_control_status_timeout_);
+    // Each STOP restarts the firmware's post-CAN-feedback proof window.
+    // Leave time for that proof, and stop retries once a fresh ACK confirms it.
+    // A reboot must first receive a new STOP in its own sequence space.
+    if (!motor_boot_changed_ && (acknowledged ||
+      now - managed_disable_sent_at_ < std::chrono::milliseconds(100)))
+    {
+      return hardware_interface::return_type::OK;
+    }
+  }
   if (motion_inhibited_.load() && !explicit_disable) {
     return hardware_interface::return_type::OK;
   }
@@ -642,6 +660,9 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
       masked_mit_publisher_->publish(masked);
     } else {
       command_publisher_->publish(message);
+      if (managed_drive_ && message.mode == msg::JointCommand::MODE_DISABLE) {
+        managed_disable_sent_at_ = std::chrono::steady_clock::now();
+      }
     }
   }
   return hardware_interface::return_type::OK;

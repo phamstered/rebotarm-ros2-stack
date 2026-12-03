@@ -150,6 +150,11 @@ struct MicroRosSystemTestAccess
   }
 
   static uint32_t first_disable(const MicroRosSystem & system) {return system.disable_sequence_;}
+  static void retry_due(MicroRosSystem & system)
+  {
+    system.managed_disable_sent_at_ = std::chrono::steady_clock::now() -
+      std::chrono::milliseconds(101);
+  }
   static uint32_t sequence(const MicroRosSystem & system) {return system.sequence_;}
   static void near_wrap(MicroRosSystem & system)
   {
@@ -306,6 +311,56 @@ TEST(TrajectoryPosVel, ExplicitHoldStopsPublicationWithoutDisablingAndAllowsExpl
   MicroRosSystemTestAccess::write(system);
   EXPECT_GT(MicroRosSystemTestAccess::sequence(system), sequence);
   MicroRosSystemTestAccess::assert_disabled(system);
+}
+
+TEST(ManagedStop, LeavesFeedbackWindowRetriesMissingProofAndStopsAfterFreshProof)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::pos_vel(system);
+  MicroRosSystemTestAccess::disable(system);
+  MicroRosSystemTestAccess::write(system);
+  const auto first = MicroRosSystemTestAccess::sequence(system);
+  ASSERT_NE(first, 0U);
+  // Repeated control-loop calls must not restart the MCU's post-STOP window.
+  for (int i = 0; i < 5; ++i) {MicroRosSystemTestAccess::write(system);}
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), first);
+  MicroRosSystemTestAccess::retry_due(system);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), first + 1);
+  EXPECT_EQ(MicroRosSystemTestAccess::first_disable(system), first);
+  MicroRosSystemTestAccess::drive_status(system, 2, 0, 123, first + 1, 3, false);
+  MicroRosSystemTestAccess::retry_due(system);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), first + 2);
+  // An ACK for an earlier retry is valid, but physical proof is mandatory.
+  MicroRosSystemTestAccess::drive_status(system, 2, 0, 123, first + 1, 3, true);
+  MicroRosSystemTestAccess::retry_due(system);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), first + 2);
+  MicroRosSystemTestAccess::expire_status(system);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), first + 3);
+}
+
+TEST(ManagedStop, RebootCannotAcknowledgePreviousBootStopOrDelayNewStop)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::pos_vel(system);
+  MicroRosSystemTestAccess::disable(system);
+  MicroRosSystemTestAccess::write(system);
+  MicroRosSystemTestAccess::drive_status(system, 2, 0, 124, 40, 3, true);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::first_disable(system), 41U);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 41U);
+  MicroRosSystemTestAccess::retry_due(system);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 42U);
+  MicroRosSystemTestAccess::drive_status(system, 2, 0, 124, 41, 3, true);
+  MicroRosSystemTestAccess::retry_due(system);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 42U);
 }
 
 TEST(TrajectoryPosVel, OutOfRangeTargetIsRejectedInsteadOfSilentlyClamped)
