@@ -218,6 +218,8 @@ MIT → POS_VEL → MIT → POS_VEL，每阶段往返两个目标，仅 mask=65�
 
 ```bash
 ros2 run microros_stm32h723_bridge verify_jtc_joint1_joint7.py --output /tmp/jtc-preflight
+# 与正式 start_arm_teleop.sh 一致；已有自定义传输配置时保留部署配置。
+export FASTRTPS_DEFAULT_PROFILES_FILE="$(ros2 pkg prefix joint_state_relay)/share/joint_state_relay/config/fastdds_udp.xml"
 # 经现场确认后，使用全新的证据目录：
 ros2 run microros_stm32h723_bridge verify_jtc_joint1_joint7.py \
   --execute --confirmed-safe --output /tmp/jtc-physical-run
