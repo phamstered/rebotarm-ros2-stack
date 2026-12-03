@@ -14,6 +14,10 @@ REQUIRED_ACTIVE_JOINT_MASK=$((0x3F))
 START_LEADER="false"
 START_CONTROLLER="true"
 POSITION_CONTROLLER="teleop"
+TRAJECTORY_DRIVE="legacy"
+POS_VEL_SPEED="0.2"
+SUPPORT_CONFIRMED="false"
+STM32_COMMAND_TOPIC="/stm32/joint_commands"
 ENABLE_GRAVITY_CONTROLLER="false"
 ENABLE_JOINT4_CALIBRATION="false"
 ENABLE_GRIPPER="false"
@@ -36,6 +40,9 @@ usage() {
     echo "Usage: $0 [options]"
     echo
     echo "  --position-controller=teleop|trajectory|teaching|none  Select the position controller (default: teleop)."
+    echo "  --trajectory-drive=legacy|MIT|POS_VEL  Explicit managed trajectory drive (default: legacy)."
+    echo "  --pos-vel-speed=N  Positive motor-side speed cap in rad/s (default: 0.2)."
+    echo "  --support-confirmed=true  On-site support confirmed; managed drive requires prior verified DISABLE and --clean=false."
     echo "  --gravity=true|false  Enable the independent effort controller (default: false)."
     echo "  --joint4-calibration=true|false  Run guarded joint4 calibration (default: false)."
     echo "  --gripper=true|false  Enable calibrated gripper for teleop or trajectory (default: false)."
@@ -88,6 +95,15 @@ for argument in "$@"; do
             ;;
         --position-controller=*)
             POSITION_CONTROLLER="${argument#*=}"
+            ;;
+        --trajectory-drive=*)
+            TRAJECTORY_DRIVE="${argument#*=}"
+            ;;
+        --pos-vel-speed=*)
+            POS_VEL_SPEED="${argument#*=}"
+            ;;
+        --support-confirmed=*)
+            SUPPORT_CONFIRMED="${argument#*=}"
             ;;
         --gravity=*)
             ENABLE_GRAVITY_CONTROLLER="${argument#*=}"
@@ -148,6 +164,26 @@ for argument in "$@"; do
             ;;
     esac
 done
+
+case "$TRAJECTORY_DRIVE" in
+    legacy) ;;
+    MIT) STM32_COMMAND_TOPIC="/stm32/joint_commands_masked" ;;
+    POS_VEL) STM32_COMMAND_TOPIC="/stm32/joint_commands_v2" ;;
+    *) echo "ERROR: invalid --trajectory-drive." >&2; exit 2 ;;
+esac
+if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
+    if [[ "$POSITION_CONTROLLER" != trajectory || "$SUPPORT_CONFIRMED" != true || "$CLEAN_BEFORE_START" != false ]]; then
+        echo "ERROR: managed trajectory requires trajectory, --support-confirmed=true and --clean=false; stop/verify the previous session explicitly first." >&2
+        exit 2
+    fi
+    if [[ "$TRAJECTORY_DRIVE" == POS_VEL && ( "$ENABLE_GRAVITY_CONTROLLER" != false || "$ENABLE_JOINT4_CALIBRATION" != false ) ]]; then
+        echo "ERROR: POS_VEL cannot use gravity effort or joint4 calibration." >&2
+        exit 2
+    fi
+    python3 -c 'import math,sys; n=float(sys.argv[1]); sys.exit(0 if math.isfinite(n) and n>0 else 2)' "$POS_VEL_SPEED" || {
+        echo "ERROR: --pos-vel-speed must be finite and positive." >&2; exit 2;
+    }
+fi
 
 if [[ "$POSITION_CONTROLLER" != "teleop" && \
     "$POSITION_CONTROLLER" != "trajectory" && "$POSITION_CONTROLLER" != "teaching" && \
@@ -455,6 +491,19 @@ safe_stop_ros2_control() {
     done
     [[ "$found" == true ]] || return 0
 
+    if [[ "${TRAJECTORY_DRIVE:-legacy}" != legacy ]]; then
+        # The switch coordinator must explicitly disable before cleanup. A
+        # startup failure/signal is not permission to remove motor torque.
+        if timeout 10 ros2 run microros_stm32h723_bridge trajectory_drive_guard.py disabled \
+            --drive "$TRAJECTORY_DRIVE" --mask "$REQUIRED_ACTIVE_JOINT_MASK" --speed "$POS_VEL_SPEED"; then
+            return 0
+        fi
+        response=$(timeout 8 ros2 service call /microros_stm32h723_hardware/hold std_srvs/srv/Trigger '{}' 2>&1 || true)
+        echo "Managed trajectory interrupted; requested publication inhibition: $response" >&2
+        echo "Firmware HOLD/protection requires fresh readback; preserving command processes, no automatic DISABLE." >&2
+        return 1
+    fi
+
     response="$(
         timeout 8 ros2 service call \
             /microros_stm32h723_hardware/safe_stop \
@@ -650,12 +699,20 @@ stm32_status_sample="$LAST_TOPIC_SAMPLE"
 check_stm32_status "$stm32_status_sample" true
 check_topic_once /stm32/joint_states "$STM32_STATE_TIMEOUT"
 pass "/stm32/joint_states is publishing."
+if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
+    timeout 10 ros2 run microros_stm32h723_bridge trajectory_drive_guard.py preflight \
+        --drive "$TRAJECTORY_DRIVE" --mask "$REQUIRED_ACTIVE_JOINT_MASK" --speed "$POS_VEL_SPEED"
+fi
 
 stage "Controller Manager and controller states"
 existing_controllers=$(arm_domain_controllers) || {
     echo "ERROR: Cannot determine ControllerManager ROS domain; refusing startup." >&2
     exit 1
 }
+if [[ "$TRAJECTORY_DRIVE" != legacy && -n "$existing_controllers" ]]; then
+    echo "ERROR: managed trajectory requires a fresh hardware lifecycle; existing controller is preserved." >&2
+    exit 1
+fi
 if [[ "$POSITION_CONTROLLER" == "teaching" && -n "$existing_controllers" ]]; then
     echo "ERROR: teaching requires a fresh control session with verified teaching gains; stop the existing session first." >&2
     exit 1
@@ -667,6 +724,8 @@ elif [[ "$START_CONTROLLER" == "true" ]]; then
     setsid ros2 launch microros_stm32h723_bridge \
         stm32h723_arm.launch.py \
         position_controller:="$POSITION_CONTROLLER" \
+        trajectory_drive_mode:="$TRAJECTORY_DRIVE" \
+        pos_vel_velocity_limit:="$POS_VEL_SPEED" \
         enable_gravity_controller:="$ENABLE_GRAVITY_CONTROLLER" \
         enable_joint4_calibration:="$ENABLE_JOINT4_CALIBRATION" \
         enable_gripper:="$ENABLE_GRIPPER" \
@@ -880,15 +939,15 @@ else
 fi
 
 stage "Micro-ROS bridge command and acknowledgement"
-check_topic_once /stm32/joint_commands "$RELAY_START_TIMEOUT"
-pass "MicroRosSystem is publishing /stm32/joint_commands."
+check_topic_once "${STM32_COMMAND_TOPIC:-/stm32/joint_commands}" "$RELAY_START_TIMEOUT"
+pass "MicroRosSystem is publishing ${STM32_COMMAND_TOPIC:-/stm32/joint_commands}."
 
 subscriber_deadline=$((SECONDS + RELAY_START_TIMEOUT))
 stm32_command_info=""
 stm32_subscription_count="0"
 while (( SECONDS < subscriber_deadline )); do
     stm32_command_info="$(
-        timeout 5 ros2 topic info /stm32/joint_commands --no-daemon --spin-time 1 2>/dev/null || true
+        timeout 5 ros2 topic info "${STM32_COMMAND_TOPIC:-/stm32/joint_commands}" --no-daemon --spin-time 1 2>/dev/null || true
     )"
     stm32_subscription_count="$(
         awk -F': ' '/^Subscription count:/ {print $2; exit}' <<<"$stm32_command_info"
@@ -900,10 +959,10 @@ while (( SECONDS < subscriber_deadline )); do
 done
 if [[ ! "$stm32_subscription_count" =~ ^[1-9][0-9]*$ ]]; then
     echo "$stm32_command_info" >&2
-    echo "ERROR: /stm32/joint_commands has no STM32/micro-ROS subscriber after discovery timeout." >&2
+    echo "ERROR: ${STM32_COMMAND_TOPIC:-/stm32/joint_commands} has no STM32/micro-ROS subscriber after discovery timeout." >&2
     exit 1
 fi
-pass "/stm32/joint_commands has $stm32_subscription_count subscriber(s)."
+pass "${STM32_COMMAND_TOPIC:-/stm32/joint_commands} has $stm32_subscription_count subscriber(s)."
 
 ack_deadline=$((SECONDS + STM32_STATE_TIMEOUT))
 last_command_sequence="0"
@@ -925,6 +984,11 @@ if [[ ! "$last_command_sequence" =~ ^[1-9][0-9]*$ ]]; then
 fi
 check_stm32_status "$stm32_status_sample"
 pass "STM32 acknowledged command sequence $last_command_sequence."
+
+if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
+    timeout 10 ros2 run microros_stm32h723_bridge trajectory_drive_guard.py ready \
+        --drive "$TRAJECTORY_DRIVE" --mask "$REQUIRED_ACTIVE_JOINT_MASK" --speed "$POS_VEL_SPEED"
+fi
 
 # Soft collection preflight (stamps / TRACK / fault). Hard gate is
 # scripts/check_collection_ready.sh before recording (see docs/data-collection.md).
@@ -951,15 +1015,15 @@ if [[ "$POSITION_CONTROLLER" == "teleop" ]]; then
     if [[ "$ENABLE_GRIPPER" == "true" ]]; then
         echo "  + joint7_left -> /gripper_teleop_controller/commands"
     fi
-    echo "  -> ros2_control MicroRosSystem -> /stm32/joint_commands"
+    echo "  -> ros2_control MicroRosSystem -> $STM32_COMMAND_TOPIC"
     echo "  -> micro-ROS Agent -> STM32 status acknowledgement"
     wait "$RELAY_PID"
 else
     echo "Controller self-check passed:"
-    echo "  position_controller=$POSITION_CONTROLLER"
+    echo "  position_controller=$POSITION_CONTROLLER trajectory_drive=$TRAJECTORY_DRIVE pos_vel_speed=$POS_VEL_SPEED"
     echo "  gravity_controller=$ENABLE_GRAVITY_CONTROLLER"
     echo "  joint4_calibration_controller=$ENABLE_JOINT4_CALIBRATION"
-    echo "  -> ros2_control MicroRosSystem -> /stm32/joint_commands"
+    echo "  -> ros2_control MicroRosSystem -> $STM32_COMMAND_TOPIC"
     echo "  -> micro-ROS Agent -> STM32 status acknowledgement"
     wait "$CONTROLLER_PID"
 fi

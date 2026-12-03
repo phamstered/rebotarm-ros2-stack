@@ -1,7 +1,8 @@
 # Motor Control V2 与旧 MIT 栈
 
 本包提供 POS_VEL 手动控制所需的独立 ROS 消息/服务，以及旧 MIT 控制栈的模式准入门禁。
-`MicroRosSystem`、Teleop、JTC、VLA、示教和重力辨识继续发布 V1 MIT，不发布或订阅 V2 运动命令。
+默认旧控制栈继续发布 V1 MIT；JTC 可显式启用本文末尾的双驱动生命周期接口。
+Teleop、VLA、示教和重力辨识不因此获得 POS_VEL 控制能力。
 软件接口和模拟测试不等于现场电机已经支持 POS_VEL；实际支持掩码由固件逐轴验收后报告。
 
 ## 冻结的 V1 与独立 V2
@@ -132,3 +133,69 @@ colcon test-result --verbose
 配套协议 v4 固件仅向选中轴发送使能与控制帧，通信超时 HOLD 保留原掩码。改变掩码或从旧 MIT Topic 接管，须先完成显式 DISABLE 并读回确认；不支持运行中扩展使能范围。全局 DISABLE 与故障保护保持有效。`MotorControlStatus` 的线格式不变，版本为 4；MIT 运行/HOLD 时 selected_joint_mask 报告已接收掩码，不代表 POS_VEL 租约。
 
 旧 `JointCommand` 与 `/stm32/joint_commands` 保持原有整组语义，供现有 ros2_control Controller 使用，不能用清零未选中通道来替代关节掩码。桌面 Bridge 对旧固件拒绝部分轴 MIT，不会回退到整组使能。部署必须同时更新消息包、Bridge 与 MCU 固件。
+
+## JTC 双驱动底层接口
+
+`MicroRosSystem` 的 `trajectory_drive_mode` 支持 `legacy`（默认）、`MIT`、`POS_VEL`。
+`stm32h723_arm.launch.py` 将其传给 Xacro；选择后两者时，要求 `position_controller=trajectory`。
+POS_VEL 拒绝同时启动重力 effort / Joint4 标定，也拒绝运行中新增 effort 接口占用；
+MIT 可以使用独立重力控制器。此接口是显式生命周期切换，不是带输出热切换。
+
+显式管理模式激活前要求协议 v4、全局输出已关闭的新鲜证明、无故障、无活动租约。
+插件不会为了激活而自动发送 DISABLE。它以新 source 身份对自身导出的关节掩码执行
+CONFIGURE，核对 boot、递增 epoch、operation、关节模式读回和停机 sequence；随后
+POS_VEL 执行 ACQUIRE，MIT 执行 RELEASE。服务受理不等于完成，必须收到匹配的最终状态。
+MIT 的固件准入仍要求全七轴已验证 MIT；实例掩码之外的轴若不满足，拒绝激活而不修改这些轴。
+事务默认超时 10 秒，可用 `drive_activation_timeout_ms` 在 100–30000 ms 内配置。
+配置中显式调用 `~/disable` 会发出清零 DISABLE 帧并取消激活；超时/错误不自动使能或重放旧目标。
+
+激活时从新鲜实测位置初始化目标并清零旧速度/effort。MIT 使用掩码消息；POS_VEL 使用绑定
+boot/epoch/source/lease 的 V2 TRACK 消息持续更新位置，到位后继续发送最终目标。
+`pos_vel_velocity_limit` 是电机侧正速度上限（默认 0.2 rad/s），不等于轨迹的带符号速度；
+负向夹爪标定对位置使用带符号比例，对速度上限使用比例绝对值。目标必须同时通过机器人限位与
+固件读回范围；轨迹速度超过上限、非零 effort、非有限值或准入失效时锁存禁止发布。
+规划与轨迹入口需使用相同速度约束，不能依赖运行中拒绝来替代轨迹验证。
+
+`~/hold` 是异常/退出流程的不可自动恢复中断入口：锁存禁止发布，让下位机按已验证的
+watchdog 转入本地 HOLD/保护。服务成功只证明停止发布，不能代替实际 HOLD 反馈。
+它不发送 DISABLE，也不恢复旧轨迹；明确请求的 DISABLE 仍可执行。正常轨迹取消/到位
+应由 JTC 保持目标，不必调用这个终止会话的入口。
+
+硬件节点以只读 ROS 参数暴露 `trajectory_drive_mode`、`pos_vel_velocity_limit`、
+`configured_joint_mask`，它们描述配置，不替代固件实时读回。完整桌面切换流程和现场验证
+仍需与配套上位机版本联调，不能仅凭底层测试通过认定已安装或可现场使用。
+
+### 正常切换保持与启动核验
+
+`~/hold_for_switch` 在有效控制会话中锁存当前实测位置，持续发布保持帧并维持租约；
+后续 JTC 目标和速度不再推进运动。MIT 使用 HOLD 与保持增益，POS_VEL 使用固定目标
+TRACK 与原正速度上限。服务受理不等于已静止，必须核验连续新鲜位置/速度反馈后，
+在现场已支撑的前提下显式 DISABLE，再销毁旧实例、配置并激活新模式。
+这个入口不会自动恢复旧轨迹，须建立新生命周期。正常切换不使用停止续帧的 `~/hold`，
+因为长时间断流会触发固件通信故障锁存，破坏后续正常启动条件。
+
+`~/trajectory_drive_status`（`std_srvs/Trigger`）返回 JSON 运行证据：schema_version、
+managed、drive_mode、active、ready、motion_inhibited、hold_for_switch、joint_mask、
+motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。64 位 ID 使用字符串；
+服务 `success=true` 只表示查询完成，`ready` 和固件的相同身份/实际模式仍须同时核验。
+首次激活在同一有界超时内等待 JointState、HardwareStatus、MotorControlStatus，
+不会因 DDS 订阅匹配先后不同而立即误报；缺失/过期反馈不会取得租约或使能。
+
+`start_arm_teleop.sh --position-controller=trajectory --trajectory-drive=MIT|POS_VEL`
+增加 `--pos-vel-speed=0.2`、`--support-confirmed=true`；显式管理模式要求
+`--clean=false`，POS_VEL 还要求 `--gravity=false --joint4-calibration=false`。
+启动前用只读 `trajectory_drive_guard.py preflight` 核验新鲜全局 DISABLE，
+启动后用 `ready` 核验实际帧、递增固件 ACK 与插件会话身份，不能只检查进程存在。
+插件查询的新鲜度从请求发出时计时，达到 500 ms 的迟到回包不延长旧身份的有效期。
+`stationary` 要求受控保持、至少 0.25 秒连续反馈、速度不超过 0.02 rad/s、
+位置变化不超过 0.01 rad（电机原始单位）；`disabled` 单独核验明确停机反馈。
+脚本退出时若不能证实显式 DISABLE，只请求异常 HOLD 并保留进程，不自动回零/卸力。
+
+隔离真实 JTC 测试（无串口/CAN/Agent）使用真实 ControllerManager、JTC action、硬件插件
+以及理想化协议 v4 模拟器，依次验证 MIT → POS_VEL → MIT，仅使能 mask=0x41。
+验证执行、连续更新、到位保持、切换保持忽略旧轨迹、异常断流 HOLD 与显式 DISABLE。
+该测试不证明实际机械负载下的保持能力或制动距离。
+
+```bash
+ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=228 python3 src/plugin/microros_stm32h723_bridge/test/smoke_managed_trajectory.py
+```

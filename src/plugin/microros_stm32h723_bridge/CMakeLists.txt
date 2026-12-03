@@ -53,6 +53,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 set(HARDWARE_LIBRARY ${PROJECT_NAME}_hardware)
 add_library(${HARDWARE_LIBRARY} SHARED
   src/micro_ros_system.cpp
+  src/drive_activation.cpp
   src/plugin_export.cpp
 )
 target_include_directories(${HARDWARE_LIBRARY} PUBLIC
@@ -143,6 +144,7 @@ install(PROGRAMS
   scripts/mock_motor_control_v2.py
   scripts/mock_vla_chunk_publisher.py
   scripts/single_motor_smoke_test.py
+  scripts/trajectory_drive_guard.py
   scripts/stm32_state_republisher.py
   DESTINATION lib/${PROJECT_NAME}
 )
@@ -151,6 +153,10 @@ install(FILES scripts/feedback_clock.py scripts/teaching_core.py scripts/motor_c
   DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
+  add_executable(test_trajectory_drive test/test_trajectory_drive.cpp)
+  target_include_directories(test_trajectory_drive PRIVATE include)
+  target_compile_options(test_trajectory_drive PRIVATE -UNDEBUG)
+  add_test(NAME trajectory_drive COMMAND test_trajectory_drive)
   add_executable(test_motor_mode_gate test/test_motor_mode_gate.cpp)
   target_include_directories(test_motor_mode_gate PRIVATE include)
   target_compile_options(test_motor_mode_gate PRIVATE -UNDEBUG)
@@ -167,12 +173,18 @@ if(BUILD_TESTING)
     ENV ROS_DOMAIN_ID=218 ROS_LOCALHOST_ONLY=1 TIMEOUT 40)
   ament_add_pytest_test(test_gripper_trajectory test/test_gripper_trajectory.py)
   ament_add_pytest_test(test_teleop_checks test/test_teleop_checks.py)
+  ament_add_pytest_test(test_trajectory_drive_guard test/test_trajectory_drive_guard.py)
   ament_add_gtest(test_stop_lifecycle test/test_stop_lifecycle.cpp)
   target_include_directories(test_stop_lifecycle PRIVATE include)
   target_link_libraries(test_stop_lifecycle ${HARDWARE_LIBRARY} "${cpp_typesupport_target}" yaml-cpp)
   target_compile_definitions(test_stop_lifecycle PRIVATE
     TEACHING_GAINS_FILE="${CMAKE_CURRENT_SOURCE_DIR}/config/teaching_mit_gains.yaml")
   ament_target_dependencies(test_stop_lifecycle hardware_interface rclcpp rclcpp_lifecycle sensor_msgs std_srvs)
+  ament_add_gtest(test_drive_activation test/test_drive_activation.cpp
+    ENV ROS_DOMAIN_ID=217 ROS_LOCALHOST_ONLY=1 TIMEOUT 30)
+  target_include_directories(test_drive_activation PRIVATE include)
+  target_link_libraries(test_drive_activation ${HARDWARE_LIBRARY} "${cpp_typesupport_target}")
+  ament_target_dependencies(test_drive_activation hardware_interface rclcpp rclcpp_lifecycle sensor_msgs std_srvs)
   ament_add_gtest(test_gravity_identification_fit test/test_gravity_identification_fit.cpp)
   target_include_directories(test_gravity_identification_fit PRIVATE include)
 endif()

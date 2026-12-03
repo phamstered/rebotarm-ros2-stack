@@ -25,9 +25,15 @@ public:
     uint32_t lease_id{0};
     uint32_t verified_joint_mask{0};
     uint32_t enabled_joint_mask{0};
+    uint32_t selected_joint_mask{0};
+    uint32_t pos_vel_supported_mask{0};
+    std::array<float, 7> position_min{};
+    std::array<float, 7> position_max{};
+    std::array<float, 7> velocity_limit_max{};
     bool disabled_verified{false};
     std::array<uint8_t, 7> control_modes{};
     bool switching{false};
+    uint32_t operation_id{0};
     uint8_t operation_state{0};
     uint8_t mode{0};
     uint16_t fault_code{0};
@@ -103,6 +109,34 @@ public:
       if ((required_mask & (1U << index)) && snapshot_.control_modes[index] != 1) {
         return false;
       }
+    }
+    return true;
+  }
+
+  // Readback only; it neither acquires permission nor refreshes the lease.
+  bool fresh_snapshot(Snapshot & result, Clock::time_point now,
+    std::chrono::milliseconds timeout) const
+  {
+    if (!valid_ || now < received_at_ || now - received_at_ >= timeout) {return false;}
+    result = snapshot_;
+    return true;
+  }
+
+  bool allows_pos_vel(
+    uint32_t mask, uint64_t source, uint32_t lease, uint64_t boot, uint32_t epoch,
+    Clock::time_point now, std::chrono::milliseconds timeout) const
+  {
+    Snapshot current;
+    if (!source || !lease || !boot || !epoch || !mask || (mask & ~0x7fU) ||
+      !fresh_snapshot(current, now, timeout) || current.boot_id != boot ||
+      current.control_epoch != epoch || current.owner_source_id != source ||
+      current.lease_id != lease || current.selected_joint_mask != mask ||
+      current.switching || current.operation_state == 1 || current.fault_code ||
+      current.error_code || (current.verified_joint_mask & mask) != mask ||
+      (current.pos_vel_supported_mask & mask) != mask ||
+      (current.enabled_joint_mask & ~mask)) {return false;}
+    for (std::size_t i = 0; i < 7; ++i) {
+      if ((mask & (1U << i)) && current.control_modes[i] != 2) {return false;}
     }
     return true;
   }
