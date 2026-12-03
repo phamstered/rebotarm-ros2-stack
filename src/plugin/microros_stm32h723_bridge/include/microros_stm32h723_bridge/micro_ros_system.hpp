@@ -176,6 +176,7 @@ private:
   std::chrono::milliseconds return_duration_{3000};
   uint32_t sequence_{0};
   uint32_t disable_sequence_{0};
+  std::chrono::steady_clock::time_point managed_disable_sent_at_{};
   uint32_t required_joint_mask_{0x7FU};
   uint32_t configured_joint_mask_{0U};
   bool drag_teaching_{false};

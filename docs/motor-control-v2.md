@@ -192,6 +192,9 @@ motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。64 位 ID 
 插件查询的新鲜度从请求发出时计时，达到 500 ms 的迟到回包不延长旧身份的有效期。
 `stationary` 要求受控保持、至少 0.25 秒连续反馈、速度不超过 0.02 rad/s、
 位置变化不超过 0.01 rad（电机原始单位）；`disabled` 单独核验明确停机反馈。
+受管 JTC 显式 DISABLE 首帧立即发送；未核验时最多每 100 ms 重试一次，每帧使用新序列号，
+为固件收集 STOP 后七轴新反馈留出窗口。新鲜关闭输出回执到达后停止重复发送；
+缺失、过期或重启前的回执不能完成模式切换。运动帧仍按 100 Hz 发送，异常 HOLD 语义不变。
 脚本退出时若不能证实显式 DISABLE，只请求异常 HOLD 并保留进程，不自动回零/卸力。
 
 隔离真实 JTC 测试（无串口/CAN/Agent）使用真实 ControllerManager、JTC action、硬件插件
