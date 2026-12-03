@@ -205,3 +205,38 @@ motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。64 位 ID 
 ```bash
 ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=228 python3 src/plugin/microros_stm32h723_bridge/test/smoke_managed_trajectory.py
 ```
+
+### Joint1 / joint7 真机验证的正常收尾
+
+`verify_jtc_joint1_joint7.py` 默认只读预检；显式执行时依次验证
+MIT → POS_VEL → MIT → POS_VEL，每阶段往返两个目标，仅 mask=65。
+每轴跨度 1 rad，须完整落在已安装 URDF 与固件内缩 0.01 rad 的交集中；
+指令速度上限 0.2 rad/s，到位判据 0.01 raw rad，反馈速度中止阈值为
+0.30 × 1.10 = 0.33 rad/s（严格大于）。测试专用 joint1 track Kp 可通过
+参数选择，默认 40；生产增益文件不变。测试前须确认现场支撑、运动空间，
+且无其他控制源，初始输出关闭、无故障、七轴驱动已验证为 MIT。
+
+```bash
+ros2 run microros_stm32h723_bridge verify_jtc_joint1_joint7.py --output /tmp/jtc-preflight
+# 与正式 start_arm_teleop.sh 一致；已有自定义传输配置时保留部署配置。
+if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]]; then
+  export FASTRTPS_DEFAULT_PROFILES_FILE="$(ros2 pkg prefix joint_state_relay)/share/joint_state_relay/config/fastdds_udp.xml"
+fi
+# 经现场确认后，使用全新的证据目录：
+ros2 run microros_stm32h723_bridge verify_jtc_joint1_joint7.py \
+  --execute --confirmed-safe --output /tmp/jtc-physical-run
+```
+
+成功收尾调用 `hold_for_switch`，固定位置并保持控制帧和续租，核验 3 秒内
+故障为 0、使能掩码 65、租约有效、反馈新鲜、位置漂移 ≤0.01 rad、
+无 DISABLE 及指令/回执持续推进。验证进程退出后，**测试 ControllerManager
+仍有意保留运行**，PID 与状态写入 `holding-controller.json`；应再独立观察
+状态和命令流，不能把脚本退出等同于电机关闭。该保持不可直接恢复旧 JTC 轨迹。
+需要接管时，先在现场支撑下核验 stationary，显式请求插件 `disable`，通过
+`trajectory_drive_guard.py disabled` 确认后再停止记录的进程；不要直接 kill
+保持进程，也不要同时启动另一控制源。
+
+只有额外指定 `--inject-command-loss` 才停止指令并验证故障 11 的保护 HOLD，
+报告标记 `command_loss_injected`。该项会留下通信故障锁存，需要在可靠支撑后
+复位 MCU 才能重新控制。正常成功不再隐式注入断流；真实错误仍走异常中断，
+不自动 DISABLE、不假清故障，也不重放旧轨迹。
