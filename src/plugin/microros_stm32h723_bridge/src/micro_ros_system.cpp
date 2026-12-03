@@ -6,6 +6,8 @@
 #include <iterator>
 #include <limits>
 #include <stdexcept>
+#include <sstream>
+#include <iomanip>
 #include <unordered_map>
 #include <utility>
 
@@ -217,6 +219,12 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
     safe_stop_service_ = node_->create_service<std_srvs::srv::Trigger>(
       "~/safe_stop",
       std::bind(&MicroRosSystem::request_safe_stop, this, std::placeholders::_1, std::placeholders::_2));
+    trajectory_drive_service_ = node_->create_service<std_srvs::srv::Trigger>(
+      "~/trajectory_drive_status",
+      std::bind(&MicroRosSystem::report_trajectory_drive, this, std::placeholders::_1, std::placeholders::_2));
+    switch_hold_service_ = node_->create_service<std_srvs::srv::Trigger>(
+      "~/hold_for_switch",
+      std::bind(&MicroRosSystem::request_switch_hold, this, std::placeholders::_1, std::placeholders::_2));
     hold_service_ = node_->create_service<std_srvs::srv::Trigger>(
       "~/hold",
       std::bind(&MicroRosSystem::request_hold, this, std::placeholders::_1, std::placeholders::_2));
@@ -419,6 +427,8 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
       return hardware_interface::CallbackReturn::ERROR;
     }
     safe_stop_requested_.store(false);
+    switch_hold_requested_.store(false);
+    switch_hold_started_ = false;
     motion_inhibited_.store(false);
     disable_sequence_ = 0;
     command_mode_.store(msg::JointCommand::MODE_HOLD);
@@ -484,6 +494,15 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     return hardware_interface::return_type::OK;
   }
   auto targets = command_position_;
+  if (switch_hold_requested_.load() && !explicit_disable) {
+    if (!switch_hold_started_) {
+      // read() has copied the fresh robot state on this same control thread.
+      // Freeze once: later JTC updates cannot resume the interrupted trajectory.
+      switch_hold_target_ = state_position_;
+      switch_hold_started_ = true;
+    }
+    targets = switch_hold_target_;
+  }
   if (!explicit_disable && (!all_finite(targets) || !all_finite(command_effort_))) {
     inhibit_motion("Non-finite position or effort command");
     return hardware_interface::return_type::ERROR;
@@ -502,6 +521,8 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
   if (disable_requested_.load() || disable_sequence_ != 0) {
     // DISABLE remains terminal until on_activate resets this lifecycle.
     command_mode_.store(msg::JointCommand::MODE_DISABLE);
+  } else if (switch_hold_requested_.load()) {
+    command_mode_.store(msg::JointCommand::MODE_HOLD);
   } else if (safe_stop_requested_.load()) {
     const bool return_position_control_enabled = std::any_of(
       configured_protocol_indices_.begin(), configured_protocol_indices_.end(),
@@ -719,7 +740,9 @@ bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & tar
   TrajectoryDrive::Values caps{}, velocities{};
   for (const auto i : configured_protocol_indices_) {
     caps[i] = pos_vel_raw_speed_cap_ * std::abs(position_scales_[i]);
-    if (velocity_claimed_mask_.load() & (1U << i)) {velocities[i] = command_velocity_[i];}
+    if (!switch_hold_requested_.load() && (velocity_claimed_mask_.load() & (1U << i))) {
+      velocities[i] = command_velocity_[i];
+    }
   }
   TrajectoryDrive::PosVelFrame encoded;
   std::string error;
@@ -824,6 +847,45 @@ void MicroRosSystem::request_safe_stop(
   safe_stop_requested_.store(true);
   response->success = true;
   response->message = "safe return requested; monitor /stm32/status for DISABLE confirmation";
+}
+
+void MicroRosSystem::report_trajectory_drive(
+  const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+  std::shared_ptr<std_srvs::srv::Trigger::Response> response)
+{
+  std::lock_guard<std::mutex> lock(motor_control_mutex_);
+  const bool ready = active_.load() && !motion_inhibited_.load() &&
+    !disable_requested_.load() && drive_ready_locked();
+  std::ostringstream json;
+  json << std::boolalpha << std::setprecision(17)
+    << "{\"schema_version\":1,\"managed\":" << managed_drive_
+    << ",\"drive_mode\":\"" << (pos_vel_drive_ ? "POS_VEL" : "MIT") << "\""
+    << ",\"active\":" << active_.load() << ",\"ready\":" << ready
+    << ",\"motion_inhibited\":" << motion_inhibited_.load()
+    << ",\"hold_for_switch\":" << switch_hold_requested_.load()
+    << ",\"joint_mask\":" << configured_joint_mask_
+    << ",\"motor_speed_limit\":" << pos_vel_raw_speed_cap_
+    << ",\"boot_id\":\"" << drive_boot_id_ << "\""
+    << ",\"control_epoch\":" << drive_epoch_
+    << ",\"source_id\":\"" << drive_source_id_ << "\""
+    << ",\"lease_id\":" << drive_lease_id_ << "}";
+  response->success = true;  // Successful observation, not motion admission.
+  response->message = json.str();
+}
+
+void MicroRosSystem::request_switch_hold(
+  const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+  std::shared_ptr<std_srvs::srv::Trigger::Response> response)
+{
+  std::lock_guard<std::mutex> lock(motor_control_mutex_);
+  if (!active_.load() || motion_inhibited_.load() || disable_requested_.load() || !drive_ready_locked()) {
+    response->success = false;
+    response->message = "cannot establish controlled hold without active fresh drive admission";
+    return;
+  }
+  switch_hold_requested_.store(true);
+  response->success = true;
+  response->message = "controlled hold requested; verify fresh stationary feedback before explicit supported DISABLE";
 }
 
 void MicroRosSystem::request_hold(

@@ -86,6 +86,12 @@ private:
   void request_safe_stop(
     const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
     std::shared_ptr<std_srvs::srv::Trigger::Response> response);
+  void report_trajectory_drive(
+    const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
+    std::shared_ptr<std_srvs::srv::Trigger::Response> response);
+  void request_switch_hold(
+    const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
+    std::shared_ptr<std_srvs::srv::Trigger::Response> response);
   void request_hold(
     const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
     std::shared_ptr<std_srvs::srv::Trigger::Response> response);
@@ -116,6 +122,9 @@ private:
   std::array<double, kJointCount> position_scales_{};
   std::array<double, kJointCount> position_offsets_{};
   std::array<double, kJointCount> return_start_{};
+  std::array<double, kJointCount> switch_hold_target_{};
+  bool switch_hold_started_{false};  // Lifecycle/write thread only.
+  std::atomic<bool> switch_hold_requested_{false};
 
   Gains hold_gains_;
   Gains track_gains_;
@@ -144,6 +153,8 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr safe_stop_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr disable_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr hold_service_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr switch_hold_service_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr trajectory_drive_service_;
   std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
   std::thread executor_thread_;
 

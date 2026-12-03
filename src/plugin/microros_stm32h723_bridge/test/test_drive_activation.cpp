@@ -42,6 +42,15 @@ struct MicroRosSystemTestAccess
   }
   static void stop(MicroRosSystem & s) {s.stop_executor();}
   static bool active(const MicroRosSystem & s) {return s.active_.load();}
+  static void switch_hold(MicroRosSystem & s)
+  {
+    auto result = std::make_shared<std_srvs::srv::Trigger::Response>();
+    s.request_switch_hold(std::make_shared<std_srvs::srv::Trigger::Request>(), result);
+    ASSERT_TRUE(result->success) << result->message;
+    s.command_position_[0] = .8; s.command_position_[6] = .02;
+    s.command_velocity_.fill(10);  // Old JTC references must no longer be used.
+    s.velocity_claimed_mask_.store(0x41);
+  }
   static bool cancelled(MicroRosSystem & s)
   {
     auto result = std::make_shared<std_srvs::srv::Trigger::Response>();
@@ -53,7 +62,7 @@ struct MicroRosSystemTestAccess
 namespace
 {
 enum class Fault {None, NotDisabled, OtherAxisPosVel, ConfigureFailure, WrongMode, Reboot,
-  WrongMask, WrongLease, MissingReadback, CancelPending};
+  WrongMask, WrongLease, MissingReadback, CancelPending, DelayedJoints, MissingJoints};
 
 // Actual ROS service, status subscriptions and command publications, isolated
 // from production topics and DDS domain. Delays model asynchronous readback.
@@ -120,6 +129,8 @@ public:
     masked_sub = node->create_subscription<msg::JointCommandMasked>(root + "/masked", qos,
       [this](msg::JointCommandMasked::SharedPtr m) {
         EXPECT_EQ(m->active_joint_mask, 0x41U);
+        EXPECT_FLOAT_EQ(m->position[0], .2f); EXPECT_FLOAT_EQ(m->position[6], -1.f);
+        EXPECT_FLOAT_EQ(m->velocity[0], 0.f); EXPECT_FLOAT_EQ(m->velocity[6], 0.f);
         for (int i = 1; i < 6; ++i) {EXPECT_EQ(m->kp[i], 0); EXPECT_EQ(m->effort[i], 0);}
         ++frames;
       });
@@ -145,7 +156,8 @@ public:
         sensor_msgs::msg::JointState joints;
         joints.name = {"joint1", "gripper_finger_left_joint"};
         joints.position = {.2, -1}; joints.velocity = {0, 0}; joints.effort = {0, 0};
-        joint_pub->publish(joints);
+        if (fault_ != Fault::MissingJoints &&
+          (fault_ != Fault::DelayedJoints || ++joint_ticks > 60)) {joint_pub->publish(joints);}
       });
     MicroRosSystemTestAccess::run(system, node);
     // DDS matching + first complete feedback sample before activation preflight.
@@ -158,7 +170,7 @@ private:
   Fault fault_;
   std::shared_ptr<rclcpp::Node> node;
   msg::MotorControlStatus status;
-  int ticks{0}; uint8_t target_mode{0};
+  int ticks{0}, joint_ticks{0}; uint8_t target_mode{0};
   rclcpp::Publisher<msg::MotorControlStatus>::SharedPtr status_pub;
   rclcpp::Publisher<msg::HardwareStatus>::SharedPtr hw_pub;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_pub;
@@ -190,10 +202,36 @@ TEST(DriveActivation, MitReleasesOwnershipAndPublishesOnlySelectedAxes)
   EXPECT_GT(peer.frames.load(), 0U); EXPECT_EQ(peer.stops.load(), 0U);
 }
 
+TEST(DriveActivation, WaitsForIndependentJointFeedbackBeforeConfiguration)
+{
+  Peer peer(true, Fault::DelayedJoints);
+  auto result = std::async(std::launch::async, [&peer]() {return peer.system.on_activate(rclcpp_lifecycle::State());});
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(peer.requests.load(), 0U);
+  EXPECT_EQ(peer.frames.load(), 0U);
+  EXPECT_EQ(result.get(), hardware_interface::CallbackReturn::SUCCESS);
+  EXPECT_EQ(peer.requests.load(), 2U);
+}
+
+TEST(DriveActivation, ControlledSwitchHoldKeepsLeaseFramesAndIgnoresOldTrajectory)
+{
+  for (const bool pos_vel : {true, false}) {
+    Peer peer(pos_vel);
+    ASSERT_EQ(peer.system.on_activate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::SUCCESS);
+    MicroRosSystemTestAccess::switch_hold(peer.system);
+    for (int i = 0; i < 6; ++i) {
+      ASSERT_EQ(peer.system.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01)), hardware_interface::return_type::OK);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_GE(peer.frames.load(), 5U);
+    EXPECT_EQ(peer.stops.load(), 0U);
+  }
+}
+
 TEST(DriveActivation, RejectsUnsafeOrUnconfirmedTransitionsWithoutMotionOrAutomaticDisable)
 {
   for (const auto fault : {Fault::NotDisabled, Fault::ConfigureFailure, Fault::WrongMode,
-    Fault::Reboot, Fault::WrongMask, Fault::WrongLease, Fault::MissingReadback}) {
+    Fault::Reboot, Fault::WrongMask, Fault::WrongLease, Fault::MissingReadback, Fault::MissingJoints}) {
     SCOPED_TRACE(static_cast<int>(fault));
     Peer peer(true, fault);
     EXPECT_EQ(peer.system.on_activate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::ERROR);

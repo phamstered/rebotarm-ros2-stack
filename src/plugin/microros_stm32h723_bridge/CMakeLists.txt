@@ -144,6 +144,7 @@ install(PROGRAMS
   scripts/mock_motor_control_v2.py
   scripts/mock_vla_chunk_publisher.py
   scripts/single_motor_smoke_test.py
+  scripts/trajectory_drive_guard.py
   scripts/stm32_state_republisher.py
   DESTINATION lib/${PROJECT_NAME}
 )
@@ -172,6 +173,7 @@ if(BUILD_TESTING)
     ENV ROS_DOMAIN_ID=218 ROS_LOCALHOST_ONLY=1 TIMEOUT 40)
   ament_add_pytest_test(test_gripper_trajectory test/test_gripper_trajectory.py)
   ament_add_pytest_test(test_teleop_checks test/test_teleop_checks.py)
+  ament_add_pytest_test(test_trajectory_drive_guard test/test_trajectory_drive_guard.py)
   ament_add_gtest(test_stop_lifecycle test/test_stop_lifecycle.cpp)
   target_include_directories(test_stop_lifecycle PRIVATE include)
   target_link_libraries(test_stop_lifecycle ${HARDWARE_LIBRARY} "${cpp_typesupport_target}" yaml-cpp)

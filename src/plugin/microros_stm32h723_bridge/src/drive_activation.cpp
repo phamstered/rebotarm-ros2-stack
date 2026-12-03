@@ -32,8 +32,16 @@ bool MicroRosSystem::activate_managed_drive()
     };
 
   Status initial;
-  while (!cancelled() && !snapshot(initial)) {paused();}
-  if (cancelled()) {return fail("cancelled or no fresh MotorControlStatus");}
+  auto feedback_ready = [this]() {
+      std::lock_guard<std::mutex> lock(feedback_mutex_);
+      return feedback_.valid && required_joints_active_.load() &&
+             Clock::now() - feedback_.received_at <= state_timeout_;
+    };
+  // DDS subscriptions match independently. MotorControlStatus can arrive before
+  // JointState/HardwareStatus when controller_manager immediately activates us.
+  // Wait within the same bounded deadline before issuing any configuration.
+  while (!cancelled() && !(snapshot(initial) && feedback_ready())) {paused();}
+  if (cancelled()) {return fail("cancelled or missing fresh firmware/joint feedback");}
   if (initial.protocol_version < 4 || !configured_joint_mask_ ||
     initial.mode != msg::HardwareStatus::MODE_DISABLE || !initial.disabled_verified ||
     initial.enabled_joint_mask || initial.switching || initial.operation_state == 1 ||

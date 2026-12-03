@@ -163,3 +163,41 @@ def test_startup_reuses_only_current_domain_manager(domain, expected, pids):
     startup = source.split('stage "Controller Manager and controller states"', 1)[1]
     assert 'existing_controllers=$(arm_domain_controllers) || {' in startup
     assert "if pgrep -f '/controller_manager/ros2_control_node'" not in startup
+
+
+@pytest.mark.parametrize('args,reason', [
+    (['--trajectory-drive=invalid'], 'invalid --trajectory-drive'),
+    (['--trajectory-drive=POS_VEL'], 'managed trajectory requires'),
+    (['--trajectory-drive=POS_VEL', '--position-controller=trajectory', '--support-confirmed=true', '--clean=false', '--gravity=true'], 'cannot use gravity'),
+    (['--trajectory-drive=MIT', '--position-controller=trajectory', '--support-confirmed=true', '--clean=false', '--pos-vel-speed=nan'], 'finite and positive'),
+])
+def test_managed_startup_rejects_invalid_options_before_ros_or_process_mutation(args, reason):
+    result = subprocess.run(['bash', str(SCRIPT), *args], text=True, capture_output=True, timeout=5)
+    assert result.returncode == 2
+    assert reason in result.stderr
+
+
+def test_managed_cleanup_never_uses_legacy_return_or_disables_on_failure(tmp_path):
+    source = SCRIPT.read_text()
+    function = 'safe_stop_ros2_control() {' + source.split('safe_stop_ros2_control() {', 1)[1].split('stop_matching_processes() {', 1)[0]
+    mocks = r'''
+        ROS_DOMAIN_ID=0; CONTROLLER_PID=100
+        TRAJECTORY_DRIVE=POS_VEL; REQUIRED_ACTIVE_JOINT_MASK=65; POS_VEL_SPEED=.2
+        pgrep() { echo 123; }
+        arm_controller_domain() { echo 0; }
+        ps() { echo 100; }
+        timeout() { shift; "$@"; }
+        ros2() {
+            echo "$*" >> "$ROOT/calls"
+            if [[ "$1" == run ]]; then return 1; fi
+            echo 'success=True'
+        }
+    '''
+    result = subprocess.run(['bash', '-c', mocks + function + '\nsafe_stop_ros2_control'],
+                            env=dict(os.environ, ROOT=str(tmp_path)), text=True, capture_output=True, timeout=5)
+    calls = (tmp_path / 'calls').read_text()
+    assert result.returncode == 1
+    assert 'trajectory_drive_guard.py disabled' in calls
+    assert '/microros_stm32h723_hardware/hold' in calls
+    assert '/safe_stop' not in calls and '/disable' not in calls
+    assert 'no automatic DISABLE' in result.stderr
