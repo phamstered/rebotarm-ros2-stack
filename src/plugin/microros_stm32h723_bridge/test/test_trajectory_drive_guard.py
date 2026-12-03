@@ -123,3 +123,13 @@ def test_high_rate_status_repeats_do_not_count_as_command_progress():
     assert guard.acknowledgement_progress(43, 42) == -1
     assert guard.acknowledgement_progress(0xffffffff, 0) == 1
     assert guard.acknowledgement_progress(0, 0xffffffff) == -1
+
+
+def test_delayed_completed_query_never_renews_old_runtime_identity():
+    reply = SimpleNamespace(success=True, message='{"boot_id":"20","control_epoch":3}')
+    assert guard.runtime_reply(reply, 10., 10.49)['boot_id'] == '20'
+    assert guard.runtime_reply(reply, 10., 10.5) is None
+    assert guard.runtime_reply(reply, 10., 11.) is None
+    assert guard.runtime_reply(reply, 10., 9.9) is None
+    for success, message in [(False, '{}'), (True, 'bad json'), (True, '[]')]:
+        assert guard.runtime_reply(SimpleNamespace(success=success, message=message), 10., 10.1) is None

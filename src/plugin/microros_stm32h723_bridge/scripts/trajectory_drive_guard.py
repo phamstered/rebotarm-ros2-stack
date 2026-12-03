@@ -115,6 +115,18 @@ def acknowledgement_progress(previous, current):
     return 0 if distance == 0 else (1 if distance < 0x80000000 else -1)
 
 
+def runtime_reply(reply, requested_at, now):
+    # A delayed completed future must not renew a cached identity. Age starts
+    # when the query was sent, consistent with the Bridge registry.
+    if not reply.success or not 0 <= now - requested_at < .5:
+        return None
+    try:
+        value = json.loads(reply.message)
+        return value if isinstance(value, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=['preflight', 'ready', 'disabled', 'stationary'])
@@ -215,8 +227,8 @@ def main():
                 if pending is not None and pending.done():
                     try:
                         reply = pending.result()
-                        runtime['value'] = json.loads(reply.message) if reply.success else None
-                        runtime['at'] = now
+                        runtime['value'] = runtime_reply(reply, requested_at, now)
+                        runtime['at'] = requested_at
                     except Exception:
                         runtime['value'] = None
                     pending = None
