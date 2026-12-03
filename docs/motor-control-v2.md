@@ -186,6 +186,9 @@ motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。64 位 ID 
 `--clean=false`，POS_VEL 还要求 `--gravity=false --joint4-calibration=false`。
 启动前用只读 `trajectory_drive_guard.py preflight` 核验新鲜全局 DISABLE，
 启动后用 `ready` 核验实际帧、递增固件 ACK 与插件会话身份，不能只检查进程存在。
+安装后可先执行 `ros2 run microros_stm32h723_bridge trajectory_drive_guard.py --help`
+核对入口可执行；该检查不连接 ROS 或发送电机命令。脚本保留执行权限，以支持
+`colcon build --symlink-install`；回归测试同时覆盖源码入口与安装后的 `ros2 run` 入口。
 插件查询的新鲜度从请求发出时计时，达到 500 ms 的迟到回包不延长旧身份的有效期。
 `stationary` 要求受控保持、至少 0.25 秒连续反馈、速度不超过 0.02 rad/s、
 位置变化不超过 0.01 rad（电机原始单位）；`disabled` 单独核验明确停机反馈。

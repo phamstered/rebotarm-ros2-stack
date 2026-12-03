@@ -2,6 +2,7 @@
 from copy import deepcopy
 import importlib.util
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,14 @@ SCRIPT = Path(__file__).parents[1] / 'scripts' / 'trajectory_drive_guard.py'
 spec = importlib.util.spec_from_file_location('trajectory_drive_guard', SCRIPT)
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
+
+
+def test_guard_can_be_executed_directly_for_symlink_install():
+    result = subprocess.run([str(SCRIPT), '--help'], capture_output=True,
+                            text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert '--drive' in result.stdout
+    assert 'stationary' in result.stdout
 
 
 def status():
