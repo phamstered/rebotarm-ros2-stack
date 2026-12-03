@@ -145,6 +145,7 @@ install(PROGRAMS
   scripts/mock_vla_chunk_publisher.py
   scripts/single_motor_smoke_test.py
   scripts/trajectory_drive_guard.py
+  scripts/verify_jtc_joint1_joint7.py
   scripts/stm32_state_republisher.py
   DESTINATION lib/${PROJECT_NAME}
 )
@@ -174,6 +175,11 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_gripper_trajectory test/test_gripper_trajectory.py)
   ament_add_pytest_test(test_teleop_checks test/test_teleop_checks.py)
   ament_add_pytest_test(test_trajectory_drive_guard test/test_trajectory_drive_guard.py)
+  ament_add_pytest_test(test_jtc_bench_finish test/test_jtc_bench_finish.py)
+  add_test(NAME jtc_bench_installed_cli
+    COMMAND ros2 run ${PROJECT_NAME} verify_jtc_joint1_joint7.py --help)
+  set_tests_properties(jtc_bench_installed_cli PROPERTIES TIMEOUT 10
+    PASS_REGULAR_EXPRESSION "--inject-command-loss")
   add_test(NAME trajectory_drive_guard_installed_cli
     COMMAND ros2 run ${PROJECT_NAME} trajectory_drive_guard.py --help)
   set_tests_properties(trajectory_drive_guard_installed_cli PROPERTIES

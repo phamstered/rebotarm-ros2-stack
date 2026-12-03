@@ -56,7 +56,9 @@ def result(future, timeout=10):
 
 
 class Peer:
-    def __init__(self):
+    def __init__(self, full_feedback=False):
+        self.feedback_indices = list(range(7)) if full_feedback else [0, 6]
+        self.feedback_names = (["joint" + str(i) for i in range(1, 7)] + [JOINTS[1]]) if full_feedback else JOINTS
         self.node = rclpy.create_node('managed_jtc_peer')
         self.model = MotorControlSim(boot_id=12345, supported_mask=127)
         self.model.position = [-.2, 0., 0., 0., 0., 0., -1.]
@@ -144,10 +146,10 @@ class Peer:
         self.hw_pub.publish(hw)
         joints = JointState()
         joints.header.stamp = stamp
-        joints.name = JOINTS
-        joints.position = [self.model.position[i] for i in (0, 6)]
-        joints.velocity = [(self.model.position[i] - old[i]) / .005 for i in (0, 6)]
-        joints.effort = [0., 0.]
+        joints.name = self.feedback_names
+        joints.position = [self.model.position[i] for i in self.feedback_indices]
+        joints.velocity = [(self.model.position[i] - old[i]) / .005 for i in self.feedback_indices]
+        joints.effort = [0.] * len(self.feedback_indices)
         self.joint_pub.publish(joints)
 
     def trigger(self, name):
