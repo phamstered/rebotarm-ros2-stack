@@ -174,6 +174,10 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_gripper_trajectory test/test_gripper_trajectory.py)
   ament_add_pytest_test(test_teleop_checks test/test_teleop_checks.py)
   ament_add_pytest_test(test_trajectory_drive_guard test/test_trajectory_drive_guard.py)
+  add_test(NAME trajectory_drive_guard_installed_cli
+    COMMAND ros2 run ${PROJECT_NAME} trajectory_drive_guard.py --help)
+  set_tests_properties(trajectory_drive_guard_installed_cli PROPERTIES
+    TIMEOUT 10 PASS_REGULAR_EXPRESSION "--drive")
   ament_add_gtest(test_stop_lifecycle test/test_stop_lifecycle.cpp)
   target_include_directories(test_stop_lifecycle PRIVATE include)
   target_link_libraries(test_stop_lifecycle ${HARDWARE_LIBRARY} "${cpp_typesupport_target}" yaml-cpp)
