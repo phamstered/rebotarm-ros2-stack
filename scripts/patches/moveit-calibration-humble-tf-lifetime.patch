@@ -1,0 +1,12 @@
+--- a/moveit_calibration_gui/handeye_calibration_rviz_plugin/include/moveit/handeye_calibration_rviz_plugin/handeye_control_widget.h
++++ b/moveit_calibration_gui/handeye_calibration_rviz_plugin/include/moveit/handeye_calibration_rviz_plugin/handeye_control_widget.h
+@@ -119,7 +119,8 @@
+   ~ControlTabWidget()
+   {
+     tf_tools_.reset();
+-    tf_buffer_.reset();
++    // tf_listener_ holds a reference to this buffer. Member destruction stops
++    // and joins the listener before destroying the earlier-declared buffer.
+     solver_.reset();
+     solver_plugins_loader_.reset();
+     move_group_.reset();

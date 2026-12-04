@@ -1,0 +1,11 @@
+--- a/moveit_calibration_gui/handeye_calibration_rviz_plugin/include/moveit/handeye_calibration_rviz_plugin/handeye_control_widget.h
++++ b/moveit_calibration_gui/handeye_calibration_rviz_plugin/include/moveit/handeye_calibration_rviz_plugin/handeye_control_widget.h
+@@ -186,8 +186,6 @@
+ 
+   void setGroupName(const std::string& group_name);
+ 
+-  void planningGroupNamespaceChanged();
+-
+   void saveJointStateBtnClicked(bool clicked);
+ 
+   void loadJointStateBtnClicked(bool clicked);
