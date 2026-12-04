@@ -1,0 +1,13 @@
+--- a/moveit_calibration_gui/handeye_calibration_rviz_plugin/include/moveit/handeye_calibration_rviz_plugin/handeye_calibration_display.h
++++ b/moveit_calibration_gui/handeye_calibration_rviz_plugin/include/moveit/handeye_calibration_rviz_plugin/handeye_calibration_display.h
+@@ -83,8 +83,8 @@
+   void onInitialize() override;
+ 
+ private:
+-  rviz_common::PanelDockWidget* frame_dock_;
+-  HandEyeCalibrationFrame* frame_;
++  rviz_common::PanelDockWidget* frame_dock_ = nullptr;
++  HandEyeCalibrationFrame* frame_ = nullptr;
+ };
+ 
+ }  // namespace moveit_rviz_plugin

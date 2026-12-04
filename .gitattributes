@@ -1,0 +1,2 @@
+# Unified patches represent an unchanged empty source line with one space.
+scripts/patches/*.patch whitespace=-blank-at-eol

@@ -1,0 +1,193 @@
+--- a/moveit_calibration_gui/handeye_calibration_rviz_plugin/src/handeye_control_widget.cpp
++++ b/moveit_calibration_gui/handeye_calibration_rviz_plugin/src/handeye_control_widget.cpp
+@@ -44,6 +44,60 @@
+ {
+ const std::string LOGNAME = "handeye_control_widget";
+ const double MIN_ROTATION = M_PI / 36.;  // Smallest allowed rotation, 5 degrees
++
++namespace
++{
++// Read measured joints, not the uninitialized scene state. In Humble 2.5.9,
++// the scene-only wait path starts with a SYSTEM_TIME timestamp and can throw
++// when compared with the node's ROS_TIME before the first scene message.
++moveit::core::RobotStatePtr readCalibrationState(
++    const planning_scene_monitor::PlanningSceneMonitorPtr& psm,
++    const rclcpp::Node::SharedPtr& node, const std::string& group, std::string& error)
++{
++  if (!psm || !psm->getRobotModel() || !psm->getRobotModel()->hasJointModelGroup(group))
++  {
++    error = "Select a valid planning group before sampling.";
++    return nullptr;
++  }
++  const auto monitor = psm->getStateMonitor();
++  if (!monitor)
++  {
++    error = "Joint state monitor is not running. Sample not recorded.";
++    return nullptr;
++  }
++  try
++  {
++    const auto requested = node->now();
++    if (!monitor->waitForCurrentState(requested, 0.25) ||
++        !monitor->haveCompleteState(node->now() - rclcpp::Duration::from_seconds(0.5)))
++    {
++      error = "Missing or stale joint feedback. Check the joint_states remapping. Sample not recorded.";
++      return nullptr;
++    }
++    auto snapshot = monitor->getCurrentStateAndTime();
++    const double age = (node->now() - snapshot.second).seconds();
++    if (!snapshot.first || age > 0.5 || age < -0.1)
++    {
++      error = "Joint feedback timestamp is outside the allowed age. Sample not recorded.";
++      return nullptr;
++    }
++    for (const auto& name : snapshot.first->getVariableNames())
++    {
++      if (!std::isfinite(snapshot.first->getVariablePosition(name)))
++      {
++        error = "Joint feedback contains a non-finite position. Sample not recorded.";
++        return nullptr;
++      }
++    }
++    return snapshot.first;
++  }
++  catch (const std::exception& ex)
++  {
++    error = std::string("Unable to read joint feedback: ") + ex.what();
++    return nullptr;
++  }
++}
++}  // namespace
+ 
+ ProgressBarWidget::ProgressBarWidget(QWidget* parent, int min, int max, int value) : QWidget(parent)
+ {
+@@ -597,39 +651,40 @@
+ 
+ void ControlTabWidget::takeSampleBtnClicked([[maybe_unused]] bool clicked)
+ {
+-  if (frameNamesEmpty() || !takeTransformSamples())
+-    return;
+-
++  if (frameNamesEmpty())
++    return;
++
++  std::string error;
++  const auto state = readCalibrationState(planning_scene_monitor_, node_, group_name_->currentText().toStdString(), error);
++  if (!state)
++  {
++    RCLCPP_WARN(node_->get_logger(), "%s", error.c_str());
++    calibration_display_->setStatus(rviz_common::properties::StatusProperty::Warn, "Calibration sample",
++                                    QString::fromStdString(error));
++    return;
++  }
++  const auto* jmg = state->getJointModelGroup(group_name_->currentText().toStdString());
++  const auto& names = jmg->getActiveJointModelNames();
++  if (!joint_names_.empty() && joint_names_ != names)
++  {
++    calibration_display_->setStatus(rviz_common::properties::StatusProperty::Warn, "Calibration sample",
++                                    "Planning group changed. Clear samples before recording another group.");
++    return;
++  }
++  std::vector<double> values;
++  state->copyJointGroupPositions(jmg, values);
++  if (values.size() != names.size() || !takeTransformSamples())
++    return;
++
++  // Commit joint values alongside the accepted TF pair, before invoking the
++  // solver. A failed solve must not leave sample and joint-state counts unequal.
++  joint_names_ = names;
++  joint_states_.push_back(values);
++  auto_progress_->setMax(joint_states_.size());
++  calibration_display_->setStatus(rviz_common::properties::StatusProperty::Ok, "Calibration sample",
++                                  "Sample recorded with fresh joint feedback.");
+   if (effector_wrt_world_.size() == object_wrt_sensor_.size() && effector_wrt_world_.size() > 4)
+-    if (!solveCameraRobotPose())
+-      return;
+-
+-  // Save the joint values of current robot state
+-  if (planning_scene_monitor_)
+-  {
+-    planning_scene_monitor_->waitForCurrentRobotState(rclcpp::Clock(RCL_ROS_TIME).now(), 0.1);  // Revisit this change
+-    const planning_scene_monitor::LockedPlanningSceneRO& ps =
+-        planning_scene_monitor::LockedPlanningSceneRO(planning_scene_monitor_);
+-    if (ps)
+-    {
+-      const moveit::core::RobotState& state = ps->getCurrentState();
+-      const moveit::core::JointModelGroup* jmg = state.getJointModelGroup(group_name_->currentText().toStdString());
+-      const std::vector<std::string>& names = jmg->getActiveJointModelNames();
+-      if (joint_names_.size() != names.size() || joint_names_ != names)
+-      {
+-        joint_names_.clear();
+-        joint_states_.clear();
+-      }
+-      std::vector<double> state_joint_values;
+-      state.copyJointGroupPositions(jmg, state_joint_values);
+-      if (names.size() == state_joint_values.size())
+-      {
+-        joint_names_ = names;
+-        joint_states_.push_back(state_joint_values);
+-        auto_progress_->setMax(joint_states_.size());
+-      }
+-    }
+-  }
++    solveCameraRobotPose();
+ }
+ 
+ void ControlTabWidget::deleteLatestSampleBtnClicked([[maybe_unused]] bool clicked)
+@@ -781,22 +836,20 @@
+ {
+   group_name_->clear();
+   planning_scene_monitor_.reset(new planning_scene_monitor::PlanningSceneMonitor(node_, "robot_description","planning_scene_monitor"));
+-  if (planning_scene_monitor_)
+-  {
++  if (planning_scene_monitor_ && planning_scene_monitor_->getRobotModel())
++  {
++    planning_scene_monitor_->startStateMonitor();
+     planning_scene_monitor_->startSceneMonitor(calibration_display_->planning_scene_topic_property_->getStdString());
++    // Manual sampling needs model + TF + measured joints, not a MoveGroup
++    // service. Populate groups even when that optional service is unavailable.
++    const auto& kmodel = planning_scene_monitor_->getRobotModel();
++    for (const auto& group_name : kmodel->getJointModelGroupNames())
++      group_name_->addItem(group_name.c_str());
+     std::string service_name = planning_scene_monitor::PlanningSceneMonitor::DEFAULT_PLANNING_SCENE_SERVICE;
+     if (!calibration_display_->move_group_ns_property_->getStdString().empty())
+       service_name = rclcpp::names::append(calibration_display_->move_group_ns_property_->getStdString(), service_name);
+-    if (planning_scene_monitor_->requestPlanningSceneState(service_name))
+-    {
+-      const moveit::core::RobotModelConstPtr& kmodel = planning_scene_monitor_->getRobotModel();
+-      for (const std::string& group_name : kmodel->getJointModelGroupNames())
+-      {
+-        group_name_->addItem(group_name.c_str());
+-      }
+-      if (!group_name_->currentText().isEmpty())
+-        setGroupName(group_name_->currentText().toStdString());
+-    }
++    if (planning_scene_monitor_->requestPlanningSceneState(service_name) && !group_name_->currentText().isEmpty())
++      setGroupName(group_name_->currentText().toStdString());
+   }
+ }
+ 
+@@ -1070,13 +1123,16 @@
+     return;
+   }
+ 
+-  // Get current joint state as start state
+-  moveit::core::RobotStatePtr start_state = move_group_->getCurrentState();
+-  planning_scene_monitor_->waitForCurrentRobotState(rclcpp::Clock(RCL_ROS_TIME).now(), 0.1);
+-  const planning_scene_monitor::LockedPlanningSceneRO& ps =
+-      planning_scene_monitor::LockedPlanningSceneRO(planning_scene_monitor_);
+-  if (ps)
+-    start_state.reset(new moveit::core::RobotState(ps->getCurrentState()));
++  // Use the same measured-state checks as manual sampling; never plan from
++  // an uninitialized scene or dereference a null MoveGroup state.
++  std::string error;
++  auto start_state = readCalibrationState(planning_scene_monitor_, node_, group_name_->currentText().toStdString(), error);
++  if (!start_state)
++  {
++    RCLCPP_WARN(node_->get_logger(), "%s", error.c_str());
++    planning_res_ = ControlTabWidget::FAILURE_INVALID_JOINT_STATE;
++    return;
++  }
+ 
+   // Plan motion to the recorded joint state target
+ if (auto_progress_->getValue() < static_cast<int>(joint_states_.size()))

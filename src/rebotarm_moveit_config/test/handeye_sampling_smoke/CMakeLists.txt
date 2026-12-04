@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.16)
+project(handeye_sampling_smoke)
+find_package(ament_cmake REQUIRED)
+find_package(OpenCV REQUIRED)
+find_package(moveit_calibration_gui REQUIRED)
+find_package(moveit_ros_visualization REQUIRED)
+find_package(moveit_ros_planning_interface REQUIRED)
+find_package(moveit_visual_tools REQUIRED)
+find_package(rviz_visual_tools REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(Qt5 REQUIRED COMPONENTS Widgets)
+add_executable(handeye_sampling_smoke smoke.cpp)
+target_include_directories(handeye_sampling_smoke BEFORE PRIVATE ${OpenCV_INCLUDE_DIRS})
+ament_target_dependencies(handeye_sampling_smoke moveit_calibration_gui moveit_ros_visualization
+  moveit_ros_planning_interface moveit_visual_tools rviz_visual_tools tf2_ros)
+# The external ROS 2 branch exports a misspelled legacy library name. Link its
+# actual installed library explicitly until that upstream export is corrected.
+get_filename_component(calibration_prefix "${moveit_calibration_gui_DIR}/../../.." ABSOLUTE)
+find_library(calibration_core NAMES moveit_handeye_calibration_rviz_plugin_core PATHS "${calibration_prefix}/lib" REQUIRED NO_DEFAULT_PATH)
+target_link_libraries(handeye_sampling_smoke ${calibration_core} Qt5::Widgets)
+enable_testing()
+add_test(NAME handeye_sampling COMMAND handeye_sampling_smoke)
+set_tests_properties(handeye_sampling PROPERTIES TIMEOUT 45 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ROS_LOCALHOST_ONLY=1")

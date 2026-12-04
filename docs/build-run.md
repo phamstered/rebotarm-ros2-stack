@@ -207,3 +207,51 @@ ROS_DOMAIN_ID=229 python3 src/plugin/microros_stm32h723_bridge/test/smoke_trajec
 ```
 
 该测试启动自己的 mock STM32 与真实 JTC/硬件插件，确认速度非零、切回 Teleop 清零、重新激活无残值及 DISABLE 清零；退出仅清理自建进程。隔离测试通过不代表真机振动已经消除。
+
+
+## RViz 手眼标定（Humble）
+
+`moveit_calibration` 的 ROS 2 分支 `3f9d48e` 在没有 MoveGroup 场景消息时点击采样，
+会进入 MoveIt 2.5.9 的 scene-only 状态等待路径，用 ROS Time 比较尚为 System Time 的初始值并导致 RViz 退出。
+本仓库维护 `scripts/patches/moveit-calibration-humble-sampling.patch`，修改外部插件的采样与状态读取路径；
+配套 `moveit-calibration-humble-unused-slot.patch` 删除未实现、未连接的 Qt 槽声明，避免生成的 moc 引用缺失符号。
+TF 生命周期补丁让监听线程退出后再释放 Buffer，显示对象初始化补丁让尚未初始化的 RViz 面板也可安全析构；这两项覆盖采样窗口退出路径。
+补丁会启动 JointState 监听，验证完整、新鲜、有限值的反馈及有效规划组；失败时不追加 TF 或关节样本。
+自动规划也使用同一状态检查。手动采样无需 MoveGroup 服务，自动运动仍需要正常的规划服务及控制器。
+
+在 Jetson 上应用与编译（保留外部工作区已有的 Humble 兼容改动）：
+
+```bash
+python3 scripts/apply_handeye_humble_patch.py ~/moveit_calibration_ws/src/moveit_calibration --dry-run
+python3 scripts/apply_handeye_humble_patch.py ~/moveit_calibration_ws/src/moveit_calibration
+source /opt/ros/humble/setup.bash
+source ~/moveit_calibration_ws/install/setup.bash
+(cd ~/moveit_calibration_ws && CMAKE_BUILD_PARALLEL_LEVEL=1 MAKEFLAGS=-j1 colcon build --executor sequential --packages-select moveit_calibration_gui)
+colcon build --packages-select rebotarm_moveit_config
+source install/setup.bash
+ros2 launch rebotarm_moveit_config handeye_rviz.launch.py
+```
+
+补丁应用前先完整检查所有待应用文件；不兼容版本直接拒绝，重复执行不重复修改，已有采样补丁时只补齐缺失补丁。原文件备份在外部仓库
+`.handeye-patch-backups/` 下，不会提交或覆盖用户其它改动。运行中的 RViz 需关闭并重新启动才能加载新库。
+
+专用启动文件只启动 RViz，显式传递 URDF/SRDF，解决标定 Frame 下拉框因缺少语义模型而为空的问题。
+默认复用 `moveit.rviz`；首次使用时通过 RViz 的 Add 添加 HandEyeCalibration 显示插件，也可用 `rviz_config:=<已保存的标定配置>` 载入自己的配置。
+默认 `joint_states_topic:=/robot_feedback/joint_states`，与真机反馈保持一致；仿真需明确指定自己的测量 Topic。
+当前入口按实机时间运行（`use_sim_time=false`）。它不会启动 Trajectory、MoveGroup 或发送运动。
+标定时选 Eye-in-hand、机器人基座 `base_link`、末端 `link6`、Sensor 为图像 CameraInfo 对应的光学帧，
+Object 为实际检测出的 `handeye_target`。选择规划组 `arm`。所有关节需持续发布；缺失或过期提示应先排查反馈，不能用增大超时掩盖。
+
+仅在安装了外部标定插件的 ROS 环境运行实际 Qt 采样回归：
+
+```bash
+cmake -S src/rebotarm_moveit_config/test/handeye_sampling_smoke -B /tmp/handeye-sampling-smoke
+cmake --build /tmp/handeye-sampling-smoke -j2
+ROS_DOMAIN_ID=226 ROS_LOCALHOST_ONLY=1 ctest --test-dir /tmp/handeye-sampling-smoke --output-on-failure
+```
+
+若 Jetson 上存在多套 OpenCV，配置测试时须用 `-DOpenCV_DIR=<插件编译所用 OpenCV 的 cmake/opencv4 目录>`
+指向同一版本，避免混用系统头文件与插件导出的 ArUco 头文件。该路径可从外部插件构建的 `CMakeCache.txt` 核对。
+
+该测试只在隔离域 226 发布合成关节/TF，不连接生产控制器；覆盖无场景服务、缺失/不完整/过期/非有限值/未来时间戳反馈，
+以及成功采样、恢复、删除和清空。普通 CI 运行补丁应用与启动配置测试，不声称验证了未安装的外部 GUI 插件。
