@@ -122,12 +122,12 @@ struct MicroRosSystemTestAccess
     ASSERT_TRUE(response->success);
   }
 
-  static void request_hold(MicroRosSystem & system)
+  static void request_hold(MicroRosSystem & system, bool healthy = true)
   {
     auto response = std::make_shared<std_srvs::srv::Trigger::Response>();
     system.request_hold(std::make_shared<std_srvs::srv::Trigger::Request>(), response);
     ASSERT_TRUE(response->success);
-    EXPECT_EQ(response->message.find("command publication inhibited"), 0U);
+    EXPECT_EQ(response->message.find(healthy ? "controlled hold requested" : "command publication inhibited"), 0U);
   }
   static void out_of_range(MicroRosSystem & system) {system.command_position_[0] = 4.0;}
 
@@ -296,7 +296,7 @@ TEST(MotorModeAdmission, TransientOwnershipChangeBetweenWritesStillInhibits)
   EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), before);
 }
 
-TEST(TrajectoryPosVel, ExplicitHoldStopsPublicationWithoutDisablingAndAllowsExplicitDisable)
+TEST(TrajectoryPosVel, ExplicitHoldKeepsPublishingAndAllowsExplicitDisable)
 {
   MicroRosSystem system;
   MicroRosSystemTestAccess::prepare(system);
@@ -305,12 +305,25 @@ TEST(TrajectoryPosVel, ExplicitHoldStopsPublicationWithoutDisablingAndAllowsExpl
   const auto sequence = MicroRosSystemTestAccess::sequence(system);
   MicroRosSystemTestAccess::request_hold(system);
   MicroRosSystemTestAccess::write(system);
-  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), sequence);
-  MicroRosSystemTestAccess::assert_inhibited(system);
+  EXPECT_GT(MicroRosSystemTestAccess::sequence(system), sequence);
   MicroRosSystemTestAccess::disable(system);
   MicroRosSystemTestAccess::write(system);
   EXPECT_GT(MicroRosSystemTestAccess::sequence(system), sequence);
   MicroRosSystemTestAccess::assert_disabled(system);
+}
+
+TEST(TrajectoryPosVel, HoldCannotReviveLostAdmission)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::pos_vel(system);
+  MicroRosSystemTestAccess::write(system);
+  const auto sequence = MicroRosSystemTestAccess::sequence(system);
+  MicroRosSystemTestAccess::drive_status(system, 1, 42);
+  MicroRosSystemTestAccess::request_hold(system, false);
+  MicroRosSystemTestAccess::write(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), sequence);
+  MicroRosSystemTestAccess::assert_inhibited(system);
 }
 
 TEST(ManagedStop, LeavesFeedbackWindowRetriesMissingProofAndStopsAfterFreshProof)
