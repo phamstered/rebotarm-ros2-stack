@@ -68,7 +68,15 @@ def move_group_node(enable_gripper=False):
         "moveit_manage_controllers": False,
         "trajectory_execution.allowed_start_tolerance": 0.01,
         "trajectory_execution.allowed_execution_duration_scaling": 1.2,
-        "trajectory_execution.allowed_goal_duration_margin": 1.0,
+        # JTC allows 2 s to settle; reserve another second for action transport.
+        "trajectory_execution.allowed_goal_duration_margin": 3.0,
+        "trajectory_execution.execution_duration_monitoring": True,
+        # No calibrated 3D obstacle updater is configured in this real launch.
+        # MoveIt's supported '~' plugin marker explicitly disables this entry.
+        "sensors": ["disabled_occupancy"],
+        "disabled_occupancy.sensor_plugin": "~disabled",
+        "octomap_frame": "base_link",
+        "octomap_resolution": 0.1,
         "publish_robot_description_semantic": True,
         "allow_trajectory_execution": True,
         "publish_planning_scene": True,
@@ -77,7 +85,7 @@ def move_group_node(enable_gripper=False):
         "publish_transforms_updates": True,
     })
     return Node(
-        package="moveit_ros_move_group", executable="move_group", name="move_group",
+        package="moveit_ros_move_group", executable="move_group",
         parameters=[config], remappings=[("joint_states", "/joint_states")], output="screen",
     )
 

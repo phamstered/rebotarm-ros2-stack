@@ -1,6 +1,6 @@
 # microros_stm32h723_bridge
 
-ROS 2 Humble `hardware_interface::SystemInterface` for a seven-joint STM32H723 micro-ROS motor controller. The plugin receives `JointState` feedback and publishes fixed-size MIT commands. Serial transport remains owned by `micro-ros-agent`.
+ROS 2 Humble `hardware_interface::SystemInterface` for a seven-joint STM32H723 micro-ROS motor controller. The plugin receives `JointState` feedback and publishes fixed-size masked MIT or POS_VEL commands. Serial transport remains owned by `micro-ros-agent`.
 
 Gravity feed-forward is provided by the separately switchable
 `gravity_compensation_controller`. Its per-joint `gravity_scales` and
@@ -11,9 +11,10 @@ commands. `MicroRosSystem` does not calculate gravity; it combines the position
 and effort interface values into the outgoing MIT command.
 
 The package also generates independent `JointCommandV2`, `MotorControlStatus`,
-and `MotorControl` interfaces for manual POS_VEL tasks. The hardware plugin stays
-MIT-only and, once V2 is observed, requires fresh confirmed MIT modes and released
-V2 ownership before activating or writing motion. Loss of that admission latches
+and `MotorControl` interfaces for POS_VEL tasks. Managed trajectory sessions select
+MIT or POS_VEL explicitly; each write requires fresh matching mode and ownership
+admission. POS_VEL uses the driver's position loop without gravity/effort control.
+Legacy MIT sessions require confirmed MIT modes and released V2 ownership. Loss of that admission latches
 motion inhibition: the plugin stops publishing without issuing global DISABLE
 or a wrong-protocol HOLD. The paired firmware owns watchdog HOLD and physical
 fault protection; inhibition is not evidence of confirmed position holding.
@@ -461,3 +462,22 @@ Source references: MoveIt Humble
 [`RobotModel::setKinematicsAllocators`](https://github.com/moveit/moveit2/blob/humble/moveit_core/robot_model/src/robot_model.cpp)
 and
 [`ConstraintSamplerManager::selectDefaultSampler`](https://github.com/moveit/moveit2/blob/humble/moveit_core/constraint_samplers/src/constraint_sampler_manager.cpp).
+
+### Healthy interruption versus communication loss
+
+`~/hold` now freezes the control-thread position once and keeps sending bounded
+MIT/POS_VEL hold frames while drive admission is healthy. Like `~/hold_for_switch`,
+it ignores subsequent JTC references and reports `hold_for_switch=true`; a new
+explicit hardware session is required before trajectory execution can resume.
+It does not automatically DISABLE. Loss of mode/ownership/fresh feedback still
+inhibits publication, leaving firmware protection authoritative; a real command
+loss can still latch fault 11. Holding is confirmed from fresh stationary feedback,
+not from the service response alone.
+
+The six arm JTC joints use a 0.01 rad goal tolerance and a finite 2 s settling
+window. The real MoveIt launch retains execution-duration monitoring with 1.2
+scaling and a 3 s margin, allowing JTC's settling result to arrive before MoveIt's
+outer timeout. Gripper tolerances remain in metres and are unchanged. The real
+launch explicitly disables its unconfigured Octomap updater using MoveIt's `~`
+plugin marker; this does not provide depth-camera obstacle avoidance. Planning
+scene collision objects and self-collision checks remain active.

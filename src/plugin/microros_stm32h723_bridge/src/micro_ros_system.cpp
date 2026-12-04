@@ -919,9 +919,17 @@ void MicroRosSystem::request_hold(
     response->message = "hardware is not active; inspect firmware state";
     return;
   }
-  // This is a terminal interruption, not a resumable trajectory pause. It
-  // works without trusting a possibly stale/wrong-mode position or lease.
-  inhibit_motion("Explicit hold/interruption requested");
+  // A healthy cancellation must not deliberately starve the MCU watchdog.
+  // The control thread freezes its last read position once and ignores later
+  // JTC references until an explicit new hardware session is established.
+  if (!motion_inhibited_.load() && !disable_requested_.load() && drive_ready_locked()) {
+    switch_hold_requested_.store(true);
+    response->success = true;
+    response->message = "controlled hold requested; old trajectory cannot resume; verify fresh stationary feedback";
+    return;
+  }
+  // Lost ownership/mode/feedback cannot authorize a new hold command.
+  inhibit_motion("Hold requested without valid drive admission");
   response->success = true;
   response->message = "command publication inhibited; firmware HOLD/protection must be confirmed from fresh feedback; explicit DISABLE remains available";
 }

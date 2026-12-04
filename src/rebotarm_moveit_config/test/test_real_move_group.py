@@ -45,6 +45,16 @@ class RealMoveGroupTests(unittest.TestCase):
         self.assertIn('name="real_robot"', config["robot_description_semantic"])
         self.assertFalse(config["moveit_manage_controllers"])
         self.assertFalse(config["use_sim_time"])
+        self.assertNotIn("name", node)  # Do not globally rename MoveIt helper nodes.
+        self.assertTrue(config["trajectory_execution.execution_duration_monitoring"])
+        self.assertEqual(config["trajectory_execution.allowed_execution_duration_scaling"], 1.2)
+        controller_file = SOURCE.parents[2] / "plugin/microros_stm32h723_bridge/config/arm_controllers.yaml"
+        constraints = yaml.safe_load(controller_file.read_text())["arm_trajectory_controller"]["ros__parameters"]["constraints"]
+        self.assertEqual(constraints["goal_time"], 2.0)
+        self.assertGreater(config["trajectory_execution.allowed_goal_duration_margin"], constraints["goal_time"])
+        for i in range(1, 7): self.assertEqual(constraints[f"joint{i}"]["goal"], .01)
+        self.assertEqual(config["sensors"], ["disabled_occupancy"])
+        self.assertEqual(config["disabled_occupancy.sensor_plugin"], "~disabled")
         self.assertEqual(config["trajectory_execution.allowed_start_tolerance"], .01)
         expected_controllers = ["arm_trajectory_controller"] + (["gripper_trajectory_controller"] if enabled else [])
         self.assertEqual(config["moveit_simple_controller_manager"]["controller_names"], expected_controllers)

@@ -66,6 +66,7 @@ class Peer:
         self.model.command_v1({'sequence': 40, 'mode': 3}, now - .02)
         self.model.tick(now)
         self.frames, self.stops, self.errors = [], [], []
+        self.drop_commands = False
         self.status_pub = self.node.create_publisher(
             MotorControlStatus, ROOT + '/motor_control_status', qos_profile_sensor_data)
         self.hw_pub = self.node.create_publisher(HardwareStatus, ROOT + '/status', qos_profile_sensor_data)
@@ -88,6 +89,7 @@ class Peer:
         self.model.command_v1({'mode': message.mode, 'sequence': message.sequence}, time.monotonic())
 
     def mit(self, message):
+        if self.drop_commands: return
         values = {key: getattr(message, key) for key in
                   ('sequence', 'mode', 'position', 'velocity', 'kp', 'kd', 'effort')}
         if message.active_joint_mask != MASK or any(
@@ -105,6 +107,7 @@ class Peer:
         self.record('MIT', message, code)
 
     def pos_vel(self, message):
+        if self.drop_commands: return
         code = self.model.command_v2({key: getattr(message, key) for key in
             ('boot_id', 'control_epoch', 'source_id', 'lease_id', 'sequence', 'mode',
              'control_mode', 'active_joint_mask', 'position', 'velocity_limit')}, time.monotonic())
@@ -147,8 +150,9 @@ class Peer:
         joints = JointState()
         joints.header.stamp = stamp
         joints.name = self.feedback_names
-        joints.position = [self.model.position[i] for i in self.feedback_indices]
-        joints.velocity = [(self.model.position[i] - old[i]) / .005 for i in self.feedback_indices]
+        # Fixed ROS arrays may carry NumPy scalars; JointState requires Python floats.
+        joints.position = [float(self.model.position[i]) for i in self.feedback_indices]
+        joints.velocity = [float((self.model.position[i] - old[i]) / .005) for i in self.feedback_indices]
         joints.effort = [0.] * len(self.feedback_indices)
         self.joint_pub.publish(joints)
 
@@ -288,7 +292,7 @@ def main():
                 assert max(gaps) < .1, f'command gap {max(gaps):.3f}s'
                 assert len(peer.stops) == stop_count and peer.model.fault_code == 0
                 assert peer.model.enabled_joint_mask == MASK
-                peer.trigger('hold_for_switch')
+                peer.trigger('hold')
                 time.sleep(.15)
                 held = list(peer.model.position)
                 send([.0, .008])  # Late/old JTC references cannot escape switch hold.
@@ -304,7 +308,7 @@ def main():
                 if index >= 1:
                     # Abnormal interruption must yield firmware HOLD, never an
                     # implicit DISABLE. Later explicit stop remains possible.
-                    peer.trigger('hold')
+                    peer.drop_commands = True  # Inject actual transport loss, not a healthy hold.
                     time.sleep(.7)
                     assert peer.model.mode == 0 and peer.model.enabled_joint_mask == MASK
                     assert peer.model.fault_code == 11 and len(peer.stops) == stop_count
@@ -314,6 +318,7 @@ def main():
                         assert peer.model.lease_id == 0
                     print(f'PASS {drive} communication/lease loss: firmware HOLD retains mask, '
                           'runtime inhibited, no DISABLE', flush=True)
+                peer.drop_commands = False
                 peer.trigger('disable')
                 wait_until(lambda: peer.model.disabled_verified and peer.model.enabled_joint_mask == 0,
                            label='explicit DISABLE proof')
