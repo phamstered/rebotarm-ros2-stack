@@ -52,7 +52,7 @@ class RealMoveGroupTests(unittest.TestCase):
         constraints = yaml.safe_load(controller_file.read_text())["arm_trajectory_controller"]["ros__parameters"]["constraints"]
         self.assertEqual(constraints["goal_time"], 2.0)
         self.assertGreater(config["trajectory_execution.allowed_goal_duration_margin"], constraints["goal_time"])
-        for i in range(1, 7): self.assertEqual(constraints[f"joint{i}"]["goal"], .01)
+        for i in range(1, 7): self.assertEqual(constraints[f"joint{i}"]["goal"], .03)
         self.assertEqual(config["sensors"], ["disabled_occupancy"])
         self.assertEqual(config["disabled_occupancy.sensor_plugin"], "~disabled")
         self.assertEqual(config["trajectory_execution.allowed_start_tolerance"], .01)
