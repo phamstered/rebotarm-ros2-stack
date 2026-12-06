@@ -211,6 +211,30 @@ reconfiguration; editing a YAML file does not refresh an already configured JTC.
 Faster publication reduces asynchronous comparison latency but does not replace
 time-aligned feedback comparison or change its existing safety thresholds.
 
+## Managed trajectory arrival criteria
+
+The arm JTC in `arm_controllers.yaml` uses a finite **0.05 rad/s** stopped
+velocity tolerance for both MIT and POS_VEL, matching the desktop Motion
+stationary gate. This is separate from the unchanged **0.01 rad** per-joint
+position tolerance and **2 s** goal deadline. A successful MoveIt plan can still
+fail execution with `CONTROL_FAILED` when JTC reports
+`GOAL_TOLERANCE_VIOLATED`; inspect the controller's position/velocity error to
+distinguish the failed criterion. Recorded endpoint speed errors of 0.012210
+and 0.036631 rad/s exceeded the former 0.01 rad/s setting.
+
+The gripper retains its independent **0.001 m/s** stopped threshold. Desired
+terminal velocity must remain zero. Command speed caps, overspeed protection,
+feedback freshness, collision checks, and HOLD behavior are unchanged; raw
+measured velocity is neither filtered nor replaced. Motion still requires its
+own continuous 200 ms stationary observation after Action success.
+
+`jtc_endpoint_tolerance` runs actual Humble JTC and MicroRosSystem with an
+isolated simulated MCU in ROS domain 232. It checks recorded speed values,
+positive/negative velocity and position rejection boundaries, both drive modes,
+and absence of implicit DISABLE. It does not establish physical settling or
+noise performance. Installed YAML takes effect when the controller is safely
+reconfigured/restarted; copying it does not update a running controller.
+
 ## Arm teleoperation
 
 The bring-up launch activates `arm_teleop_controller` by default and
