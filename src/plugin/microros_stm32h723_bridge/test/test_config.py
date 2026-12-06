@@ -117,6 +117,18 @@ def test_bringup_profile_exports_separate_position_and_effort_interfaces():
                 joint.findall('command_interface')] == ['position', 'effort', 'velocity']
 
 
+def test_arm_arrival_criteria_keep_position_deadline_and_gripper_units():
+    config = yaml.safe_load((PACKAGE_ROOT / 'config/arm_controllers.yaml').read_text())
+    arm = config['arm_trajectory_controller']['ros__parameters']
+    assert arm['constraints']['stopped_velocity_tolerance'] == 0.05
+    assert arm['constraints']['goal_time'] == 2.0
+    assert arm['allow_nonzero_velocity_at_trajectory_end'] is False
+    for name in arm['joints']:
+        assert arm['constraints'][name]['goal'] == 0.01
+    gripper = config['gripper_trajectory_controller']['ros__parameters']
+    assert gripper['constraints']['stopped_velocity_tolerance'] == 0.001
+
+
 def test_bringup_controllers_claim_joints_1_to_6():
     config = yaml.safe_load(
         (PACKAGE_ROOT / 'config' / 'arm_controllers.yaml').read_text())

@@ -34,7 +34,9 @@ arm_trajectory_controller:
     allow_partial_joints_goal: true
     allow_nonzero_velocity_at_trajectory_end: false
     constraints:
-      stopped_velocity_tolerance: 0.01
+      # Match Motion's arm stationary gate; raw motor speed is quantized.
+      # This is rad/s, independent of the 0.01 rad position arrival criterion.
+      stopped_velocity_tolerance: 0.05
       goal_time: 2.0
       joint1: {goal: 0.01}
       joint2: {goal: 0.01}

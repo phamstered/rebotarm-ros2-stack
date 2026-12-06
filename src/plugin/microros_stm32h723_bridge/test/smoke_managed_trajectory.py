@@ -67,6 +67,9 @@ class Peer:
         self.model.tick(now)
         self.frames, self.stops, self.errors = [], [], []
         self.drop_commands = False
+        # Optional measurement faults for isolated endpoint-tolerance tests.
+        self.feedback_position_override = None
+        self.feedback_velocity_override = None
         self.status_pub = self.node.create_publisher(
             MotorControlStatus, ROOT + '/motor_control_status', qos_profile_sensor_data)
         self.hw_pub = self.node.create_publisher(HardwareStatus, ROOT + '/status', qos_profile_sensor_data)
@@ -153,6 +156,10 @@ class Peer:
         # Fixed ROS arrays may carry NumPy scalars; JointState requires Python floats.
         joints.position = [float(self.model.position[i]) for i in self.feedback_indices]
         joints.velocity = [float((self.model.position[i] - old[i]) / .005) for i in self.feedback_indices]
+        if self.feedback_position_override is not None:
+            joints.position[0] = self.feedback_position_override
+        if self.feedback_velocity_override is not None:
+            joints.velocity[0] = self.feedback_velocity_override
         joints.effort = [0.] * len(self.feedback_indices)
         self.joint_pub.publish(joints)
 
