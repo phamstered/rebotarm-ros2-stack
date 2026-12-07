@@ -57,10 +57,11 @@ def main():
                             states.append, 10)
                         stops = len(peer.stops)
                         cases = [(0., .012210, True), (0., -.036631, True),
-                                 (0., .0499, True), (0., .0501, False),
-                                 (0., -.0501, False), (.0301, 0., False),
-                                 (-.0301, 0., False), (.0299, 0., True),
-                                 (-.0299, 0., True), (-.019476, 0., True)]
+                                 (0., .0999, True), (0., -.0999, True),
+                                 (0., .1001, False), (0., -.1001, False),
+                                 (.0501, 0., False), (-.0501, 0., False),
+                                 (.0499, 0., True), (-.0499, 0., True),
+                                 (-.019476, 0., True), (.016078, -.056166, True)]
                         for position_bias, velocity_bias, success in cases:
                             def inject():
                                 peer.feedback_position_override = -.2 + position_bias

@@ -34,16 +34,16 @@ arm_trajectory_controller:
     allow_partial_joints_goal: true
     allow_nonzero_velocity_at_trajectory_end: false
     constraints:
-      # Match Motion's arm stationary gate; raw motor speed is quantized.
-      # This is rad/s, independent of the 0.03 rad position arrival criterion.
-      stopped_velocity_tolerance: 0.05
+      # Endpoint acceptance only; Motion independently confirms stationary feedback.
+      # Absolute velocity error in rad/s, separate from position error in rad.
+      stopped_velocity_tolerance: 0.1
       goal_time: 2.0
-      joint1: {goal: 0.03}
-      joint2: {goal: 0.03}
-      joint3: {goal: 0.03}
-      joint4: {goal: 0.03}
-      joint5: {goal: 0.03}
-      joint6: {goal: 0.03}
+      joint1: {goal: 0.05}
+      joint2: {goal: 0.05}
+      joint3: {goal: 0.05}
+      joint4: {goal: 0.05}
+      joint5: {goal: 0.05}
+      joint6: {goal: 0.05}
 
 arm_teleop_controller:
   ros__parameters:
