@@ -79,7 +79,9 @@ def main():
                             point = JointTrajectoryPoint()
                             point.positions = [-.2]
                             point.velocities = [0.]
-                            point.time_from_start.nanosec = 300000000
+                            # Settle the injected 0.05 rad offset without violating the
+                            # independent simulated hardware velocity cap.
+                            point.time_from_start.sec = 1
                             goal.trajectory.points = [point]
                             handle = result(action.send_goal_async(goal))
                             assert handle.accepted
