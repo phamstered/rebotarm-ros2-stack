@@ -19,11 +19,15 @@ def main():
     # Only the joint list changes; consume the actual shipped arm constraints.
     parameters['joints'] = ['joint1']
     rclpy.init()
-    peer = Peer()
+    peer = None
     process = None
     try:
         with tempfile.TemporaryDirectory(prefix='jtc-endpoint-') as tmp:
             for drive in ('MIT', 'POS_VEL'):
+                # Endpoint criteria are independent per drive, not a cross-mode
+                # handover test. Do not carry teardown DDS samples/sequence state
+                # from the previous simulated firmware session into this one.
+                peer = Peer()
                 def reset_feedback():
                     assert not peer.model.enabled_joint_mask
                     peer.feedback_position_override = None
@@ -105,11 +109,13 @@ def main():
                     finally:
                         terminate(process)
                         process = None
-                time.sleep(.3)
+                        peer.close()
+                        peer = None
     finally:
         if process is not None:
             terminate(process)
-        peer.close()
+        if peer is not None:
+            peer.close()
         rclpy.shutdown()
 
 
