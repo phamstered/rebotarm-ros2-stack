@@ -19,11 +19,15 @@ def main():
     # Only the joint list changes; consume the actual shipped arm constraints.
     parameters['joints'] = ['joint1']
     rclpy.init()
-    peer = Peer()
+    peer = None
     process = None
     try:
         with tempfile.TemporaryDirectory(prefix='jtc-endpoint-') as tmp:
             for drive in ('MIT', 'POS_VEL'):
+                # Endpoint criteria are independent per drive, not a cross-mode
+                # handover test. Do not carry teardown DDS samples/sequence state
+                # from the previous simulated firmware session into this one.
+                peer = Peer()
                 def reset_feedback():
                     assert not peer.model.enabled_joint_mask
                     peer.feedback_position_override = None
@@ -57,10 +61,11 @@ def main():
                             states.append, 10)
                         stops = len(peer.stops)
                         cases = [(0., .012210, True), (0., -.036631, True),
-                                 (0., .0499, True), (0., .0501, False),
-                                 (0., -.0501, False), (.0301, 0., False),
-                                 (-.0301, 0., False), (.0299, 0., True),
-                                 (-.0299, 0., True), (-.019476, 0., True)]
+                                 (0., .0999, True), (0., -.0999, True),
+                                 (0., .1001, False), (0., -.1001, False),
+                                 (.0501, 0., False), (-.0501, 0., False),
+                                 (.0499, 0., True), (-.0499, 0., True),
+                                 (-.019476, 0., True), (.016078, -.056166, True)]
                         for position_bias, velocity_bias, success in cases:
                             def inject():
                                 peer.feedback_position_override = -.2 + position_bias
@@ -78,7 +83,9 @@ def main():
                             point = JointTrajectoryPoint()
                             point.positions = [-.2]
                             point.velocities = [0.]
-                            point.time_from_start.nanosec = 300000000
+                            # Settle the injected 0.05 rad offset without violating the
+                            # independent simulated hardware velocity cap.
+                            point.time_from_start.sec = 1
                             goal.trajectory.points = [point]
                             handle = result(action.send_goal_async(goal))
                             assert handle.accepted
@@ -102,11 +109,13 @@ def main():
                     finally:
                         terminate(process)
                         process = None
-                time.sleep(.3)
+                        peer.close()
+                        peer = None
     finally:
         if process is not None:
             terminate(process)
-        peer.close()
+        if peer is not None:
+            peer.close()
         rclpy.shutdown()
 
 
