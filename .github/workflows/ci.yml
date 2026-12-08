@@ -64,7 +64,7 @@ jobs:
       - name: Install extra CI Python tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pytest python3-yaml ccache
+          sudo apt-get install -y python3-pytest python3-yaml python3-opencv python3-numpy ccache
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -113,6 +113,15 @@ jobs:
             --packages-select microros_stm32h723_bridge rebotarm_gazebo rebotarm_moveit_config \
             --event-handlers console_direct+
           colcon test-result --verbose
+
+      - name: Standalone hand-eye geometry and direct-topic owner (mock MCU only)
+        run: |
+          set -e
+          source "/opt/ros/${ROS_DISTRO}/setup.bash"
+          source install/setup.bash
+          python3 -m unittest discover -s scripts/handeye -p test_geometry.py -v
+          python3 -m unittest discover -s scripts/handeye -p test_capture.py -v
+          ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=219 HANDEYE_WORKSPACE="$PWD" python3 scripts/handeye/test_owner_ros.py
 
       - name: Isolated real JTC velocity pipeline (mock MCU only)
         run: |
