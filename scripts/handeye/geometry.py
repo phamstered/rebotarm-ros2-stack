@@ -68,6 +68,8 @@ def detect(board, capture, image):
 
 
 def quality(board, d):
+    if not all(math.isfinite(d[k]) for k in ('corners','coverage','margin','rms_px','max_px')):
+        raise ValueError('Non-finite board quality')
     expected = (board['squares_x']-1)*(board['squares_y']-1)
     if d['corners'] < expected*.7 or d['coverage'] < .03 or d['margin'] < .025:
         raise ValueError('Board incomplete/occluded/too small/too close to image edge')

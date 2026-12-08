@@ -41,7 +41,7 @@ class GeometryTests(unittest.TestCase):
         board=dict(squares_x=12,squares_y=9)
         good=dict(corners=88,coverage=.1,margin=.05,rms_px=.2,max_px=.5)
         quality(board,good)
-        for key,value in [('corners',30),('margin',-.01),('coverage',.001),('rms_px',2.)]:
+        for key,value in [('corners',30),('margin',-.01),('coverage',.001),('rms_px',2.),('rms_px',float('nan'))]:
             with self.assertRaises(ValueError): quality(board,dict(good,**{key:value}))
 
     def test_camera_roundoff_is_not_mount_change(self):

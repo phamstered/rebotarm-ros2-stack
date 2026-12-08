@@ -121,6 +121,7 @@ jobs:
           source install/setup.bash
           python3 -m unittest discover -s scripts/handeye -p test_geometry.py -v
           python3 -m unittest discover -s scripts/handeye -p test_capture.py -v
+          python3 -m unittest discover -s scripts/handeye -p test_resume.py -v
           ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=219 HANDEYE_WORKSPACE="$PWD" python3 scripts/handeye/test_owner_ros.py
 
       - name: Isolated real JTC velocity pipeline (mock MCU only)

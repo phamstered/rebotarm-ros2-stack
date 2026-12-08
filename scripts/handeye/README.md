@@ -30,11 +30,13 @@ The owner refuses competing publishers and pre-existing faults. Its only V1 DISA
 
 Motion interpolation is quintic with peak velocity ≤0.1 rad/s; the driver cap is 0.2 rad/s. Arrival requires position error ≤0.03 rad; capture additionally requires fresh complete joint feedback, velocity ≤0.02 rad/s and position range ≤0.002 rad over ≥300 ms, plus image-time TF. Candidates are rejected if fewer than 70% board corners, coverage below 3%, margin below 2.5%, RMS above 0.8 px, max reprojection error above 2.5 px, or rotation less than 5° from a previous accepted sample. A seed predicts visibility only; no previous samples enter the new fit. No calibration is installed automatically.
 
-Outputs: `report.html` (human-readable status, images and residuals), raw PNG images, annotated PNGs, `dataset.json`, `plan.json`, `events.jsonl`, `owner.jsonl`, `result.json`. Checkpoints survive failure. A started directory cannot replay old motion. Validation requires training and independent holdout maximum error ≤5 mm / 2°. A complete 30-point run may still fail accuracy validation; inspect the report.
+Outputs: `report.html` (human-readable status, images and residuals), raw PNG images, annotated PNGs, `dataset.json`, `plan.json`, `events.jsonl`, `owner.jsonl`, `result.json`. Checkpoints survive failure. A started directory cannot replay old motion. `--resume-samples PREVIOUS_RUN` explicitly imports only accepted images/data into a new run directory, checks camera/board/context and fixed holdout roles, restores the origin and generates a fresh candidate list; it never replays previous commands. Capture starts only after confirmed protocol HOLD. A failed stopped-window capture is retried once without motion, then rejected; missing camera/TF or hardware evidence stops the run. Validation requires training and independent holdout maximum error ≤5 mm / 2°. A complete 30-point run may still fail accuracy validation; inspect the report.
 
 Tests:
 ```bash
 python3 -m unittest discover -s scripts/handeye -p test_geometry.py -v
+python3 -m unittest discover -s scripts/handeye -p test_capture.py -v
+python3 -m unittest discover -s scripts/handeye -p test_resume.py -v
 ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=219 HANDEYE_WORKSPACE="$PWD" python3 scripts/handeye/test_owner_ros.py
 ```
 The latter uses a simulated MCU only, checks six-axis streaming/motion and continued HOLD after the client disconnects. Never change its ROS domain to the production domain.

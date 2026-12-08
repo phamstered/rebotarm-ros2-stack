@@ -40,7 +40,8 @@ class OwnerRosTests(unittest.TestCase):
                 time.sleep(1)
                 owner=Owner(str(temp/'owner.sock'))
                 events=[];owner.move([.05,-.05,-.05,.05,0,0],lambda k,**v:events.append(k))
-                self.assertIn('arrived',events);status=owner.status()
+                self.assertIn('arrived',events);owner.hold();status=owner.status()
+                self.assertEqual(status['mode'],0)
                 self.assertEqual(status['enabled'],63);self.assertLess(status['max_gap'],.075)
                 before=peer.model.last_command_sequence;owner.close();owner=None
                 time.sleep(1)
