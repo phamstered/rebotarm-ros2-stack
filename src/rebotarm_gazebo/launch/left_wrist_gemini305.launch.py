@@ -1,4 +1,4 @@
-"""Gemini 305 RGBD, without reusing the previous camera's hand-eye transform."""
+"""Gemini 305 RGBD; calibrated body mounting is owned by robot_state_publisher."""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo
@@ -10,7 +10,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('serial_no', default_value=''),
-        LogInfo(msg='Gemini 305: new hand-eye calibration required. Optical TF remains camera-local; no old RealSense mount is published.'),
+        LogInfo(msg='Gemini 305: 2026-12-09 hand-eye mount is provided by the robot URDF. Driver publishes body-to-optical TF only. Recalibrate after remounting.'),
         Node(
             package='orbbec_camera',
             executable='orbbec_camera_node',

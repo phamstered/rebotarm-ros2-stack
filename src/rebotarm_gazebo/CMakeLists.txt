@@ -20,6 +20,10 @@ if(BUILD_TESTING)
     NAME left_wrist_camera_launch
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_left_wrist_camera_launch.py
   )
+  add_test(
+    NAME gemini_handeye
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_gemini_handeye.py
+  )
 endif()
 
 ament_package()

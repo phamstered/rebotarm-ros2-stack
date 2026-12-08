@@ -430,6 +430,18 @@
       link="camera_link" />
   </joint>
 
+  <!-- Gemini 305 mount: 2026-12-09 PARK, 24 training + 6 held-out poses.
+       Canonical result: config/calibration/gemini305-handeye-20261209.json.
+       link6 -> body = (link6 -> optical) * inverse(body -> optical).
+       Driver owns body -> optical; do not publish that edge here.
+       Frame-only link: no unmeasured Gemini mass/inertia is introduced. -->
+  <link name="gemini305_left_wrist_link" />
+  <joint name="gemini305_camera_mount_joint" type="fixed">
+    <parent link="link6" />
+    <child link="gemini305_left_wrist_link" />
+    <origin xyz="0.1017609511623742 -0.01062548502293296 0.0514919750290601" rpy="0.02315835260574 -1.041213226717338 3.093824299407344" />
+  </joint>
+
   <!-- Gripper base link -->
   <link
     name="gripper_link">
