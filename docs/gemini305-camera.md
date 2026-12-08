@@ -32,7 +32,7 @@ ros2 launch rebotarm_gazebo left_wrist_camera.launch.py
 
 标定配置为 RGB 1280×800 / 15 fps、原始深度 640×480 / 15 fps（对齐后深度输出 1280×800），启用彩色去畸变、软件 D2C 对齐和帧同步；RGB 输出 `rgb8`，深度 `16UC1`（毫米）。CameraInfo 使用新相机校正后的内参；去畸变后的 RGB 与对齐深度具有相同 K，D 为零。图像 QoS 为 BEST_EFFORT / VOLATILE，CameraInfo 为默认 RELIABLE / VOLATILE；更换驱动后应关闭再开启旧预览订阅，避免沿用旧驱动的 QoS。用 `ros2 topic info -v` 核对。
 
-Gemini 的 frame 前缀为 `gemini305_left_wrist`，独立于旧 RealSense。**不发布旧的 `camera_link → left_arm/wrist_link` 挂载 TF，也不把旧标定外参套到新相机。** 驱动发布新相机 body 与光学帧之间的固定变换。URDF 中旧 `camera_link` 的外参未被修改，也不代表新相机位置。
+Gemini 的 frame 前缀为 `gemini305_left_wrist`，独立于旧 RealSense。驱动发布相机 body 与光学帧之间的固定变换。URDF 保留旧 RealSense 外参，并新增 `gemini305_camera_mount_joint`，由 robot_state_publisher 发布 `link6 → gemini305_left_wrist_link`，使用下述 2026-12-09 标定结果。不要额外启动发布同一挂载边的 static publisher。
 
 ## 高分辨率 UDP 传输缓存
 
@@ -64,9 +64,28 @@ net.core.wmem_default=8388608
 
 采样只需要采集时刻的 `base_link ← link6` 和新相机的 `body ← optical`，无需事先知道 `link6 ← camera`（这正是待求量）。机器人反馈、TF 新鲜度与静止检查继续生效。
 
-重新确认实体标定板的字典、行列数、方格与标记边长；保持标定板固定且清晰可见，按原标定流程采集多方向旋转/不同位置并留出独立复验姿态。通过复验后再把新的外参写入生产配置。本次驱动部署不执行机器人运动、不自动发布新的手眼结果。
+重新确认实体标定板的字典、行列数、方格与标记边长；保持标定板固定且清晰可见，采集多方向旋转/不同位置并留出独立复验姿态。换装后必须重新标定并通过独立复验，再更新安装外参。相机启动本身不执行机器人运动。
 
-标定前 Robot View 的 RGBD 目标坐标系可选 `gemini305_left_wrist_color_optical_frame`，仅在相机坐标系内预览。此时选择 `base_link` 不能完成 TF 查找是预期行为，不能用单位变换伪造已标定的机器人安装位置。
+加载最新机器人描述并启动相机后，TF 链为 `base_link → … → link6 → gemini305_left_wrist_link → … → gemini305_left_wrist_color_optical_frame`，RGBD 可使用 `base_link` 目标坐标系。相机单独启动而未运行 robot_state_publisher 时，仍只有相机内部 TF，不能用单位变换补齐。
+
+## 已保存的 2026-12-09 标定
+
+本次物理安装使用 PARK 求解，24 个训练样本、6 个独立复验样本。训练最大偏差 3.828 mm / 0.735°，复验最大偏差 2.654 mm / 0.776°，通过 5 mm / 2° 判据。这是标定板姿态一致性结果，不代表外部测量的绝对定位精度。
+
+- `config/calibration/gemini305-handeye-20261209.json`：光学帧解、body 换算、RPY、指标、板参数及采样数据 SHA-256。
+- 同目录 `gemini305-samples-20261209.json`：30 点关节、图像时刻 TF、内参、角点及训练/复验用途。原始/标注照片及 HTML 报告保存在采集机的 `~/Desktop/ROS2自动手眼标定-20261209/`，图像相对路径指向该归档的 `run-04/`。
+- `urdf/rebotarm.urdf`：新增相机 body 固定关节。所有包含此 URDF 的真机、MoveIt 和模拟描述使用同一外参。原 RealSense 挂载保留；新 Gemini link 仅提供 TF，没有增加未经测量的质量/惯量，动力学负载模型未在本次标定中重新测量。
+
+以上相对路径位于 `rebotarm_gazebo` 包内，随 colcon 安装。URDF 的 `link6 ← camera body` 参数（米、弧度）：
+
+```text
+xyz = 0.1017609511623742 -0.01062548502293296 0.0514919750290601
+rpy = 0.02315835260574 -1.041213226717338 3.093824299407344
+```
+
+换算使用 `T_link6_body = T_link6_optical × inverse(T_body_optical)`；不要把光学帧矩阵直接填进 body 挂载。驱动内部变换沿用采样时的实际 TF。移动相机、支架或改变光学帧定义后，旧结果不再适用。
+
+构建 `rebotarm_gazebo` 后让 robot_state_publisher 重新加载机器人描述。仅有外参变化无需重启电机发送进程；直接话题采集结束后的独立 HOLD 进程应保留。用 `ros2 run tf2_ros tf2_echo link6 gemini305_left_wrist_color_optical_frame` 核对光学帧解，并检查 `base_link` 到相机的链可用。回退时恢复此次修改前的 URDF 并重新加载描述，Gemini 将恢复相机局部 TF；不要复用 RealSense 外参。
 
 ## 角点识别说明
 

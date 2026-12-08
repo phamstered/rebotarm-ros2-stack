@@ -104,7 +104,7 @@ class GeminiCameraLaunchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.select_backend(requested, devices)
 
-    def test_gemini_uses_registered_depth_and_unique_uncalibrated_frames(self):
+    def test_gemini_uses_registered_depth_and_unique_frames(self):
         source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()
         ast.parse(source)
         for value in ["namespace='cameras/left_arm/wrist'", "'depth_registration': True",

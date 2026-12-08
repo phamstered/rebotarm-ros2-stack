@@ -59,7 +59,7 @@ CI 同等覆盖见 [CI 说明](./ci)。
 ros2 launch rebotarm_gazebo left_wrist_camera.launch.py
 ```
 
-固定 `camera_namespace=cameras/left_arm`、`camera_name=wrist`，开启彩色、深度、对齐深度和帧同步。Topic 前缀为 `/cameras/left_arm/wrist/`。`camera_link → left_arm/wrist_link` 的零位姿静态 TF 把 RealSense 光学帧接到 URDF 手眼外参。`link6 → camera_link` 使用 2026-09-12 标定四元数 `xyzw=[0.598366, 0.00397963, 0.801167, 0.00856162]`。真机动态 TF 来自 20 Hz 的 `/robot_feedback/tf_joint_states`，不是未配置硬件时可能冻结的 `/joint_states`。
+Gemini 305 的独立 URDF 挂载及 2026-12-09 标定记录见 [相机文档](gemini305-camera.md)。以下 RealSense 路径固定 `camera_namespace=cameras/left_arm`、`camera_name=wrist`，开启彩色、深度、对齐深度和帧同步。Topic 前缀为 `/cameras/left_arm/wrist/`。`camera_link → left_arm/wrist_link` 的零位姿静态 TF 把 RealSense 光学帧接到 URDF 手眼外参。`link6 → camera_link` 使用 2026-09-12 标定四元数 `xyzw=[0.598366, 0.00397963, 0.801167, 0.00856162]`。真机动态 TF 来自 20 Hz 的 `/robot_feedback/tf_joint_states`，不是未配置硬件时可能冻结的 `/joint_states`。
 
 ## 场景：主从跟随（应用层）
 
