@@ -30,9 +30,23 @@ ros2 launch rebotarm_gazebo left_wrist_camera.launch.py
 | 对齐到 RGB 的深度 | `/cameras/left_arm/wrist/aligned_depth_to_color/image_raw` |
 | 对齐深度内参 | `/cameras/left_arm/wrist/aligned_depth_to_color/camera_info` |
 
-配置为 640×480 / 30 fps，启用彩色去畸变、软件 D2C 对齐和帧同步；RGB 输出 `rgb8`，深度 `16UC1`（毫米）。CameraInfo 使用新相机校正后的内参；去畸变后的 RGB 与对齐深度具有相同 K，D 为零。图像 QoS 为 BEST_EFFORT / VOLATILE，CameraInfo 为默认 RELIABLE / VOLATILE；更换驱动后应关闭再开启旧预览订阅，避免沿用旧驱动的 QoS。用 `ros2 topic info -v` 核对。
+标定配置为 RGB 1280×800 / 15 fps、原始深度 640×480 / 15 fps（对齐后深度输出 1280×800），启用彩色去畸变、软件 D2C 对齐和帧同步；RGB 输出 `rgb8`，深度 `16UC1`（毫米）。CameraInfo 使用新相机校正后的内参；去畸变后的 RGB 与对齐深度具有相同 K，D 为零。图像 QoS 为 BEST_EFFORT / VOLATILE，CameraInfo 为默认 RELIABLE / VOLATILE；更换驱动后应关闭再开启旧预览订阅，避免沿用旧驱动的 QoS。用 `ros2 topic info -v` 核对。
 
 Gemini 的 frame 前缀为 `gemini305_left_wrist`，独立于旧 RealSense。**不发布旧的 `camera_link → left_arm/wrist_link` 挂载 TF，也不把旧标定外参套到新相机。** 驱动发布新相机 body 与光学帧之间的固定变换。URDF 中旧 `camera_link` 的外参未被修改，也不代表新相机位置。
+
+## 高分辨率 UDP 传输缓存
+
+1280×800 RGB 单帧约 3 MB。Jetson 原默认 UDP 接收缓存仅 212992 字节；在 Bridge 使用 UDP Fast DDS 配置时，现场出现 `Udp:RcvbufErrors` 增长和 RGBD 配对超时。部署高分辨率时，先记录旧 sysctl 值，再按 [Orbbec Fast DDS 调优说明](https://orbbec.github.io/OrbbecSDK_ROS2_Docs/source/5_advanced/fastdds_tuning.html) 调整缓存。现场使用有界的 8 MiB 默认值 / 16 MiB 上限：
+
+```ini
+# /etc/sysctl.d/60-gemini305-rgbd.conf
+net.core.rmem_max=16777216
+net.core.rmem_default=8388608
+net.core.wmem_max=16777216
+net.core.wmem_default=8388608
+```
+
+执行 `sudo sysctl -p /etc/sysctl.d/60-gemini305-rgbd.conf` 后，有序重启受影响的 Bridge，使新 socket 使用新缓存。仅改 sysctl 不会扩大已存在的 socket。此配置影响主机新建 socket，按流量实际使用内存；不要把它加到相机 launch 内自动执行。回退时移除此专用配置文件并恢复事先记录的四个值，再重启受影响的接收进程。无需重启电机控制器。
 
 ## 手眼标定配置
 
@@ -53,3 +67,7 @@ Gemini 的 frame 前缀为 `gemini305_left_wrist`，独立于旧 RealSense。**�
 重新确认实体标定板的字典、行列数、方格与标记边长；保持标定板固定且清晰可见，按原标定流程采集多方向旋转/不同位置并留出独立复验姿态。通过复验后再把新的外参写入生产配置。本次驱动部署不执行机器人运动、不自动发布新的手眼结果。
 
 标定前 Robot View 的 RGBD 目标坐标系可选 `gemini305_left_wrist_color_optical_frame`，仅在相机坐标系内预览。此时选择 `base_link` 不能完成 TF 查找是预期行为，不能用单位变换伪造已标定的机器人安装位置。
+
+## 角点识别说明
+
+12×9 格 ChArUco 板有 88 个内部角点；未识别齐不等于检测失败。低分辨率、小投影面积、模糊、反光或遮挡都会减少可解码的标记及可插值角点。提高分辨率后重新点击“检测标定板”；已经保存的样本截图保持原分辨率，不会自动变清晰。尽量让板子在保持完整可见的前提下占据更大画面，采样前停稳并保持照明均匀。每次采样必须使用该图像分辨率对应的 CameraInfo，不能手动套用旧 K。
