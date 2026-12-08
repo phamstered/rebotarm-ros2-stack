@@ -12,6 +12,10 @@
 | **Simulation** | Ignition Gazebo 6 (Fortress) + gz_ros2_control |
 | **User docs** | [https://phamstered.github.io/rebotarm-ros2-stack/](https://phamstered.github.io/rebotarm-ros2-stack/) |
 
+## Gemini 305 相机
+
+左腕相机入口现支持自动识别 Orbbec Gemini 305，并保持现有 RGBD Topic。安装、重启与新手眼标定配置见 [Gemini 305 相机](docs/gemini305-camera.md)。更换相机后不复用 RealSense 外参。
+
 ## 相关仓库 / 职责
 
 | 仓库 | 职责 | 文档 |
@@ -64,10 +68,10 @@ colcon test && colcon test-result --verbose
 | Leader + relay → sim | Jetson | `./scripts/start_jetson.sh --mode=gazebo` |
 | Leader + CAN follower | Jetson | `./scripts/start_jetson.sh --mode=real` |
 | micro-ROS ros2_control (teleop/trajectory/gravity/calibration) | Jetson | `./scripts/start_arm_teleop.sh` (see `--position-controller`, `--gravity`, `--mode=calibration`) |
-| 左臂腕部 RealSense RGBD | Jetson | `ros2 launch rebotarm_gazebo left_wrist_camera.launch.py`（多相机时指定 `serial_no:=...`） |
+| 左臂腕部 RGBD（RealSense / Gemini 305） | Jetson | `ros2 launch rebotarm_gazebo left_wrist_camera.launch.py`（多相机时指定 `serial_no:=...`） |
 | Sync + remote build | Dev machine | `./scripts/sync_and_build.sh` (uses `rsync --delete` — review first) |
 
-左腕相机入口固定使用 `camera_namespace=cameras/left_arm`、`camera_name=wrist`，启用彩色、深度、对齐深度和帧同步。Topic 前缀为 `/cameras/left_arm/wrist/`；`camera_link → left_arm/wrist_link` 的零位姿静态 TF 将 RealSense 光学帧连接到现有 URDF hand-eye 外参。真机启动文件让 `robot_state_publisher` 从经过时间戳检查和单调 20 Hz 限流的 `/robot_feedback/tf_joint_states` 生成动态 TF，与 Robot View 的机械臂反馈保持一致，避免 ros2_control 硬件未配置时 `/joint_states` 仍输出旧姿态。启动前需要安装 `realsense2_camera`、`tf2_ros` 并完成 `rebotarm_gazebo` 构建。
+左腕相机入口自动识别后端。RealSense 后端使用 `camera_namespace=cameras/left_arm`、`camera_name=wrist`，启用彩色、深度、对齐深度和帧同步。Topic 前缀为 `/cameras/left_arm/wrist/`；`camera_link → left_arm/wrist_link` 的零位姿静态 TF 将 RealSense 光学帧连接到现有 URDF hand-eye 外参。真机启动文件让 `robot_state_publisher` 从经过时间戳检查和单调 20 Hz 限流的 `/robot_feedback/tf_joint_states` 生成动态 TF，与 Robot View 的机械臂反馈保持一致，避免 ros2_control 硬件未配置时 `/joint_states` 仍输出旧姿态。RealSense 启动前需要安装 `realsense2_camera`、`tf2_ros` 并完成 `rebotarm_gazebo` 构建。Gemini 305 的驱动安装、独立 TF 和新标定步骤见 [相机迁移指南](docs/gemini305-camera.md)。
 
 真实轨迹控制器已显式激活后，可单独启动点位规划服务：
 
