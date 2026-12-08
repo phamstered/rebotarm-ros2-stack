@@ -110,6 +110,8 @@ class GeminiCameraLaunchTests(unittest.TestCase):
         for value in ["namespace='cameras/left_arm/wrist'", "'depth_registration': True",
                       "'enable_frame_sync': True", "'enable_color_undistortion': True", "'time_domain': 'global'",
                       "'camera_name': 'gemini305_left_wrist'",
+                      "'color_width': 1280", "'color_height': 800", "'color_fps': 15",
+                      "'depth_width': 640", "'depth_height': 480", "'depth_fps': 15",
                       "('depth/image_raw', 'aligned_depth_to_color/image_raw')",
                       "('depth/camera_info', 'aligned_depth_to_color/camera_info')"]:
             self.assertIn(value, source)
