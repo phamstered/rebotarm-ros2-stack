@@ -1,6 +1,7 @@
 """Check the camera launch contract without requiring a physical camera."""
 
 import ast
+import tempfile
 import math
 from pathlib import Path
 import unittest
@@ -58,7 +59,7 @@ class LeftWristCameraLaunchTests(unittest.TestCase):
         self.assertAlmostEqual(sum(value * value for value in forward), 1.0)
 
     def test_camera_identity_alignment_and_mount_contract(self):
-        source = LAUNCH_FILE.read_text()
+        source = LAUNCH_FILE.with_name("left_wrist_realsense.launch.py").read_text()
         ast.parse(source)
         for value in (
             '"camera_namespace": "cameras/left_arm"',
@@ -73,6 +74,48 @@ class LeftWristCameraLaunchTests(unittest.TestCase):
         ):
             self.assertIn(value, source)
         self.assertIn('"serial_no": serial_no', source)
+
+
+class GeminiCameraLaunchTests(unittest.TestCase):
+    def select_backend(self, requested, devices):
+        # Execute the pure selector without importing ROS launch on macOS.
+        module = ast.parse(LAUNCH_FILE.read_text())
+        function = next(n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == 'select_backend')
+        scope = {'Path': Path}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(LAUNCH_FILE), 'exec'), scope)
+        with tempfile.TemporaryDirectory() as root:
+            for i, (vendor, product) in enumerate(devices):
+                d = Path(root) / str(i)
+                d.mkdir()
+                (d / 'idVendor').write_text(vendor)
+                (d / 'idProduct').write_text(product)
+            return scope['select_backend'](requested, Path(root))
+
+    def test_auto_detects_gemini_and_ignores_intel_bluetooth(self):
+        self.assertEqual(self.select_backend('auto', [('2bc5', '0840'), ('8087', '0029')]), 'gemini305')
+        self.assertEqual(self.select_backend('auto', [('8086', '0b07')]), 'realsense')
+        self.assertEqual(self.select_backend('auto', []), 'realsense')
+
+    def test_explicit_selection_and_ambiguity(self):
+        self.assertEqual(self.select_backend('gemini305', []), 'gemini305')
+        self.assertEqual(self.select_backend('realsense', [('2bc5', '0840')]), 'realsense')
+        for requested, devices in [('invalid', []), ('auto', [('2bc5', 'ffff')]),
+                                   ('auto', [('2bc5', '0840'), ('8086', '0b07')])]:
+            with self.assertRaises(ValueError):
+                self.select_backend(requested, devices)
+
+    def test_gemini_uses_registered_depth_and_unique_uncalibrated_frames(self):
+        source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()
+        ast.parse(source)
+        for value in ["namespace='cameras/left_arm/wrist'", "'depth_registration': True",
+                      "'enable_frame_sync': True", "'enable_color_undistortion': True", "'time_domain': 'global'",
+                      "'camera_name': 'gemini305_left_wrist'",
+                      "('depth/image_raw', 'aligned_depth_to_color/image_raw')",
+                      "('depth/camera_info', 'aligned_depth_to_color/camera_info')"]:
+            self.assertIn(value, source)
+        self.assertNotIn('static_transform_publisher', source)
+        self.assertNotIn('camera_link', source)
+        self.assertNotIn('controller_manager', source)
 
 
 if __name__ == "__main__":

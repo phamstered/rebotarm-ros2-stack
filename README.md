@@ -12,6 +12,10 @@
 | **Simulation** | Ignition Gazebo 6 (Fortress) + gz_ros2_control |
 | **User docs** | [https://phamstered.github.io/rebotarm-ros2-stack/](https://phamstered.github.io/rebotarm-ros2-stack/) |
 
+## Gemini 305 相机
+
+左腕相机入口现支持自动识别 Orbbec Gemini 305，并保持现有 RGBD Topic。安装、重启与新手眼标定配置见 [Gemini 305 相机](docs/gemini305-camera.md)。更换相机后不复用 RealSense 外参。
+
 ## 相关仓库 / 职责
 
 | 仓库 | 职责 | 文档 |

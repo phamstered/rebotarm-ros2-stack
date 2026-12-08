@@ -1,0 +1,56 @@
+"""Gemini 305 RGBD, without reusing the previous camera's hand-eye transform."""
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, LogInfo
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument('serial_no', default_value=''),
+        LogInfo(msg='Gemini 305: new hand-eye calibration required. Optical TF remains camera-local; no old RealSense mount is published.'),
+        Node(
+            package='orbbec_camera',
+            executable='orbbec_camera_node',
+            name='wrist',
+            namespace='cameras/left_arm/wrist',
+            output='screen',
+            parameters=[{
+                'camera_name': 'gemini305_left_wrist',
+                'serial_number': ParameterValue(LaunchConfiguration('serial_no'), value_type=str),
+                'enable_color': True,
+                'enable_depth': True,
+                'enable_left_ir': False,
+                'enable_right_ir': False,
+                'enable_point_cloud': False,
+                'enable_colored_point_cloud': False,
+                'depth_registration': True,
+                # RGBD consumers use a pinhole model; rectify color before D2C.
+                'enable_color_undistortion': True,
+                'align_mode': 'SW',
+                'align_target_stream': 'COLOR',
+                'enable_frame_sync': True,
+                'frame_aggregate_mode': 'full_frame',
+                'time_domain': 'global',
+                'publish_tf': True,
+                'color_qos': 'sensor_data',
+                'depth_qos': 'sensor_data',
+                'color_camera_info_qos': 'default',
+                'depth_camera_info_qos': 'default',
+                'color_width': 640,
+                'color_height': 480,
+                'color_fps': 30,
+                'depth_width': 640,
+                'depth_height': 480,
+                'depth_fps': 30,
+                'color.image_raw.enable_pub_plugins': ['image_transport/raw'],
+                'depth.image_raw.enable_pub_plugins': ['image_transport/raw'],
+            }],
+            remappings=[
+                ('depth/image_raw', 'aligned_depth_to_color/image_raw'),
+                ('depth/camera_info', 'aligned_depth_to_color/camera_info'),
+            ],
+        ),
+    ])
