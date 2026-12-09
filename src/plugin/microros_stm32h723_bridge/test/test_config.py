@@ -533,3 +533,18 @@ def test_xacro_passes_selected_drive_and_motor_speed_to_hardware():
             values = {item.attrib['name']: item.text for item in hardware.findall('param')}
             assert values['trajectory_drive_mode'] == mode
             assert float(values['pos_vel_velocity_limit']) == 0.17
+
+
+def test_robot_description_substitutions_are_explicit_strings():
+    import ast
+    from pathlib import Path
+    launch_dir = Path(__file__).resolve().parents[1] / 'launch'
+    for filename in ('stm32h723_arm.launch.py', 'stm32h723_bridge.launch.py'):
+        tree = ast.parse((launch_dir / filename).read_text())
+        values = [value for node in ast.walk(tree) if isinstance(node, ast.Dict)
+                  for key, value in zip(node.keys, node.values)
+                  if isinstance(key, ast.Constant) and key.value == 'robot_description']
+        assert len(values) == 1
+        call = values[0]
+        assert isinstance(call, ast.Call) and call.func.id == 'ParameterValue'
+        assert any(k.arg == 'value_type' and isinstance(k.value, ast.Name) and k.value.id == 'str' for k in call.keywords)

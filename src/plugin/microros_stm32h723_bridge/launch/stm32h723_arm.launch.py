@@ -8,6 +8,7 @@ from launch.substitutions import (
     PythonExpression,
 )
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -94,7 +95,7 @@ def generate_launch_description():
     ]))
 
     robot_description = {
-        'robot_description': Command([
+        'robot_description': ParameterValue(Command([
             FindExecutable(name='xacro'), ' ', xacro_file,
             ' gains_file:=', gains_file,
             ' enable_gripper:=', enable_gripper,
@@ -102,7 +103,7 @@ def generate_launch_description():
             ' pos_vel_velocity_limit:=', LaunchConfiguration('pos_vel_velocity_limit'),
             ' require_motor_control_status:=', LaunchConfiguration('require_motor_control_status'),
             ' drag_teaching:=', PythonExpression(["'true' if '", position_controller, "' == 'teaching' else 'false'"]),
-        ])
+        ]), value_type=str)
     }
 
     return LaunchDescription([
