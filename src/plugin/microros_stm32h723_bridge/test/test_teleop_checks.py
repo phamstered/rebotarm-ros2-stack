@@ -201,3 +201,16 @@ def test_managed_cleanup_never_uses_legacy_return_or_disables_on_failure(tmp_pat
     assert '/microros_stm32h723_hardware/hold' in calls
     assert '/safe_stop' not in calls and '/disable' not in calls
     assert 'no automatic DISABLE' in result.stderr
+
+
+@pytest.mark.parametrize('profile, conflict', [
+    ('trajectory_mit', '--gravity=false'), ('trajectory_pos_vel', '--gravity=true'),
+    ('trajectory_mit', '--trajectory-drive=POS_VEL'),
+    ('trajectory_pos_vel', '--position-controller=teleop'),
+    ('trajectory_mit', '--joint4-calibration=true'), ('unknown', ''),
+])
+def test_profile_conflicts_fail_before_ros_or_hardware(profile, conflict):
+    result = subprocess.run(['bash', str(SCRIPT), '--profile=' + profile] + ([conflict] if conflict else []),
+                            capture_output=True, text=True)
+    assert result.returncode == 2
+    assert 'Starting STM32' not in result.stdout

@@ -406,8 +406,22 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
   state_effort_ = feedback_.effort;
   command_position_.fill(0.0);
   command_effort_.fill(0.0);
-  for (const auto protocol_index : configured_protocol_indices_) {
-    command_position_[protocol_index] = state_position_[protocol_index];
+  if (managed_drive_) {
+    std::string error;
+    if (!TrajectoryDrive::initial_targets(configured_joint_mask_, state_position_,
+      lower_limits_, upper_limits_, command_position_, error))
+    {
+      RCLCPP_ERROR(node_->get_logger(), "Startup position changed during activation: %s", error.c_str());
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    for (const auto i : configured_protocol_indices_) {
+      if (command_position_[i] != state_position_[i]) {
+        RCLCPP_WARN(node_->get_logger(), "joint%zu startup measurement %.8f normalized to limit %.8f",
+          i + 1, state_position_[i], command_position_[i]);
+      }
+    }
+  } else {
+    for (const auto i : configured_protocol_indices_) {command_position_[i] = state_position_[i];}
   }
   command_velocity_.fill(0.0);
   {
@@ -529,6 +543,8 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     if (managed_drive_ && !explicit_disable &&
       (targets[protocol_index] < lower_limits_[protocol_index] ||
       targets[protocol_index] > upper_limits_[protocol_index])) {
+      RCLCPP_ERROR(node_->get_logger(), "joint%zu target %.8f outside [%.8f, %.8f]",
+        protocol_index + 1, targets[protocol_index], lower_limits_[protocol_index], upper_limits_[protocol_index]);
       inhibit_motion("Trajectory target outside robot limits");
       return hardware_interface::return_type::ERROR;
     }

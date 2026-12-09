@@ -144,6 +144,7 @@ jobs:
           source "/opt/ros/${ROS_DISTRO}/setup.bash"
           source install/setup.bash
           ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=228 python3 src/plugin/microros_stm32h723_bridge/test/smoke_managed_trajectory.py
+          ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=227 python3 src/plugin/microros_stm32h723_bridge/test/smoke_trajectory_profiles.py
 
       - name: Isolated bench success keeps healthy hold after verifier exit
         run: |

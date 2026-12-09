@@ -178,3 +178,17 @@ ROBOT_MODEL_LIMITS_PROBE="$PWD/build/rebotarm_moveit_config/test_robot_model_lim
 ## Jetson Docker runtime
 
 ROS 2 Humble 的独立容器构建、启动与 host/Docker 双路径验证入口见 [Docker 运行说明](docs/docker.md)。
+
+
+### Fixed managed trajectory profiles
+
+After explicit supported shutdown and fresh DISABLE proof, use
+`scripts/start_arm_teleop.sh --profile=trajectory_mit --support-confirmed=true --clean=false --gripper=true`
+or `--profile=trajectory_pos_vel --pos-vel-speed=0.2` with the same support/cleanup flags.
+These select `trajectory_mit.launch.py` (JTC + gravity) and `trajectory_pos_vel.launch.py`
+(JTC without active effort), respectively. Conflicting drive/gravity arguments are rejected.
+Existing firmware admission, feedback freshness, ownership and stationary switching checks still apply.
+The hardware normalizes only initial measured seeds within 0.01 rad of arm limits or 0.2 mm
+of calibrated prismatic gripper limits to the nearest legal boundary. Feedback is not altered;
+normal trajectory commands remain strictly bounded. Larger startup errors are rejected before
+CONFIGURE/ACQUIRE and identify the joint, value and limits.

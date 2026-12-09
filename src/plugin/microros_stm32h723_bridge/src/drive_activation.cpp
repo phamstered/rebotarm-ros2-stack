@@ -70,6 +70,10 @@ bool MicroRosSystem::activate_managed_drive()
       Clock::now() - feedback_.received_at > state_timeout_) {
       return fail("fresh feedback from every selected joint is required");
     }
+    TrajectoryDrive::Values seed;
+    std::string seed_error;
+    if (!TrajectoryDrive::initial_targets(configured_joint_mask_, feedback_.position,
+      lower_limits_, upper_limits_, seed, seed_error)) {return fail(seed_error);}
     if (pos_vel_drive_) {
       Status capability = initial;
       for (const auto i : configured_protocol_indices_) {capability.control_modes[i] = 2;}
@@ -80,7 +84,7 @@ bool MicroRosSystem::activate_managed_drive()
       }
       TrajectoryDrive::PosVelFrame encoded;
       std::string error;
-      if (!TrajectoryDrive::encode_pos_vel(configured_joint_mask_, feedback_.position, zero, zero,
+      if (!TrajectoryDrive::encode_pos_vel(configured_joint_mask_, seed, zero, zero,
         position_scales_, position_offsets_, lower_limits_, upper_limits_, speed,
         capability, encoded, error)) {return fail(error);}
     }

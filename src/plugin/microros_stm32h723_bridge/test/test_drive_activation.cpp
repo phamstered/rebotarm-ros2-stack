@@ -62,7 +62,7 @@ struct MicroRosSystemTestAccess
 namespace
 {
 enum class Fault {None, NotDisabled, OtherAxisPosVel, ConfigureFailure, WrongMode, Reboot,
-  WrongMask, WrongLease, MissingReadback, CancelPending, DelayedJoints, MissingJoints};
+  WrongMask, WrongLease, MissingReadback, CancelPending, DelayedJoints, MissingJoints, OutsideLimits};
 
 // Actual ROS service, status subscriptions and command publications, isolated
 // from production topics and DDS domain. Delays model asynchronous readback.
@@ -155,7 +155,7 @@ public:
         hw_pub->publish(hw);
         sensor_msgs::msg::JointState joints;
         joints.name = {"joint1", "gripper_finger_left_joint"};
-        joints.position = {.2, -1}; joints.velocity = {0, 0}; joints.effort = {0, 0};
+        joints.position = {fault_ == Fault::OutsideLimits ? 3.02 : .2, -1}; joints.velocity = {0, 0}; joints.effort = {0, 0};
         if (fault_ != Fault::MissingJoints &&
           (fault_ != Fault::DelayedJoints || ++joint_ticks > 60)) {joint_pub->publish(joints);}
       });
@@ -264,3 +264,17 @@ TEST(DriveActivation, ExplicitDisableCancelsPendingConfiguration)
   EXPECT_EQ(peer.frames.load(), 0U); EXPECT_FALSE(MicroRosSystemTestAccess::active(peer.system));
 }
 }  // namespace microros_stm32h723_bridge
+
+namespace microros_stm32h723_bridge
+{
+TEST(DriveActivation, BothDrivesRejectOutOfRangeSeedBeforeConfiguringFirmware)
+{
+  for (const bool pos_vel : {false, true}) {
+    Peer peer(pos_vel, Fault::OutsideLimits);
+    EXPECT_EQ(peer.system.on_activate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::ERROR);
+    EXPECT_EQ(peer.requests.load(), 0U);
+    EXPECT_EQ(peer.frames.load(), 0U);
+    EXPECT_EQ(peer.stops.load(), 0U);
+  }
+}
+}

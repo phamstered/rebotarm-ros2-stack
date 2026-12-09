@@ -65,4 +65,22 @@ int main()
     assert(frame.position[i] == 0 && frame.velocity_limit[i] == 0);
   }
   assert(!error.empty());
+  TrajectoryDrive::Values seed{};
+  q.fill(0); lo.fill(-3.14); hi.fill(0); lo[6] = 0; hi[6] = .05;
+  q[1] = .0043869; q[2] = .0028610; q[6] = -.000131;
+  assert(TrajectoryDrive::initial_targets(127, q, lo, hi, seed, error));
+  assert(seed[1] == 0 && seed[2] == 0 && seed[6] == 0);
+  // Measurements remain unchanged; commanded goals still have strict bounds.
+  assert(q[1] > 0 && q[6] < 0);
+  q[0] = .0101;
+  assert(!TrajectoryDrive::initial_targets(127, q, lo, hi, seed, error));
+  assert(error.find("joint1") != std::string::npos);
+  q[0] = 0; q[6] = -.000201;
+  assert(!TrajectoryDrive::initial_targets(127, q, lo, hi, seed, error));
+  assert(error.find("joint7") != std::string::npos);
+  q[6] = 0; q[2] = std::numeric_limits<double>::quiet_NaN();
+  assert(!TrajectoryDrive::initial_targets(127, q, lo, hi, seed, error));
+  // Unselected joints cannot contaminate the startup seed.
+  assert(TrajectoryDrive::initial_targets(0x41, q, lo, hi, seed, error));
+  assert(seed[2] == 0);
 }

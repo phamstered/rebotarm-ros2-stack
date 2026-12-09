@@ -1,6 +1,7 @@
 #ifndef MICROROS_STM32H723_BRIDGE__TRAJECTORY_DRIVE_HPP_
 #define MICROROS_STM32H723_BRIDGE__TRAJECTORY_DRIVE_HPP_
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -20,6 +21,33 @@ struct TrajectoryDrive
     std::array<float, 7> position{};
     std::array<float, 7> velocity_limit{};
   };
+
+  // Normalize only measured startup seeds, never requested trajectory targets.
+  // Arm: 0.01 rad; calibrated prismatic gripper: 0.2 mm (robot units).
+  static bool initial_targets(uint32_t mask, const Values & measured,
+    const Values & lower, const Values & upper, Values & targets, std::string & error)
+  {
+    targets = {};
+    if (!mask || (mask & ~0x7fU)) {error = "invalid startup joint mask"; return false;}
+    Values candidate{};
+    for (std::size_t i = 0; i < 7; ++i) {
+      if (!(mask & (1U << i))) {continue;}
+      const double tolerance = i == 6 ? 0.0002 : 0.01;
+      if (!std::isfinite(measured[i]) || !std::isfinite(lower[i]) ||
+        !std::isfinite(upper[i]) || lower[i] > upper[i] ||
+        measured[i] < lower[i] - tolerance || measured[i] > upper[i] + tolerance)
+      {
+        error = "joint" + std::to_string(i + 1) + " startup position=" +
+          std::to_string(measured[i]) + " outside limits [" + std::to_string(lower[i]) +
+          ", " + std::to_string(upper[i]) + "]; measurement margin=" + std::to_string(tolerance);
+        return false;
+      }
+      candidate[i] = std::clamp(measured[i], lower[i], upper[i]);
+    }
+    targets = candidate;
+    error.clear();
+    return true;
+  }
 
   static bool encode_pos_vel(
     uint32_t mask, const Values & targets, const Values & velocities,

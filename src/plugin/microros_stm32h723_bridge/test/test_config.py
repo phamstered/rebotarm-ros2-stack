@@ -548,3 +548,31 @@ def test_robot_description_substitutions_are_explicit_strings():
         call = values[0]
         assert isinstance(call, ast.Call) and call.func.id == 'ParameterValue'
         assert any(k.arg == 'value_type' and isinstance(k.value, ast.Name) and k.value.id == 'str' for k in call.keywords)
+
+
+def test_fixed_trajectory_profiles_and_conflicting_overrides():
+    import pytest
+    import importlib.util
+    from launch import LaunchContext
+    spec = importlib.util.spec_from_file_location('arm_profiles', PACKAGE_ROOT / 'launch/stm32h723_arm.launch.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for profile, drive, gravity in [('trajectory_mit', 'MIT', 'true'), ('trajectory_pos_vel', 'POS_VEL', 'false')]:
+        spec = importlib.util.spec_from_file_location(profile, PACKAGE_ROOT / 'launch' / (profile + '.launch.py'))
+        wrapper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wrapper)
+        include = wrapper.generate_launch_description().entities[0]
+        values = dict(include.launch_arguments)
+        assert values['trajectory_profile'] == profile
+        assert values['trajectory_drive_mode'] == drive
+        assert values['enable_gravity_controller'] == gravity
+        context = LaunchContext()
+        context.launch_configurations.update({**values, 'pos_vel_velocity_limit': '.2'})
+        assert module.validate_trajectory_drive(context) == []
+        for field, bad in [('trajectory_drive_mode', 'POS_VEL' if drive == 'MIT' else 'MIT'),
+                           ('enable_gravity_controller', 'false' if gravity == 'true' else 'true'),
+                           ('position_controller', 'teleop'), ('enable_joint4_calibration', 'true')]:
+            context.launch_configurations[field] = bad
+            with pytest.raises(ValueError):
+                module.validate_trajectory_drive(context)
+            context.launch_configurations[field] = values[field]

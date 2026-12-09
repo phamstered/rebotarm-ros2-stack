@@ -17,6 +17,11 @@ def validate_trajectory_drive(context):
     position = LaunchConfiguration('position_controller').perform(context)
     gravity = LaunchConfiguration('enable_gravity_controller').perform(context).lower() == 'true'
     calibration = LaunchConfiguration('enable_joint4_calibration').perform(context).lower() == 'true'
+    profile = LaunchConfiguration('trajectory_profile', default='custom').perform(context)
+    expected = {'trajectory_mit': ('MIT', True), 'trajectory_pos_vel': ('POS_VEL', False)}
+    if profile != 'custom' and (profile not in expected or
+            (drive, gravity) != expected[profile] or position != 'trajectory' or calibration):
+        raise ValueError('Trajectory profile conflicts with drive/gravity/controller configuration')
     speed = float(LaunchConfiguration('pos_vel_velocity_limit').perform(context))
     if drive not in ('legacy', 'MIT', 'POS_VEL'):
         raise ValueError('Unknown trajectory_drive_mode')
@@ -108,6 +113,8 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument('trajectory_profile', default_value='custom',
+                              choices=['custom', 'trajectory_mit', 'trajectory_pos_vel']),
         DeclareLaunchArgument(
             'require_motor_control_status', default_value='false', choices=['true', 'false'],
             description='Require fresh V2 MIT readback even before discovering a V2 endpoint.'),

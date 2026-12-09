@@ -15,6 +15,8 @@ START_LEADER="false"
 START_CONTROLLER="true"
 POSITION_CONTROLLER="teleop"
 TRAJECTORY_DRIVE="legacy"
+TRAJECTORY_PROFILE=""
+LAUNCH_FILE="stm32h723_arm.launch.py"
 POS_VEL_SPEED="0.2"
 SUPPORT_CONFIRMED="false"
 STM32_COMMAND_TOPIC="/stm32/joint_commands"
@@ -40,6 +42,7 @@ usage() {
     echo "Usage: $0 [options]"
     echo
     echo "  --position-controller=teleop|trajectory|teaching|none  Select the position controller (default: teleop)."
+    echo "  --profile=trajectory_mit|trajectory_pos_vel  Fixed JTC + gravity / JTC without effort profile."
     echo "  --trajectory-drive=legacy|MIT|POS_VEL  Explicit managed trajectory drive (default: legacy)."
     echo "  --pos-vel-speed=N  Positive motor-side speed cap in rad/s (default: 0.2)."
     echo "  --support-confirmed=true  On-site support confirmed; managed drive requires prior verified DISABLE and --clean=false."
@@ -95,6 +98,9 @@ for argument in "$@"; do
             ;;
         --position-controller=*)
             POSITION_CONTROLLER="${argument#*=}"
+            ;;
+        --profile=*)
+            TRAJECTORY_PROFILE="${argument#*=}"
             ;;
         --trajectory-drive=*)
             TRAJECTORY_DRIVE="${argument#*=}"
@@ -164,6 +170,29 @@ for argument in "$@"; do
             ;;
     esac
 done
+
+if [[ -n "$TRAJECTORY_PROFILE" ]]; then
+    case "$TRAJECTORY_PROFILE" in
+        trajectory_mit) profile_drive=MIT; profile_gravity=true ;;
+        trajectory_pos_vel) profile_drive=POS_VEL; profile_gravity=false ;;
+        *) echo "ERROR: invalid trajectory profile." >&2; exit 2 ;;
+    esac
+    for argument in "$@"; do
+        case "$argument" in
+            --mode=*) echo "ERROR: --profile cannot be combined with --mode." >&2; exit 2 ;;
+            --position-controller=*) [[ "${argument#*=}" == trajectory ]] || exit 2 ;;
+            --trajectory-drive=*) [[ "${argument#*=}" == "$profile_drive" ]] || exit 2 ;;
+            --gravity=*) [[ "${argument#*=}" == "$profile_gravity" ]] || exit 2 ;;
+            --joint4-calibration=*) [[ "${argument#*=}" == false ]] || exit 2 ;;
+        esac
+    done
+    POSITION_CONTROLLER=trajectory
+    TRAJECTORY_DRIVE="$profile_drive"
+    ENABLE_GRAVITY_CONTROLLER="$profile_gravity"
+    ENABLE_JOINT4_CALIBRATION=false
+    LAUNCH_FILE="$TRAJECTORY_PROFILE.launch.py"
+    echo "Trajectory profile: $TRAJECTORY_PROFILE (drive=$TRAJECTORY_DRIVE gravity=$ENABLE_GRAVITY_CONTROLLER)"
+fi
 
 case "$TRAJECTORY_DRIVE" in
     legacy) ;;
@@ -722,7 +751,7 @@ if [[ -n "$existing_controllers" ]]; then
 elif [[ "$START_CONTROLLER" == "true" ]]; then
     echo "Starting STM32H723 arm ros2_control (gripper=$ENABLE_GRIPPER, calibration=$ENABLE_JOINT4_CALIBRATION)."
     setsid ros2 launch microros_stm32h723_bridge \
-        stm32h723_arm.launch.py \
+        "$LAUNCH_FILE" \
         position_controller:="$POSITION_CONTROLLER" \
         trajectory_drive_mode:="$TRAJECTORY_DRIVE" \
         pos_vel_velocity_limit:="$POS_VEL_SPEED" \

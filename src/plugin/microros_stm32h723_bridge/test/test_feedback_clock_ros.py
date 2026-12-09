@@ -1,5 +1,6 @@
 """Isolated real RSP test: bad source time cannot freeze corrected TF."""
 import os
+import math
 import signal
 from pathlib import Path
 import subprocess
@@ -36,14 +37,14 @@ def test_real_rsp_recovers_large_source_rollback_and_tf_rate_is_bounded():
     process = subprocess.Popen(['ros2','run','robot_state_publisher','robot_state_publisher',
         '--ros-args','-p','robot_description:='+urdf,'-p','ignore_timestamp:=true',
         '-r','joint_states:=/robot_feedback/tf_joint_states'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    def pump(seconds, future=0, direct=False):
+    def pump(seconds, future=0, direct=False, position=.1):
         end = time.monotonic()+seconds
         while time.monotonic()<end:
             msg = JointState()
             ns = node.get_clock().now().nanoseconds + int(future*1e9)
             msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(ns,1000000000)
             msg.name = ['joint%d'%i for i in range(1,7)]
-            msg.position = [.1]*6
+            msg.position = [position]*6
             (bypass if direct else pub).publish(msg)
             rclpy.spin_once(relay, timeout_sec=.001)
             rclpy.spin_once(node, timeout_sec=.001)
@@ -75,8 +76,12 @@ def test_real_rsp_recovers_large_source_rollback_and_tf_rate_is_bounded():
         received.clear()
         normalized.clear()
         start = node.get_clock().now().nanoseconds
-        pump(1.)
-        stamps = [t.header.stamp.sec*1000000000+t.header.stamp.nanosec for t in received if t.child_frame_id=='link1']
+        # Tag this measurement window by a distinct pose. DDS may deliver
+        # prior corrected samples after clear(); they are not new-window TF.
+        pump(1., position=.2)
+        stamps = [t.header.stamp.sec*1000000000+t.header.stamp.nanosec for t in received
+                  if t.child_frame_id == 'link1' and
+                  abs(t.transform.rotation.z - math.sin(.2/2)) < 1e-9]
         assert stamps and min(stamps) >= start
         assert max(stamps) <= node.get_clock().now().nanoseconds
         assert 8 <= len(stamps) <= 22, len(stamps)
