@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Exercise installed full-arm launch profiles with mock MCU only (isolated DDS)."""
+import json
+import os
+import signal
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+# Import enforces isolated domain and localhost before ROS initialization.
+import smoke_managed_trajectory as fixture
+from controller_manager_msgs.srv import ListControllers
+from control_msgs.action import FollowJointTrajectory
+from rclpy.action import ActionClient
+from trajectory_msgs.msg import JointTrajectoryPoint
+import rclpy
+
+fixture.ROOT = '/stm32'
+fixture.MASK = 127
+
+
+def main():
+    rclpy.init()
+    peer = fixture.Peer(full_feedback=True)
+    processes = []
+    logs = []
+    try:
+        client = peer.node.create_client(ListControllers, '/controller_manager/list_controllers')
+        with tempfile.TemporaryDirectory(prefix='trajectory-profiles-') as tmp:
+            for cycle, drive in enumerate(('MIT', 'POS_VEL', 'MIT', 'POS_VEL')):
+                # Replay observed endpoint residuals: q2/q3 above 0; calibrated
+                # gripper -0.131 mm. Only startup seeds may normalize these.
+                def reset_position():
+                    peer.model.position = [-.05, .0043869, .0028610, -.016, .022, .081, .512512]
+                fixture.result(peer.executor.create_task(reset_position))
+                profile = 'trajectory_mit' if drive == 'MIT' else 'trajectory_pos_vel'
+                log = open(Path(tmp) / f'{cycle}-{profile}.log', 'w+')
+                logs.append(log)
+                proc = subprocess.Popen(['ros2', 'launch', 'microros_stm32h723_bridge',
+                    profile + '.launch.py', 'enable_gripper:=true', 'pos_vel_velocity_limit:=0.2'],
+                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                processes.append(proc)
+                assert client.wait_for_service(timeout_sec=20)
+                expected = {'joint_state_broadcaster', 'arm_trajectory_controller', 'gripper_trajectory_controller'}
+                if drive == 'MIT': expected.add('gravity_compensation_controller')
+                def ready():
+                    response = fixture.result(client.call_async(ListControllers.Request()), 4)
+                    return {c.name for c in response.controller if c.state == 'active'} == expected
+                fixture.wait_until(ready, 35, profile + ' active controllers')
+                runtime = json.loads(peer.trigger('trajectory_drive_status'))
+                assert runtime['ready'] and runtime['drive_mode'] == drive and not runtime['motion_inhibited']
+                action = ActionClient(peer.node, FollowJointTrajectory,
+                                      '/arm_trajectory_controller/follow_joint_trajectory')
+                assert action.wait_for_server(timeout_sec=10)
+                initial_stops = len(peer.stops)
+                for target in (-.08, -.04):
+                    goal = FollowJointTrajectory.Goal()
+                    goal.trajectory.joint_names = ['joint' + str(i) for i in range(1, 7)]
+                    point = JointTrajectoryPoint()
+                    point.positions = [target, -.02, -.02, -.016, .022, .081]
+                    point.time_from_start.sec = 2
+                    goal.trajectory.points = [point]
+                    handle = fixture.result(action.send_goal_async(goal))
+                    assert handle.accepted
+                    result = fixture.result(handle.get_result_async(), 10)
+                    assert result.result.error_code == 0, result.result.error_string
+                start = time.monotonic()
+                time.sleep(1.)
+                frames = [(t, msg) for t, mode, msg in peer.frames if t >= start and mode == drive]
+                assert len(frames) >= 60
+                gaps = [b[0] - a[0] for a, b in zip(frames, frames[1:])]
+                assert max(gaps) < .15
+                if drive == 'MIT':
+                    assert any(abs(m.effort[i]) > .001 for _, m in frames for i in range(6)), 'gravity never reached command'
+                assert len(peer.stops) == initial_stops
+                assert not peer.errors, peer.errors[:5]
+                assert peer.model.fault_code == 0
+                print(f'PASS cycle={cycle+1} {profile}: active={sorted(expected)}, 2 real JTC goals, '
+                      f'{len(frames)} Hz max_gap={max(gaps)*1000:.1f}ms; no unintended DISABLE', flush=True)
+                peer.trigger('hold')
+                time.sleep(.3)
+                peer.trigger('disable')
+                fixture.wait_until(lambda: peer.model.disabled_verified and peer.model.enabled_joint_mask == 0)
+                action.destroy()
+                # Signal launch once; it forwards to its children. Signalling
+                # its entire group as well sends two SIGINTs to Python/RSP.
+                proc.send_signal(signal.SIGINT)
+                proc.wait(timeout=20)
+                assert proc.returncode in (0, 130, -signal.SIGINT)
+                fixture.wait_until(lambda: not client.service_is_ready(), 45, 'old manager exited')
+                peer.reboot_fixture()
+    except Exception:
+        for log in logs:
+            log.flush(); log.seek(0); print(log.read(), flush=True)
+        raise
+    finally:
+        for proc in processes: fixture.terminate(proc)
+        peer.close()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

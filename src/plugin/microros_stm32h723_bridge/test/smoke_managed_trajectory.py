@@ -97,7 +97,7 @@ class Peer:
                   ('sequence', 'mode', 'position', 'velocity', 'kp', 'kd', 'effort')}
         if message.active_joint_mask != MASK or any(
                 values[field][i] != 0 for field in ('position', 'velocity', 'kp', 'kd', 'effort')
-                for i in range(1, 6)):
+                for i in range(7) if not MASK & (1 << i)):
             self.errors.append('MIT mask or inactive fields')
             return
         code = self.model.command_v1(values, time.monotonic())
