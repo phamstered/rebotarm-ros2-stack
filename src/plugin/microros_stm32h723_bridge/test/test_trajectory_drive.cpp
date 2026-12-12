@@ -84,14 +84,14 @@ int main()
   assert(TrajectoryDrive::initial_targets(0x41, q, lo, hi, seed, error));
   assert(seed[2] == 0);
 
-  // At full opening the measured raw motor position is the float immediately
+  // At full closure the measured raw motor position is the float immediately
   // above the firmware maximum. The physical jaw coordinate remains >= 0 m.
-  const float open_motor = 0.49725341796875f;
-  const float max_motor = std::nextafter(open_motor, 0.f);
+  const float closed_motor = 0.49725341796875f;
+  const float max_motor = std::nextafter(closed_motor, 0.f);
   scale[6] = -0.008612826752; offset[6] = 0.004282757541;
-  cap[6] = .2 * std::abs(scale[6]); lo[6] = 0; hi[6] = .0715;
+  cap[6] = .2 * std::abs(scale[6]); lo[6] = 0; hi[6] = .05;
   status.position_min[6] = -7.80431795f; status.position_max[6] = max_motor;
-  q[6] = open_motor * scale[6] + offset[6];
+  q[6] = closed_motor * scale[6] + offset[6];
   const auto fit_seed = [&] {return TrajectoryDrive::fit_measured_pos_vel(
       0x41, seed, scale, offset, lo, hi, status, error);};
   assert(TrajectoryDrive::initial_targets(0x41, q, lo, hi, seed, error));
@@ -117,7 +117,7 @@ int main()
   scale[6] = -scale[6];
   status.position_min[6] = -max_motor; status.position_max[6] = 7.80431795f;
   assert(encode() && frame.position[6] == -max_motor);
-  q[6] = -open_motor * scale[6] + offset[6];
+  q[6] = -closed_motor * scale[6] + offset[6];
   assert(TrajectoryDrive::initial_targets(0x41, q, lo, hi, seed, error));
   assert(fit_seed() && seed[6] == -max_motor * scale[6] + offset[6]);
   status.position_min[6] = std::nextafter(-max_motor, 0.f);

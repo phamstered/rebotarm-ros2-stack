@@ -39,7 +39,7 @@ struct MicroRosSystemTestAccess
   {
     s.position_scales_[6] = -0.008612826752;
     s.position_offsets_[6] = 0.004282757541;
-    s.lower_limits_[6] = 0; s.upper_limits_[6] = .0715;
+    s.lower_limits_[6] = 0; s.upper_limits_[6] = .05;
   }
   static void set_gripper_goal(MicroRosSystem & s, double q) {s.command_position_[6] = q;}
   static void run(MicroRosSystem & s, const std::shared_ptr<rclcpp::Node> & peer)
@@ -69,7 +69,7 @@ struct MicroRosSystemTestAccess
 namespace
 {
 enum class Fault {None, NotDisabled, OtherAxisPosVel, ConfigureFailure, WrongMode, Reboot,
-  WrongMask, WrongLease, MissingReadback, CancelPending, DelayedJoints, MissingJoints, OutsideLimits, OpenGripper};
+  WrongMask, WrongLease, MissingReadback, CancelPending, DelayedJoints, MissingJoints, OutsideLimits, ClosedGripper};
 
 // Actual ROS service, status subscriptions and command publications, isolated
 // from production topics and DDS domain. Delays model asynchronous readback.
@@ -90,7 +90,7 @@ public:
     if (fault == Fault::OtherAxisPosVel) {status.control_modes[2] = 2;}
     status.verified_joint_mask = status.pos_vel_supported_mask = 0x7f;
     status.position_min.fill(-3); status.position_max.fill(3); status.velocity_limit_max.fill(1);
-    if (fault == Fault::OpenGripper) {
+    if (fault == Fault::ClosedGripper) {
       MicroRosSystemTestAccess::calibrated_gripper(system);
       status.position_min[6] = -7.80431795f;
       status.position_max[6] = std::nextafter(0.49725341796875f, 0.f);
@@ -134,7 +134,7 @@ public:
         EXPECT_EQ(m->control_epoch, 10U); EXPECT_EQ(m->lease_id, 55U);
         EXPECT_EQ(m->source_id, status.owner_source_id); EXPECT_EQ(m->mode, 1U);
         EXPECT_FLOAT_EQ(m->position[0], .2f);
-        EXPECT_EQ(m->position[6], fault_ == Fault::OpenGripper ? status.position_max[6] : -1.f);
+        EXPECT_EQ(m->position[6], fault_ == Fault::ClosedGripper ? status.position_max[6] : -1.f);
         EXPECT_FLOAT_EQ(m->velocity_limit[0], .2f); EXPECT_FLOAT_EQ(m->velocity_limit[6], .2f);
         for (int i = 1; i < 6; ++i) {EXPECT_EQ(m->position[i], 0); EXPECT_EQ(m->velocity_limit[i], 0);}
         ++frames;
@@ -169,7 +169,7 @@ public:
         sensor_msgs::msg::JointState joints;
         joints.name = {"joint1", "gripper_finger_left_joint"};
         joints.position = {fault_ == Fault::OutsideLimits ? 3.02 : .2, -1}; joints.velocity = {0, 0}; joints.effort = {0, 0};
-        if (fault_ == Fault::OpenGripper) {joints.position[1] = 0.49725341796875;}
+        if (fault_ == Fault::ClosedGripper) {joints.position[1] = 0.49725341796875;}
         if (fault_ != Fault::MissingJoints &&
           (fault_ != Fault::DelayedJoints || ++joint_ticks > 60)) {joint_pub->publish(joints);}
       });
@@ -206,9 +206,9 @@ TEST(DriveActivation, ConfiguresAcquiresAndStartsWithMeasuredTarget)
   EXPECT_GT(peer.frames.load(), 0U); EXPECT_EQ(peer.stops.load(), 0U);
 }
 
-TEST(DriveActivation, OpenGripperUsesFirmwareBoundForStartupExplicitEndpointAndSwitchHold)
+TEST(DriveActivation, ClosedGripperUsesFirmwareBoundForStartupExplicitEndpointAndSwitchHold)
 {
-  Peer peer(true, Fault::OpenGripper);
+  Peer peer(true, Fault::ClosedGripper);
   ASSERT_EQ(peer.system.on_activate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::SUCCESS);
   for (int frame = 0; frame < 3; ++frame) {
     if (frame == 1) {MicroRosSystemTestAccess::set_gripper_goal(peer.system, 0);}
