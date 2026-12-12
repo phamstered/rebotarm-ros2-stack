@@ -14,6 +14,12 @@ The package also generates independent `JointCommandV2`, `MotorControlStatus`,
 and `MotorControl` interfaces for POS_VEL tasks. Managed trajectory sessions select
 MIT or POS_VEL explicitly; each write requires fresh matching mode and ownership
 admission. POS_VEL uses the driver's position loop without gravity/effort control.
+On POS_VEL startup and switch hold, if a measured motor position encodes one
+float32 step beyond a firmware position limit, the plugin holds at the firmware
+endpoint. A legal URDF endpoint (including values encoding to that same motor
+float) uses the same inward projection. Interior trajectory goals, values
+outside the URDF, larger motor overshoots and velocity-limit violations are
+rejected. Measured joint states retain their original values.
 Legacy MIT sessions require confirmed MIT modes and released V2 ownership. Loss of that admission latches
 motion inhibition: the plugin stops publishing without issuing global DISABLE
 or a wrong-protocol HOLD. The paired firmware owns watchdog HOLD and physical
