@@ -83,4 +83,45 @@ int main()
   // Unselected joints cannot contaminate the startup seed.
   assert(TrajectoryDrive::initial_targets(0x41, q, lo, hi, seed, error));
   assert(seed[2] == 0);
+
+  // At full opening the measured raw motor position is the float immediately
+  // above the firmware maximum. The physical jaw coordinate remains >= 0 m.
+  const float open_motor = 0.49725341796875f;
+  const float max_motor = std::nextafter(open_motor, 0.f);
+  scale[6] = -0.008612826752; offset[6] = 0.004282757541;
+  cap[6] = .2 * std::abs(scale[6]); lo[6] = 0; hi[6] = .0715;
+  status.position_min[6] = -7.80431795f; status.position_max[6] = max_motor;
+  q[6] = open_motor * scale[6] + offset[6];
+  const auto fit_seed = [&] {return TrajectoryDrive::fit_measured_pos_vel(
+      0x41, seed, scale, offset, lo, hi, status, error);};
+  assert(TrajectoryDrive::initial_targets(0x41, q, lo, hi, seed, error));
+  assert(fit_seed());
+  assert(seed[6] == max_motor * scale[6] + offset[6] && seed[6] > q[6]);
+  assert(encode() && frame.position[6] == max_motor);
+  q[6] = 0; assert(encode() && frame.position[6] == max_motor);
+  q[6] = -1e-13; assert(!encode());
+  q[6] = 0;
+  status.position_max[6] = std::nextafter(max_motor, 0.f);  // Two ULP.
+  assert(!encode());
+  assert(TrajectoryDrive::initial_targets(0x41, q, lo, hi, seed, error));
+  assert(!fit_seed());
+  status.position_max[6] = max_motor;
+  lo[6] = -.001;  // Ordinary interior goal with the same raw error must fail.
+  assert(!encode());
+  assert(fit_seed());  // Valid measured holding seed only.
+  lo[6] = 0; cap[6] = 2 * std::abs(scale[6]);
+  assert(!encode());  // Inward projection cannot hide an excessive speed cap.
+  cap[6] = .2 * std::abs(scale[6]);
+  // Mirror the calibration to exercise the lower motor boundary, positive
+  // scale, and both signs of the zero-metre URDF endpoint.
+  scale[6] = -scale[6];
+  status.position_min[6] = -max_motor; status.position_max[6] = 7.80431795f;
+  assert(encode() && frame.position[6] == -max_motor);
+  q[6] = -open_motor * scale[6] + offset[6];
+  assert(TrajectoryDrive::initial_targets(0x41, q, lo, hi, seed, error));
+  assert(fit_seed() && seed[6] == -max_motor * scale[6] + offset[6]);
+  status.position_min[6] = std::nextafter(-max_motor, 0.f);
+  assert(!encode());
+  assert(TrajectoryDrive::initial_targets(0x41, q, lo, hi, seed, error));
+  assert(!fit_seed());
 }

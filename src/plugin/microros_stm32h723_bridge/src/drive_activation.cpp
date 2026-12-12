@@ -75,6 +75,8 @@ bool MicroRosSystem::activate_managed_drive()
     if (!TrajectoryDrive::initial_targets(configured_joint_mask_, feedback_.position,
       lower_limits_, upper_limits_, seed, seed_error)) {return fail(seed_error);}
     if (pos_vel_drive_) {
+      if (!TrajectoryDrive::fit_measured_pos_vel(configured_joint_mask_, seed, position_scales_,
+        position_offsets_, lower_limits_, upper_limits_, initial, seed_error)) {return fail(seed_error);}
       Status capability = initial;
       for (const auto i : configured_protocol_indices_) {capability.control_modes[i] = 2;}
       capability.verified_joint_mask |= configured_joint_mask_;

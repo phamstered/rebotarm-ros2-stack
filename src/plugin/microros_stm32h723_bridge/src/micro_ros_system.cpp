@@ -408,8 +408,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
   command_effort_.fill(0.0);
   if (managed_drive_) {
     std::string error;
-    if (!TrajectoryDrive::initial_targets(configured_joint_mask_, state_position_,
-      lower_limits_, upper_limits_, command_position_, error))
+    if (!measured_hold_targets(state_position_, command_position_, error))
     {
       RCLCPP_ERROR(node_->get_logger(), "Startup position changed during activation: %s", error.c_str());
       return hardware_interface::CallbackReturn::ERROR;
@@ -530,7 +529,15 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     if (!switch_hold_started_) {
       // read() has copied the fresh robot state on this same control thread.
       // Freeze once: later JTC updates cannot resume the interrupted trajectory.
-      switch_hold_target_ = state_position_;
+      if (pos_vel_drive_) {
+        std::string error;
+        if (!measured_hold_targets(state_position_, switch_hold_target_, error)) {
+          inhibit_motion(error.c_str());
+          return hardware_interface::return_type::ERROR;
+        }
+      } else {
+        switch_hold_target_ = state_position_;
+      }
       switch_hold_started_ = true;
     }
     targets = switch_hold_target_;
@@ -762,6 +769,22 @@ bool MicroRosSystem::drive_ready_locked()
   }
   return motor_mode_gate_.allows_mit(managed_drive_ ? 0x7fU : required_joint_mask_, require_motor_control_status_,
     now, motor_control_status_timeout_);
+}
+
+bool MicroRosSystem::measured_hold_targets(const TrajectoryDrive::Values & measured,
+  TrajectoryDrive::Values & targets, std::string & error)
+{
+  if (!TrajectoryDrive::initial_targets(configured_joint_mask_, measured, lower_limits_,
+      upper_limits_, targets, error)) {return false;}
+  if (!pos_vel_drive_) {return true;}
+  std::lock_guard<std::mutex> lock(motor_control_mutex_);
+  MotorModeGate::Snapshot status;
+  if (!motor_mode_gate_.fresh_snapshot(status, std::chrono::steady_clock::now(), motor_control_status_timeout_)) {
+    error = "missing fresh POS_VEL limits for measured hold";
+    return false;
+  }
+  return TrajectoryDrive::fit_measured_pos_vel(configured_joint_mask_, targets, position_scales_,
+    position_offsets_, lower_limits_, upper_limits_, status, error);
 }
 
 bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & targets)

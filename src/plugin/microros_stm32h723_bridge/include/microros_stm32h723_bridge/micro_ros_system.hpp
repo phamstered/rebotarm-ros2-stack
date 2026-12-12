@@ -80,6 +80,8 @@ private:
   void motor_control_callback(const msg::MotorControlStatus::SharedPtr message);
   bool motor_control_ready();
   bool activate_managed_drive();
+  bool measured_hold_targets(const TrajectoryDrive::Values & measured,
+    TrajectoryDrive::Values & targets, std::string & error);
   bool drive_ready_locked();
   bool publish_pos_vel(const std::array<double, kJointCount> & targets);
   void inhibit_motion(const char * reason);
