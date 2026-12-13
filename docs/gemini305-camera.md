@@ -30,9 +30,17 @@ ros2 launch rebotarm_gazebo left_wrist_camera.launch.py
 | 对齐到 RGB 的深度 | `/cameras/left_arm/wrist/aligned_depth_to_color/image_raw` |
 | 对齐深度内参 | `/cameras/left_arm/wrist/aligned_depth_to_color/camera_info` |
 
-标定配置为 RGB 1280×800 / 15 fps、原始深度 640×480 / 15 fps（对齐后深度输出 1280×800），启用彩色去畸变、软件 D2C 对齐和帧同步；RGB 输出 `rgb8`，深度 `16UC1`（毫米）。CameraInfo 使用新相机校正后的内参；去畸变后的 RGB 与对齐深度具有相同 K，D 为零。图像 QoS 为 BEST_EFFORT / VOLATILE，CameraInfo 为默认 RELIABLE / VOLATILE；更换驱动后应关闭再开启旧预览订阅，避免沿用旧驱动的 QoS。用 `ros2 topic info -v` 核对。
+默认同步采集 RGB 1280×800 / 30 fps、原始深度 640×480 / 30 fps（对齐后深度输出 1280×800），启用彩色去畸变、软件 D2C 对齐和帧同步；RGB 输出 `rgb8`，深度 `16UC1`（毫米）。CameraInfo 使用新相机校正后的内参；去畸变后的 RGB 与对齐深度具有相同 K，D 为零。图像 QoS 为 BEST_EFFORT / VOLATILE，CameraInfo 为默认 RELIABLE / VOLATILE；更换驱动后应关闭再开启旧预览订阅，避免沿用旧驱动的 QoS。用 `ros2 topic info -v` 核对。
 
 Gemini 的 frame 前缀为 `gemini305_left_wrist`，独立于旧 RealSense。驱动发布相机 body 与光学帧之间的固定变换。URDF 保留旧 RealSense 外参，并新增 `gemini305_camera_mount_joint`，由 robot_state_publisher 发布 `link6 → gemini305_left_wrist_link`，使用下述 2026-12-09 标定结果。不要额外启动发布同一挂载边的 static publisher。
+
+### 帧率与现场核验
+
+`gemini_fps` 同时设置两个传感器。默认值为 30，有带宽或算力限制时可用 `ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_fps:=15`。两档沿用同一组图像尺寸、内参来源和挂载外参。该参数在相机启动时读取。
+
+两档使用 Linux V4L2 后端。30 fps 的 USB 彩色格式为 YUYV，15 fps 为 MJPG，ROS 端均发布校正后的 RGB 图像。从 LibUVC 迁移到 V4L2 时，先停止旧相机进程，再用 `lsusb -t` 和 `v4l2-ctl --list-devices` 核对该 Gemini 的深度和彩色视频接口已绑定 `uvcvideo`。驱动日志提示 `No v4l device found for port` 时，可在旧相机进程退出后单独重连 Gemini 的 USB，再启动相机。
+
+在 Jetson 分别测量 `/cameras/left_arm/wrist/color/image_raw` 与 `/cameras/left_arm/wrist/aligned_depth_to_color/image_raw` 的实际发布频率。桌面点云预览有独立的帧率配置，检测开启时另受检测处理频率限制。
 
 ## 高分辨率 UDP 传输缓存
 
