@@ -37,11 +37,14 @@ def launch_camera(context):
     backend = select_backend(LaunchConfiguration('camera_backend').perform(context))
     serial_no = LaunchConfiguration('serial_no').perform(context)
     filename = 'left_wrist_gemini305.launch.py' if backend == 'gemini305' else 'left_wrist_realsense.launch.py'
+    arguments = {'serial_no': serial_no}
+    if backend == 'gemini305':
+        arguments['gemini_fps'] = LaunchConfiguration('gemini_fps').perform(context)
     return [
         LogInfo(msg=f'Left wrist camera backend: {backend}'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(Path(get_package_share_directory('rebotarm_gazebo')) / 'launch' / filename)),
-            launch_arguments={'serial_no': serial_no}.items(),
+            launch_arguments=arguments.items(),
         ),
     ]
 
@@ -51,5 +54,7 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_backend', default_value='auto',
                               description='auto detects USB Gemini 305; otherwise use RealSense'),
         DeclareLaunchArgument('serial_no', default_value='', description='Camera serial number'),
+        DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30'],
+                              description='Gemini 305 synchronized color and depth capture rate'),
         OpaqueFunction(function=launch_camera),
     ])

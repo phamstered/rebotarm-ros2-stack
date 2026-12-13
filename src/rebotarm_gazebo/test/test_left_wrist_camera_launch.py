@@ -104,14 +104,42 @@ class GeminiCameraLaunchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.select_backend(requested, devices)
 
+    def test_gemini_rate_is_shared_and_the_camera_entry_forwards_it(self):
+        gemini = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()
+        for source in (LAUNCH_FILE.read_text(), gemini):
+            self.assertIn("DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30']", source)
+        self.assertIn("if backend == 'gemini305':\n        arguments['gemini_fps']", LAUNCH_FILE.read_text())
+        self.assertIn('launch_arguments=arguments.items()', LAUNCH_FILE.read_text())
+
+    def test_gemini_selects_matching_usb_profiles(self):
+        source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
+        build = next(node for node in ast.parse(source.read_text()).body
+                     if isinstance(node, ast.FunctionDef) and node.name == 'launch_camera')
+
+        class LaunchConfiguration(str):
+            def perform(self, context):
+                return context[self]
+
+        scope = {'Node': dict, 'LaunchConfiguration': LaunchConfiguration,
+                 'ParameterValue': lambda value, value_type: value_type(value)}
+        exec(compile(ast.Module(body=[build], type_ignores=[]), str(source), 'exec'), scope)
+        for fps, usb_format in [(30, 'YUYV'), (15, 'MJPG')]:
+            with self.subTest(fps=fps):
+                node, = scope['launch_camera']({'gemini_fps': str(fps)})
+                parameters, = node['parameters']
+                self.assertEqual(parameters['color_fps'], fps)
+                self.assertEqual(parameters['depth_fps'], fps)
+                self.assertEqual(parameters['color_format'], usb_format)
+                self.assertEqual(parameters['uvc_backend'], 'v4l2')
+
     def test_gemini_uses_registered_depth_and_unique_frames(self):
         source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()
         ast.parse(source)
         for value in ["namespace='cameras/left_arm/wrist'", "'depth_registration': True",
                       "'enable_frame_sync': True", "'enable_color_undistortion': True", "'time_domain': 'global'",
                       "'camera_name': 'gemini305_left_wrist'",
-                      "'color_width': 1280", "'color_height': 800", "'color_fps': 15",
-                      "'depth_width': 640", "'depth_height': 480", "'depth_fps': 15",
+                      "'color_width': 1280", "'color_height': 800",
+                      "'depth_width': 640", "'depth_height': 480",
                       "('depth/image_raw', 'aligned_depth_to_color/image_raw')",
                       "('depth/camera_info', 'aligned_depth_to_color/camera_info')"]:
             self.assertIn(value, source)
