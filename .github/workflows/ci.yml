@@ -5,8 +5,8 @@
 # Covered:
 #   - colcon build of workspace packages under src/ (incl. nested
 #     src/plugin/microros_stm32h723_bridge)
-#   - Existing pytest: joint_state_relay/test, microros_stm32h723_bridge/test
-#     (config / source-contract checks; no live hardware)
+#   - All registered colcon tests, including the headless Runtime, Gateway,
+#     motion, calibration and synthetic RGBD fixtures, plus joint relay pytest
 #
 # NOT covered here (needs Jetson / real arm / Gazebo GUI; see AGENTS.md):
 #   - Hardware bring-up (start_jetson.sh, CAN, STM32 micro-ROS agent)
@@ -25,6 +25,8 @@ on:
 
 env:
   ROS_DISTRO: humble
+  ROS_LOCALHOST_ONLY: "1"
+  ROS_DOMAIN_ID: "221"
   # Keep colcon output readable in Actions logs.
   COLCON_LOG_LEVEL: info
 
@@ -54,17 +56,18 @@ jobs:
       - name: Install rosdep dependencies
         run: |
           set -euo pipefail
-          rosdep update
-          # stararm102_description / micro_ros_agent live outside this repo
-          # (Jetson overlays). Skip so rosdep does not fail the job.
-          rosdep install --from-paths src --ignore-src -y -r \
+          rosdep update --rosdistro "${ROS_DISTRO}"
+          # The first two keys come from Jetson overlays. ament_python is a
+          # build type handled by colcon and setuptools, installed below.
+          rosdep install --from-paths src --ignore-src -y \
             --rosdistro "${ROS_DISTRO}" \
-            --skip-keys "stararm102_description micro_ros_agent"
+            --skip-keys "stararm102_description micro_ros_agent ament_python"
 
       - name: Install extra CI Python tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pytest python3-yaml python3-opencv python3-numpy ccache
+          sudo apt-get install -y python3-colcon-common-extensions python3-setuptools \
+            python3-pytest python3-yaml python3-opencv python3-numpy ccache
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -75,6 +78,10 @@ jobs:
             ccache-${{ runner.os }}-
 
       - name: colcon build (no hardware)
+        env:
+          # Bound concurrent template-heavy PCL/MoveIt compiles within each package.
+          MAKEFLAGS: "-j2"
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: |
           set -euo pipefail
           # setup.bash references AMENT_TRACE_SETUP_FILES without a default;
@@ -86,8 +93,8 @@ jobs:
           export CMAKE_C_COMPILER_LAUNCHER=ccache
           export CMAKE_CXX_COMPILER_LAUNCHER=ccache
           # Nested package under src/plugin/ is discovered by default.
-          colcon build --symlink-install \
-            --cmake-args -DCMAKE_BUILD_TYPE=Release \
+          colcon build --symlink-install --parallel-workers 2 \
+            --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             --event-handlers console_cohesion+
 
       - name: pytest (joint_state_relay)
@@ -102,17 +109,25 @@ jobs:
           python3 -m pytest src/joint_state_relay/test -v \
             --junitxml=pytest-joint_state_relay.xml
 
-      - name: colcon test (microros_stm32h723_bridge + rebotarm_gazebo)
+      - name: colcon test (full workspace, localhost only)
         run: |
           set -euo pipefail
           set +u
           source "/opt/ros/${ROS_DISTRO}/setup.bash"
           source install/setup.bash
           set -u
-          colcon test \
-            --packages-select microros_stm32h723_bridge rebotarm_gazebo rebotarm_moveit_config \
-            --event-handlers console_direct+
+          status=0
+          colcon test --parallel-workers 2 --return-code-on-test-failure \
+            --event-handlers console_direct+ || status=$?
           colcon test-result --verbose
+          if (( status != 0 )); then exit "$status"; fi
+          # colcon silently skips CMake packages with zero registered tests.
+          for pkg in rebotarm_{native_core,perception,motion,gateway,runtime,bringup}; do
+            if [[ ! -s "build/$pkg/Testing/TAG" ]]; then
+              echo "::error::No CTest run recorded for $pkg"
+              exit 1
+            fi
+          done
 
       - name: Standalone hand-eye geometry and direct-topic owner (mock MCU only)
         run: |
@@ -174,6 +189,9 @@ jobs:
           name: ci-logs
           path: |
             log/
+            build/*/Testing/*/Test.xml
+            build/*/Testing/Temporary/*.log
+            build/*/test_results/
             pytest-*.xml
             /tmp/codex-real-moveit-planning.log
           if-no-files-found: ignore

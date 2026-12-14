@@ -28,6 +28,7 @@ export default defineConfig({
         items: [
           { text: '项目介绍', link: '/' },
           { text: '架构与包', link: '/architecture' },
+          { text: 'Robot Runtime', link: '/runtime' },
           { text: '构建与运行', link: '/build-run' },
           { text: '控制栈与后端', link: '/controllers' },
           { text: 'Motor Control V2 / POS_VEL', link: '/motor-control-v2' },

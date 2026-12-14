@@ -4,11 +4,26 @@
 
 ## 本地编译与测试
 
+首次构建前安装工作区依赖，包含 PCL、OpenCV、SQLite 和 nlohmann JSON。外部 overlay 由现场提供，`ament_python` 构建类型由 colcon 和 setuptools 处理。新机器上若尚未初始化 rosdep，安装工具后先运行一次 `sudo rosdep init`，再更新索引。
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-colcon-common-extensions python3-setuptools python3-rosdep
+rosdep update --rosdistro humble
+rosdep install --from-paths src --ignore-src -y \
+  --rosdistro humble \
+  --skip-keys "stararm102_description micro_ros_agent ament_python"
+```
+
+以下命令按包顺序构建，每包最多两个编译任务。测试使用本机隔离域，运行前请确认 [CI 说明](./ci) 中列出的测试域空闲。
+
 ```bash
 source /opt/ros/humble/setup.bash
-colcon build --symlink-install
+MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --executor sequential \
+  --symlink-install --cmake-args -DBUILD_TESTING=ON
 source install/setup.bash
-colcon test && colcon test-result --verbose
+ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=221 colcon test --return-code-on-test-failure
+colcon test-result --verbose
 ```
 
 单包迭代：
@@ -18,23 +33,13 @@ colcon build --packages-select joint_state_relay
 colcon build --packages-select microros_stm32h723_bridge
 ```
 
-`rosdep` 安装依赖时，跳过仓库外 overlay：
-
-```bash
-rosdep install --from-paths src --ignore-src -y -r \
-  --rosdistro humble \
-  --skip-keys "stararm102_description micro_ros_agent"
-```
-
-CI 同等覆盖见 [CI 说明](./ci)。
-
 ## 同步到远端并编译
 
 ```bash
 ./scripts/sync_and_build.sh
 ```
 
-会 rsync `src/` 与 `scripts/` 到 Jetson 与 Ubuntu 并远程编译。脚本含 `rsync --delete`，运行前请确认不会误删远端文件。
+请先在两台远端机器安装上述依赖。脚本用 `rsync --delete` 同步 `src/` 和 `scripts/` 到 Jetson 与 Ubuntu，运行前请确认不会误删远端文件。两台机器依次编译，每次构建一个包，每包最多两个并行编译任务。任一远端编译失败时脚本停止并返回错误。
 
 ## 场景：仿真与规划（无需真机从臂）
 

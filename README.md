@@ -12,6 +12,10 @@
 | **Simulation** | Ignition Gazebo 6 (Fortress) + gz_ros2_control |
 | **User docs** | [https://phamstered.github.io/rebotarm-ros2-stack/](https://phamstered.github.io/rebotarm-ros2-stack/) |
 
+## Robot Runtime on Jetson
+
+The [headless Runtime](docs/runtime.md) runs perception, task admission, motion and calibration supervision without a desktop client. Start with the default observation profile. No controller or motion is started by the launcher.
+
 ## Gemini 305 相机
 
 左腕相机入口现支持自动识别 Orbbec Gemini 305，并保持现有 RGBD Topic。安装、重启与新手眼标定配置见 [Gemini 305 相机](docs/gemini305-camera.md)。更换相机后不复用 RealSense 外参。 Gemini 305 已保存 2026-12-09 的 30 点标定，URDF 使用独立的 `link6 → gemini305_left_wrist_link` 挂载；复验最大偏差 2.654 mm / 0.776°。
@@ -43,6 +47,8 @@ Backends (pick one per physical arm): **Gazebo** · **CAN** · **micro-ROS**. De
 
 | Package | Role |
 |---|---|
+| `rebotarm_bringup`, `rebotarm_runtime`, `rebotarm_interfaces`, `rebotarm_gateway` | Headless launch, task ownership, ROS interfaces, optional Gateway client |
+| `rebotarm_perception`, `rebotarm_motion`, `rebotarm_calibration`, `rebotarm_native_core` | Perception, execution adapters, calibration supervision and pinned native code |
 | `rebotarm_gazebo` | URDF/Xacro, meshes, Gazebo, controllers, RViz helpers |
 | `rebotarm_moveit_config` | MoveIt2 planning config and launches |
 | `plugin/microros_stm32h723_bridge` | ros2_control `SystemInterface`, gravity + Joint4 calibration controllers, msgs, launches |

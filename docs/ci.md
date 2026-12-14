@@ -11,12 +11,15 @@
 
 | 覆盖 | 说明 |
 |------|------|
-| `colcon build` | `src/` 下全部包（含嵌套 `src/plugin/microros_stm32h723_bridge`） |
+| `colcon build` | `src/` 下全部包，含 `src/plugin/microros_stm32h723_bridge`，Release 构建显式开启 `BUILD_TESTING`。最多同时编译两个包，每包两个编译任务 |
 | pytest | `joint_state_relay/test`（`relay_microros_arm.yaml` 契约、夹爪 `linear_map`） |
-| `colcon test` | `microros_stm32h723_bridge`、`rebotarm_gazebo`、`rebotarm_moveit_config`（增益 / msg / launch 契约、相机 launch、真机 MoveIt 配置与 RobotModel 限位探针） |
+| `colcon test` | 全工作区已注册的测试，含插件、相机 launch、MoveIt 配置与 RobotModel 限位探针。所有 ROS 测试限制在本机，默认使用 domain 221 |
+| 边缘运行时 | 校验原生代码清单与算法，模拟运动后端（186）、任务调度与运动集成（192、187）、标定工作进程（195）、Gateway 契约（194）、合成 RGBD 感知（208）、无桌面启动（193） |
 | 隔离冒烟 | mock MCU 上的轨迹速度（`ROS_DOMAIN_ID=229`）与夹爪轨迹（`GRIPPER_SMOKE=1`、domain 230）；无执行的 MoveIt 全姿态 / 夹爪规划（`ROS_LOCALHOST_ONLY=1`、domain 226） |
 
-`rosdep` 跳过仓库外键：`stararm102_description`、`micro_ros_agent`。
+`rosdep` 解析整个 `src/`。外部 overlay 提供 `stararm102_description` 和 `micro_ros_agent`，Python 包使用的构建类型 `ament_python` 由显式安装的 colcon 与 setuptools 支持。这三项从 rosdep 解析中排除，其余依赖解析失败会中止任务。
+
+CI 在测试结束后检查 `rebotarm_native_core`、`rebotarm_perception`、`rebotarm_motion`、`rebotarm_gateway`、`rebotarm_runtime` 和 `rebotarm_bringup` 的 CTest 运行记录。任一包没有运行记录，工作流也会失败。`rebotarm_interfaces` 和 `rebotarm_calibration` 通过下游集成测试覆盖。失败时在 `ci-logs` 中查看 CTest、pytest 与 colcon 日志。
 
 ## CI 基础镜像
 

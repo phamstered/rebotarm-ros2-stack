@@ -1,0 +1,13 @@
+# Local, explicitly authorized submission. Reconnects never resubmit a goal.
+string<=64 command_id
+string<=24 kind
+# Name of a preinstalled plan, never a file path or client supplied shell command.
+string<=64 plan
+uint64 generation
+uint64 sequence
+uint64 object_id
+string<=16 confirmation
+---
+TaskState state
+---
+TaskState state

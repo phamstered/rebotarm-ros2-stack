@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.16)
+project(rebotarm_calibration)
+find_package(ament_cmake REQUIRED)
+# Use the same runner and independent HOLD owner as the CLI. Do not fork the algorithm.
+set(handeye "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/handeye")
+install(PROGRAMS "${handeye}/posvel_owner.py" "${handeye}/run.py" DESTINATION lib/${PROJECT_NAME})
+install(FILES "${handeye}/capture.py" "${handeye}/geometry.py" DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY include/ DESTINATION include)
+ament_export_include_directories(include)
+ament_package()

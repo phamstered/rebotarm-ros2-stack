@@ -8,18 +8,30 @@ Jetson Ubuntu 22.04/aarch64 with Docker Engine (or on Linux amd64):
 ROS_DOMAIN_ID=221 ./scripts/docker-runtime.sh run bash /opt/rebotarm/scripts/verify-runtime.sh
 ```
 
-The image builds this checkout into `/opt/rebotarm`; it does not reuse host
-`build/` or `install/`. Host parity uses the same source revision:
+The image builds this checkout into `/opt/rebotarm` with its own build and
+install directories. The manifests under `src/` supply rosdep with the
+Runtime and perception dependencies, including PCL, OpenCV, SQLite and
+nlohmann JSON. The build includes the pinned native sources, the hand-eye
+worker scripts and the test fixtures. It requires no desktop checkout.
+
+The image builds one package at a time with two parallel compilation jobs.
+On a memory-constrained board, use
+`./scripts/docker-runtime.sh build --build-arg CMAKE_BUILD_PARALLEL_LEVEL=1`.
+For host parity, install the [workspace dependencies](./build-run.md) and
+use the same source revision.
 
 ```bash
 source /opt/ros/humble/setup.bash
-colcon build --executor sequential
+MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --executor sequential \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 ROS_DOMAIN_ID=221 ./scripts/verify-runtime.sh
 ```
 
-Run the two checks sequentially. Reserve the verification domain (220–232) for
-tests; they use localhost discovery and mock MCU, never production domain 0.
-The verifier runs colcon tests plus arm and gripper mock trajectory smokes.
+Run the host and container checks sequentially. Reserve the verifier's selected
+domain (220–232) and the edge fixtures' dedicated domains (186, 187, 192–195
+and 208) for local testing. The verifier uses localhost discovery, runs all
+colcon suites including headless launch, synthetic RGBD and simulated motion,
+then checks the arm and gripper trajectories against a mock MCU.
 
 `run` requires an explicit command and uses host networking. For example, launch
 only the planning server after the required hardware/controllers are ready:
