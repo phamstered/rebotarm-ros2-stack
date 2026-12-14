@@ -34,11 +34,28 @@ ros2 launch rebotarm_gazebo left_wrist_camera.launch.py
 
 Gemini 的 frame 前缀为 `gemini305_left_wrist`，独立于旧 RealSense。驱动发布相机 body 与光学帧之间的固定变换。URDF 保留旧 RealSense 外参，并新增 `gemini305_camera_mount_joint`，由 robot_state_publisher 发布 `link6 → gemini305_left_wrist_link`，使用下述 2026-12-09 标定结果。不要额外启动发布同一挂载边的 static publisher。
 
-### 帧率与现场核验
+### 预览分辨率与同步帧率
 
-`gemini_fps` 同时设置两个传感器。默认值为 30，有带宽或算力限制时可用 `ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_fps:=15`。两档沿用同一组图像尺寸、内参来源和挂载外参。该参数在相机启动时读取。
+`gemini_profile` 和 `gemini_fps` 在相机启动时读取。默认使用 `full` 和 30 fps。原始深度均为 640×480，软件对齐后的深度与彩色图像尺寸一致。
 
-两档使用 Linux V4L2 后端。30 fps 的 USB 彩色格式为 YUYV，15 fps 为 MJPG，ROS 端均发布校正后的 RGB 图像。从 LibUVC 迁移到 V4L2 时，先停止旧相机进程，再用 `lsusb -t` 和 `v4l2-ctl --list-devices` 核对该 Gemini 的深度和彩色视频接口已绑定 `uvcvideo`。驱动日志提示 `No v4l device found for port` 时，可在旧相机进程退出后单独重连 Gemini 的 USB，再启动相机。
+| `gemini_profile` | RGB 与对齐深度 | `gemini_fps` | USB 彩色格式 |
+|---|---|---|---|
+| `full` | 1280×800 | 30 | YUYV |
+| `full` | 1280×800 | 15 | MJPG |
+| `preview` | 848×530 | 30 | YUYV |
+
+若点云预览出现帧龄增长或传输压力，可选择 `preview`。两种分辨率均为 16∶10，轻量档每帧像素数约为全尺寸的 44%。先停止原相机进程，再从以下两条命令中选一条启动。
+
+```bash
+ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_profile:=preview
+ros2 launch rebotarm_gazebo left_wrist_gemini305.launch.py gemini_profile:=preview
+```
+
+轻量档只支持 30 fps。若同时设置 `gemini_fps:=15`，启动会在创建驱动节点前报错。需要 15 fps 时使用 `gemini_profile:=full gemini_fps:=15`。省略两个参数可恢复默认配置。通用入口仅向 Gemini 后端传递这两个参数。
+
+**切换分辨率后请重新订阅并核对内参。** 检查新发布的 RGB、对齐深度及各自 `CameraInfo` 的宽高，按当前档位读取 K 和 D。宽高比相同也不能跨档使用内参或把两种分辨率的样本混入同一次手眼标定。手眼标定建议使用 `full`，切换档位后如需重新标定，应新建数据集并独立复验。启动参数不修改 URDF 挂载外参。
+
+各档使用 Linux V4L2 后端，ROS 端均发布校正后的 RGB 图像。从 LibUVC 迁移到 V4L2 时，先停止旧相机进程，再用 `lsusb -t` 和 `v4l2-ctl --list-devices` 核对该 Gemini 的深度和彩色视频接口已绑定 `uvcvideo`。驱动日志提示 `No v4l device found for port` 时，可在旧相机进程退出后单独重连 Gemini 的 USB，再启动相机。
 
 在 Jetson 分别测量 `/cameras/left_arm/wrist/color/image_raw` 与 `/cameras/left_arm/wrist/aligned_depth_to_color/image_raw` 的实际发布频率。桌面点云预览有独立的帧率配置，检测开启时另受检测处理频率限制。
 
