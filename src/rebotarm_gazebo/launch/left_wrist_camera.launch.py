@@ -40,6 +40,7 @@ def launch_camera(context):
     arguments = {'serial_no': serial_no}
     if backend == 'gemini305':
         arguments['gemini_fps'] = LaunchConfiguration('gemini_fps').perform(context)
+        arguments['gemini_profile'] = LaunchConfiguration('gemini_profile').perform(context)
     return [
         LogInfo(msg=f'Left wrist camera backend: {backend}'),
         IncludeLaunchDescription(
@@ -56,5 +57,7 @@ def generate_launch_description():
         DeclareLaunchArgument('serial_no', default_value='', description='Camera serial number'),
         DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30'],
                               description='Gemini 305 synchronized color and depth capture rate'),
+        DeclareLaunchArgument('gemini_profile', default_value='full', choices=['full', 'preview'],
+                              description='Gemini 305 full 1280x800 or preview 848x530 (30 fps only)'),
         OpaqueFunction(function=launch_camera),
     ])

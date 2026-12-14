@@ -108,11 +108,11 @@ class GeminiCameraLaunchTests(unittest.TestCase):
         gemini = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()
         for source in (LAUNCH_FILE.read_text(), gemini):
             self.assertIn("DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30']", source)
+            self.assertIn("DeclareLaunchArgument('gemini_profile', default_value='full', choices=['full', 'preview']", source)
         self.assertIn("if backend == 'gemini305':\n        arguments['gemini_fps']", LAUNCH_FILE.read_text())
         self.assertIn('launch_arguments=arguments.items()', LAUNCH_FILE.read_text())
 
-    def test_gemini_selects_matching_usb_profiles(self):
-        source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
+    def launch(self, source, context):
         build = next(node for node in ast.parse(source.read_text()).body
                      if isinstance(node, ast.FunctionDef) and node.name == 'launch_camera')
 
@@ -121,16 +121,43 @@ class GeminiCameraLaunchTests(unittest.TestCase):
                 return context[self]
 
         scope = {'Node': dict, 'LaunchConfiguration': LaunchConfiguration,
+                 'select_backend': lambda requested: requested,
+                 'Path': Path, 'get_package_share_directory': lambda package: '/share/' + package,
+                 'LogInfo': dict, 'PythonLaunchDescriptionSource': str,
+                 'IncludeLaunchDescription': lambda path, launch_arguments: (path, dict(launch_arguments)),
                  'ParameterValue': lambda value, value_type: value_type(value)}
         exec(compile(ast.Module(body=[build], type_ignores=[]), str(source), 'exec'), scope)
-        for fps, usb_format in [(30, 'YUYV'), (15, 'MJPG')]:
-            with self.subTest(fps=fps):
-                node, = scope['launch_camera']({'gemini_fps': str(fps)})
+        return scope['launch_camera'](context)
+
+    def test_entry_forwards_profile_only_to_gemini(self):
+        for backend in ('gemini305', 'realsense'):
+            with self.subTest(backend=backend):
+                config = dict(serial_no='123', gemini_profile='preview', gemini_fps='30')
+                _, (path, args) = self.launch(LAUNCH_FILE, dict(config, camera_backend=backend))
+                self.assertEqual(Path(path).name, f'left_wrist_{backend}.launch.py')
+                self.assertEqual(args, config if backend == 'gemini305' else {'serial_no': '123'})
+
+    def test_gemini_selects_matching_usb_profiles(self):
+        source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
+        for profile, fps, usb_format, dimensions in [
+            ('full', 30, 'YUYV', (1280, 800)),
+            ('full', 15, 'MJPG', (1280, 800)),
+            ('preview', 30, 'YUYV', (848, 530)),
+        ]:
+            with self.subTest(profile=profile, fps=fps):
+                node, = self.launch(source, {'gemini_profile': profile, 'gemini_fps': str(fps)})
                 parameters, = node['parameters']
+                self.assertEqual((parameters['color_width'], parameters['color_height']), dimensions)
+                self.assertEqual((parameters['depth_width'], parameters['depth_height']), (640, 480))
                 self.assertEqual(parameters['color_fps'], fps)
                 self.assertEqual(parameters['depth_fps'], fps)
                 self.assertEqual(parameters['color_format'], usb_format)
                 self.assertEqual(parameters['uvc_backend'], 'v4l2')
+
+    def test_preview_rejects_15_fps_before_creating_a_camera_node(self):
+        source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
+        with self.assertRaisesRegex(ValueError, r'preview.*848x530.*gemini_fps:=30'):
+            self.launch(source, {'gemini_profile': 'preview', 'gemini_fps': '15'})
 
     def test_gemini_uses_registered_depth_and_unique_frames(self):
         source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()
