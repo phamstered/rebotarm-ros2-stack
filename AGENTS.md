@@ -1,5 +1,9 @@
 # Repository Guidelines
 
+## Mandatory documentation rule
+
+**Code wins.** For every code change, check all affected documentation and update it in the same change. If documentation conflicts with the current implementation, verify the behavior in code and correct the documentation. Never change working code solely to match outdated documentation. For shared interfaces, check and update the affected documentation in the desktop, ROS 2 stack, and STM32 firmware repositories. The work is incomplete until the documentation matches the implementation.
+
 ## Project Structure & Module Organization
 
 This repository is a ROS 2 Humble workspace for the **reBotArm B601 control stack** (description, simulation, ros2_control / micro-ROS, MoveIt, CAN driver, joint relay). Packages live under `src/`:
@@ -10,7 +14,7 @@ This repository is a ROS 2 Humble workspace for the **reBotArm B601 control stac
 - `rebotarm_hw_driver/`: CAN MIT follower driver node (`/joint_commands` → motors).
 - `joint_state_relay/`: leader→follower joint mapping (`gazebo` / `real` / `ros2_control` modes), DDS domain bridge, gripper calibration helper.
 
-Operational helpers are in `scripts/`; vibration and communication diagnostics are in `debug/`. Requirements and design notes belong in `specs/`. Keep package-owned resources beside their package so `colcon` installs them correctly. Prefer `src/` over historical teleop-only docs when they disagree.
+Operational helpers are in `scripts/`; vibration and communication diagnostics are in `debug/`. Requirements and design notes belong in `specs/`. Keep package-owned resources beside their package so `colcon` installs them correctly.
 
 ## Build, Test, and Development Commands
 
