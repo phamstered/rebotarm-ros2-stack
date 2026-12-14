@@ -1,0 +1,16 @@
+# Only gateway operations may create supervised tasks. Local autonomous submission uses RunTask.
+string<=16 operation
+string<=64 session_id
+builtin_interfaces/Time sent_at
+string<=64 command_id
+string<=24 kind
+# Name of a preinstalled plan, never a file path or client supplied shell command.
+string<=64 plan
+uint64 generation
+uint64 sequence
+uint64 object_id
+string<=16 confirmation
+---
+bool success
+string message
+TaskState state

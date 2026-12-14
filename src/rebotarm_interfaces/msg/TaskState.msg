@@ -1,0 +1,11 @@
+builtin_interfaces/Time stamp
+uint64 revision
+string command_id
+string kind
+string plan
+string phase
+string stage
+string message
+bool busy
+bool terminal
+bool supervised

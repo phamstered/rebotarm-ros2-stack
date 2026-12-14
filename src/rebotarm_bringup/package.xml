@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rebotarm_bringup</name>
+  <version>0.1.0</version>
+  <description>Headless runtime and wrist perception entry point.</description>
+  <maintainer email="maintainers@rebotarm.local">Rebotarm maintainers</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ros2launch</exec_depend>
+  <exec_depend>rebotarm_native_core</exec_depend>
+  <exec_depend>rebotarm_runtime</exec_depend>
+  <exec_depend>rebotarm_perception</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>action_msgs</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>rebotarm_interfaces</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>geometry_msgs</test_depend>
+  <test_depend>tf2_msgs</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

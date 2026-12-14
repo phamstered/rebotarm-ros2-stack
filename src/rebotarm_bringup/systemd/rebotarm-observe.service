@@ -1,0 +1,22 @@
+[Unit]
+Description=Rebotarm headless perception and read-only Runtime
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Project/rebotarm-ros2-stack
+Environment=ROS_DOMAIN_ID=0
+Environment=ROS_LOCALHOST_ONLY=1
+Environment=PYTHONNOUSERSITE=1
+UMask=0077
+ExecStart=/bin/bash -c 'source /opt/ros/humble/setup.bash && source install/setup.bash && exec ros2 launch rebotarm_bringup edge.launch.py profile:=observe allow_remote_motion:=false'
+Restart=always
+RestartSec=5s
+KillSignal=SIGINT
+KillMode=mixed
+TimeoutStopSec=20s
+
+[Install]
+WantedBy=default.target

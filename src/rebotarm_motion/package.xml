@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rebotarm_motion</name>
+  <version>0.1.0</version>
+  <description>Local motion group and visual pick execution adapter for the Jetson task runtime.</description>
+  <maintainer email="maintainers@rebotarm.local">Rebotarm maintainers</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>ament_index_cpp</depend>
+  <depend>rclcpp</depend>
+  <depend>rebotarm_interfaces</depend>
+  <depend>rebotarm_native_core</depend>
+  <depend>boost</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2</depend>
+  <depend>tf2_ros</depend>
+  <test_depend>ament_index_python</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>control_msgs</test_depend>
+  <test_depend>controller_manager_msgs</test_depend>
+  <test_depend>microros_stm32h723_bridge</test_depend>
+  <test_depend>moveit_msgs</test_depend>
+  <test_depend>trajectory_msgs</test_depend>
+  <test_depend>rebotarm_gazebo</test_depend>
+  <test_depend>rebotarm_moveit_config</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

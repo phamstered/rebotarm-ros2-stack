@@ -1,0 +1,15 @@
+std_msgs/Header header
+string source_frame
+builtin_interfaces/Time rgb_stamp
+builtin_interfaces/Time depth_stamp
+geometry_msgs/Transform source_to_target
+uint64 generation
+uint64 sequence
+ObjectBox object
+string target_id
+string mode
+bool identity_valid
+bool metric_ready
+float64 locked_yaw
+float64 confidence
+string message

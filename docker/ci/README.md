@@ -10,9 +10,10 @@ runtime or hardware bring-up image.
 - Base: official `ros:humble-ros-base` (Ubuntu Jammy + ROS 2 Humble)
 - `rosdep install` from every `package.xml` under `src/` (including
   `src/plugin/microros_stm32h723_bridge`)
-- Extra CI tools: `python3-pytest`, `python3-yaml`, `ccache`
-- `rosdep` skip-keys (external / Jetson overlays, not in this repo):
-  `stararm102_description`, `micro_ros_agent`
+- Extra CI tools include colcon, setuptools, pytest, PyYAML and ccache.
+- `rosdep` skips the external overlays `stararm102_description` and
+  `micro_ros_agent`, plus the `ament_python` build type handled by colcon
+  and setuptools.
 
 ## What is **not** baked
 
@@ -21,12 +22,12 @@ runtime or hardware bring-up image.
 - Gazebo GUI / live MoveIt demos
 - Desk (`rebotarm-debug-desk`) or Executor (`rebotarm-executor`) concerns
 
-The Dockerfile copies **only** `package.xml` files into a temporary workspace for
-`rosdep`, then deletes that tree so the image stays lean.
+BuildKit mounts `src/` read-only during dependency installation. This picks up
+new nested packages automatically and keeps workspace sources out of the image.
 
 ## Local build
 
-From the repository root:
+Run this in the repository root with BuildKit enabled.
 
 ```bash
 docker build -f docker/ci/Dockerfile -t ghcr.io/phamstered/rebotarm-ros2-ci:humble .

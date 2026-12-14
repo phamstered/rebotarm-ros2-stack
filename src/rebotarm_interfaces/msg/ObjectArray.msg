@@ -1,0 +1,10 @@
+std_msgs/Header header
+string source_frame
+builtin_interfaces/Time rgb_stamp
+builtin_interfaces/Time depth_stamp
+geometry_msgs/Transform source_to_target
+uint64 generation
+uint64 sequence
+string status
+string message
+ObjectBox[] boxes

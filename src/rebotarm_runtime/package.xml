@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rebotarm_runtime</name>
+  <version>0.1.0</version>
+  <description>Local task arbitration, lifecycle, cancellation and durable execution evidence.</description>
+  <maintainer email="maintainers@rebotarm.local">Rebotarm maintainers</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_action</depend>
+  <depend>rebotarm_interfaces</depend>
+  <depend>rebotarm_calibration</depend>
+  <depend>rebotarm_motion</depend>
+  <depend>rebotarm_native_core</depend>
+  <depend>microros_stm32h723_bridge</depend>
+  <depend>sensor_msgs</depend>
+  <depend>ament_index_cpp</depend>
+  <depend>libsqlite3-dev</depend>
+  <depend>nlohmann-json-dev</depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>rebotarm_gazebo</test_depend>
+  <test_depend>rebotarm_moveit_config</test_depend>
+  <test_depend>ament_index_python</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
