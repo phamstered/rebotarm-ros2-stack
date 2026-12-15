@@ -160,7 +160,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
       throw std::runtime_error(
               "required_joint_mask must exactly match joints exported by ros2_control");
     }
-    zero_tolerance_ = parameter_or(info_, "zero_tolerance", 0.03);
+    zero_tolerance_ = parameter_or(info_, "zero_tolerance", kDefaultZeroTolerance);
 
     if (!load_gains(parameter_or(info_, "gains_file", ""))) {
       throw std::runtime_error("failed to load MIT gains");

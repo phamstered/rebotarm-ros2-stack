@@ -143,8 +143,12 @@ ros2 service call /microros_stm32h723_hardware/safe_stop std_srvs/srv/Trigger '{
 ros2 topic echo /stm32/status
 ```
 
-The RETURN path keeps its zero-position tolerance and can remain pending if a
-joint cannot reach zero. For an arm that is physically supported on site, an
+After the 3 s RETURN ramp, every configured joint with nonzero RETURN Kp must
+simultaneously satisfy `abs(position) <= 0.05 rad` before the plugin requests
+DISABLE. Both hardware descriptions and the plugin default use this tolerance.
+The Teleop gripper has zero RETURN Kp and is excluded. Changes take effect at
+hardware initialization. A joint outside tolerance keeps RETURN pending.
+For an arm that is physically supported on site, an
 explicit output release is available (the arm and gripper lose motor output):
 
 ```bash
@@ -159,11 +163,10 @@ preserve the publisher and report the unconfirmed state.
 
 The arm and gripper gain profiles use joint4 RETURN `Kp=45`, `Kd=2`; normal
 TRACK/HOLD gains and effort limits are unchanged. With `Kp=15`, an unobstructed
-near-HOME field test settled around -0.0494 rad, outside the existing 0.03 rad
-zero tolerance; an intermediate `Kp=30` test remained around -0.0349 rad. The RETURN gain provides additional static-error margin without
-widening that safety gate. This is a homing configuration, not a replacement
-for checking physical obstruction or gravity/payload calibration. A pending
-RETURN still must not be forcibly bypassed.
+near-HOME field test settled around -0.0494 rad, outside the former 0.03 rad
+zero tolerance. An intermediate `Kp=30` test remained around -0.0349 rad.
+Check for physical obstruction and gravity or payload calibration errors if
+the arm stalls. Preserve the command process while RETURN is pending.
 
 ## Single-motor bring-up
 
@@ -228,7 +231,8 @@ for 200 ms); JTC success alone does not release the motion task before this chec
 A successful MoveIt plan can still fail execution with `CONTROL_FAILED` when JTC
 reports `GOAL_TOLERANCE_VIOLATED`. The recorded joint1 HOME errors of 0.016078 rad
 and -0.056166 rad/s now fall inside JTC's endpoint criteria. Larger errors still
-fail; MoveIt planning/start tolerances and hardware RETURN tolerance are unchanged.
+fail. MoveIt planning and start tolerances and the hardware RETURN threshold
+are configured independently of these JTC endpoint criteria.
 
 The gripper retains its independent **0.001 m/s** stopped threshold. Desired
 terminal velocity must remain zero. Command speed caps, overspeed protection,

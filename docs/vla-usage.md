@@ -345,7 +345,7 @@ desk 侧操作详见 **[rebotarm-debug-desk · VLA 使用指南](https://phamste
 
 `safe_stop` 在 `MicroRosSystem` 里是锁存标志，只在 hardware `on_activate` 清除。`write()` 的当前顺序：
 
-- `arm_mit_gains.yaml` / `arm_gripper_mit_gains.yaml`（关节 RETURN kp 非 0）：进入 RETURN，在 `return_duration_ms`（3000）内把位置插向 0。相关关节进入 `zero_tolerance`（0.03 rad）后切到 DISABLE。夹爪 RETURN kp 为 0，不要求夹爪回到 0。
+- `arm_mit_gains.yaml` / `arm_gripper_mit_gains.yaml`（关节 RETURN kp 非 0）：进入 RETURN，在 `return_duration_ms`（3000）内把位置插向 0。所有参与回零的关节同时满足绝对位置误差 ≤ `zero_tolerance`（0.05 rad）后请求 DISABLE。夹爪 RETURN kp 为 0，不要求夹爪回到 0。
 - `gravity_mit_gains.yaml`（RETURN kp 全 0）：直接 DISABLE。
 - DISABLE 发出后记下 `disable_sequence_`，并保持到下次 `on_activate`。之后每帧使用新的递增序号，位置、速度、kp、kd、effort 为 0。
 
@@ -357,7 +357,7 @@ desk 侧操作详见 **[rebotarm-debug-desk · VLA 使用指南](https://phamste
 
 1. 多看几次 `ros2 topic echo /stm32/status --once`：`mode`（2 = RETURN，3 = DISABLE）与 `fault_code`。
 2. `ros2 control list_controllers` 看 controller manager 是否还在。
-3. `mode=2`：回零未完成或未进 0.03 rad。保留控制器，先按 [控制栈](./controllers) 的现场边界处理，不要把它当成可强制跳过的回零。
+3. `mode=2`：回零插值未结束或仍有关节误差超过 0.05 rad。保留控制器，先按 [控制栈](./controllers) 的现场边界处理，不要把它当成可强制跳过的回零。
 4. `mode=3` 且 `fault_code=0`：DISABLE 已锁存，每帧仍是新序号。重启 MCU 不能清除 host 侧锁存。要再次运动，需在确认 DISABLE 与 `fault_code=0` 后重新激活硬件，或按安全流程重启 ros2_control。
 
 重新激活硬件（不重启 ros2_control 进程，**未经本次文档修订的实机复测**）：组件名是 `Stm32H723ArmSystem`。`on_activate` 清除 safe_stop、`disable_requested_` 和 `disable_sequence_`，从固件 `last_command_sequence` 续号，模式回到 HOLD。`on_deactivate` 要求已经发过 DISABLE、`mode=DISABLE`、`fault_code=0`，并且固件 `last_command_sequence` 不早于 `disable_sequence_`（之后的帧会继续加序号，不要求两者相等）。RETURN 未完成时 deactivate 会被拒绝。建议先 deactivate 命令控制器：
@@ -400,7 +400,7 @@ Monitor 要解码 `VlaJointChunk`，desk Bridge 的运行环境必须 source 本
 | 某关节到不了目标 | 目标超出 URDF 限位被钳位（如 joint2/3 > 0） | 检查目标范围 |
 | `/stm32/status` fault 3 | 某关节 effort > 10 Nm，整帧被拒 | 检查重力参数 / 增益文件 `effort_limits` |
 | `mode=3` 且 `fault_code=0`，臂停在零位附近且不再跟随 | safe_stop 已锁存 DISABLE，position 目标被覆盖；序号仍每帧递增 | 重启 MCU 不能清 host 锁存。确认 fault 0 后重新激活 `Stm32H723ArmSystem`，或按安全流程重启 ros2_control |
-| `mode=2`，臂停在零位附近 | RETURN 尚未进入 0.03 rad | 留下控制器。RETURN 中停发可能锁存 fault 11 |
+| `mode=2`，臂停在零位附近 | RETURN 插值尚未结束或仍有关节误差超过 0.05 rad | 留下控制器。RETURN 中停发可能锁存 fault 11 |
 | fault 11 | ros2_control 或 Agent 在非 DISABLE 状态下停发 > 500 ms | 先安全回零，再重启 MCU；见固件文档 |
 
 ## 限制与后续
