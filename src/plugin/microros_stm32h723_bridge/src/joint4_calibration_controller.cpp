@@ -1,4 +1,5 @@
 #include "microros_stm32h723_bridge/joint4_calibration_controller.hpp"
+#include "microros_stm32h723_bridge/mit_effort_limits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -25,7 +26,7 @@ controller_interface::CallbackReturn Joint4CalibrationController::on_init()
     auto_declare<std::string>("model_urdf_path", "");
     auto_declare<std::vector<double>>("gravity_scales", std::vector<double>(6, 1.0));
     auto_declare<std::vector<double>>(
-      "effort_limits", {10.0, 10.0, 10.0, 10.0, 10.0, 10.0});
+      "effort_limits", {10.0, 10.0, 10.0, 6.3, 6.3, 6.3});
     auto_declare<std::string>("calibration_joint", "joint4");
     auto_declare<std::string>("payload_frame", "camera_link");
     auto_declare<double>("nominal_payload_mass", 0.075);
@@ -102,7 +103,8 @@ controller_interface::CallbackReturn Joint4CalibrationController::on_configure(
     std::all_of(
       effort_limits_.begin(), effort_limits_.end(),
       [](double value) {return std::isfinite(value) && value > 0.0;});
-  if (!parameters_valid) {
+  // Account for the hardware ceiling when detecting saturation for fitting.
+  if (!parameters_valid || !constrain_arm_effort_limits(joints_, effort_limits_)) {
     RCLCPP_ERROR(get_node()->get_logger(), "Joint4 calibration parameters are invalid");
     return controller_interface::CallbackReturn::ERROR;
   }

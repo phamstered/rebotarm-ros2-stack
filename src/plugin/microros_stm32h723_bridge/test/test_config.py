@@ -6,6 +6,7 @@ import yaml
 
 
 PACKAGE_ROOT = Path(__file__).parents[1]
+ARM_EFFORT_LIMITS = [27.0 * 0.9] * 3 + [7.0 * 0.9] * 3
 
 
 def test_all_gain_groups_have_seven_finite_nonnegative_values():
@@ -16,7 +17,7 @@ def test_all_gain_groups_have_seven_finite_nonnegative_values():
             assert len(values) == 7
             assert all(isinstance(value, (int, float)) and value >= 0 for value in values)
     assert len(config['effort_limits']) == 7
-    assert all(value > 0 for value in config['effort_limits'])
+    assert config['effort_limits'] == ARM_EFFORT_LIMITS + [6.3]
     assert config['track']['kp'][6] == 100.0
     assert config['track']['kd'][6] == 3.0
 
@@ -165,9 +166,10 @@ def test_bringup_controllers_claim_joints_1_to_6():
     gravity = config['gravity_compensation_controller']['ros__parameters']
     assert gravity['joints'] == expected_joints
     assert gravity['gravity_scales'] == [1.0] * 6
-    assert gravity['effort_limits'] == [10.0] * 6
+    assert gravity['effort_limits'] == ARM_EFFORT_LIMITS
     calibration = config['joint4_calibration_controller']['ros__parameters']
     assert calibration['joints'] == expected_joints
+    assert calibration['effort_limits'] == [10.0] * 3 + [6.3] * 3
     assert calibration['calibration_joint'] == 'joint4'
     assert calibration['payload_frame'] == 'camera_link'
     assert calibration['nominal_payload_mass'] == 0.075
@@ -277,7 +279,7 @@ def test_bringup_gains_match_configured_profiles_for_joints_1_to_6():
     for group_name, (expected_kp, expected_kd) in expected_gains.items():
         assert config[group_name]['kp'][:6] == expected_kp
         assert config[group_name]['kd'][:6] == expected_kd
-    assert config['effort_limits'][:6] == [10.0] * 3 + [6.0] * 3
+    assert config['effort_limits'][:6] == ARM_EFFORT_LIMITS
     for group_name in ('return', 'hold', 'track', 'idle'):
         assert config[group_name]['kp'][6] == 0.0
         assert config[group_name]['kd'][6] == 0.0
@@ -294,7 +296,7 @@ def test_gravity_mode_uses_zero_position_stiffness():
         assert config[group_name]['kd'] == [1.0] * 6 + [0.0]
     assert config['idle']['kp'] == [0.0] * 7
     assert config['idle']['kd'] == [1.0] * 6 + [0.0]
-    assert config['effort_limits'] == [10.0] * 6 + [0.0]
+    assert config['effort_limits'] == ARM_EFFORT_LIMITS + [0.0]
 
 
 def test_hardware_supports_calibrated_gripper_position_conversion():
@@ -315,7 +317,7 @@ def test_gripper_gain_profile_never_returns_to_closed_position():
     assert config['hold']['kp'][6] == 2.0
     assert config['track']['kp'][6] == 100.0
     assert config['track']['kd'][6] == 3.0
-    assert config['effort_limits'][6] == 2.0
+    assert config['effort_limits'] == ARM_EFFORT_LIMITS + [6.3]
 
     hardware_source = (PACKAGE_ROOT / 'src' / 'micro_ros_system.cpp').read_text()
     assert 'std::abs(return_gains_.kp[index]) <= 1e-9' in hardware_source
@@ -338,7 +340,7 @@ def test_return_covers_observed_joint4_static_residual_inside_original_tolerance
         # Preserve the original static margin even with the wider RETURN gate.
         assert 1.1 / config['return']['kp'][3] < 0.03
         assert config['return']['kd'][3] == 2.0
-        assert config['effort_limits'][3] <= 6.0
+        assert config['effort_limits'][3] == 6.3
         assert config['track']['kp'][3] == 15.0
         assert config['hold']['kp'][3] == 10.0
 

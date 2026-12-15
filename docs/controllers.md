@@ -92,8 +92,25 @@ STM32H723 固件（rebotarm-executor）
 - 单电机冒烟：固件 mask `0x01` + `single_motor_smoke_test.py`（不要直接上七关节插件）
 - 纯重力调参：`--position-controller=none --gravity=true`
 - Joint4 标定：`--mode=calibration`；服务 `begin_pose` / `capture_pose` / `release_pose` / `fit` / `reset`
-- MIT 增益文件：默认 `arm_mit_gains.yaml`（RETURN/HOLD/TRACK/IDLE）。`--gripper=true` 改用 `arm_gripper_mit_gains.yaml`（夹爪 RETURN kp=0，effort 限幅为 5/3/2 N·m）。纯重力或 Joint4 标定且无位置控制器时用 `gravity_mit_gains.yaml`（各模式 kp=0）
-- 硬件不叠加轨迹积分。effort 只在增益文件限幅内转发；重力由重力控制器负责
+- MIT 增益文件：默认 `arm_mit_gains.yaml`（RETURN/HOLD/TRACK/IDLE）。`--gripper=true` 改用 `arm_gripper_mit_gains.yaml`（夹爪 RETURN kp=0）。纯重力或 Joint4 标定且无位置控制器时用 `gravity_mit_gains.yaml`（各模式 kp=0）
+- 硬件不叠加轨迹积分。只在启用 `gravity_compensation_controller` 时计算六轴重力前馈
+
+### MIT 前馈力矩与主动 HOLD
+
+| 电机 | 轴 | 峰值参考 | 默认前馈绝对值上限 |
+| --- | --- | ---: | ---: |
+| DM4340P | joint1–3 | 27 N·m | 24.3 N·m |
+| DM4310 | joint4–6，启用的夹爪电机 | 7 N·m | 6.3 N·m |
+
+90% 只是电机侧前馈上限，不代表持续输出能力。电机还会叠加位置和速度反馈力矩。
+保持原有 Kp/Kd 和轨迹到位判据，调试时还需核验负载、温升和驱动保护。
+
+- 控制器对模型力矩乘以 `gravity_scales` 再加 `torque_biases`，按关节名称限制输出。插件按协议槽位再次限幅。较小配置或零值继续生效，负数及非有限上限拒绝加载。
+- MIT 轨迹、Teleop、VLA、纯重力和拖动示教使用相同的六轴前馈上限。带夹爪和通用 MIT 增益文件的第七槽为电机轴力矩，夹爪开度换算只作用于位置和速度。六轴重力控制器不写夹爪。无夹爪档、纯重力档和示教的第七槽力矩上限为零。
+- Joint4 标定独立采用 10/6.3 N·m，保留最大修正 1.5 N·m，拟合前按收紧后的上限判断饱和。重力辨识、单电机测试仍走各自的限制。POS_VEL 不允许 effort。
+- 配套固件支持主动 MIT HOLD 逐帧更新力矩。显式 `~/hold`、`~/hold_for_switch` 锁存位置、速度置零，继续使用当轮重力前馈，不自动恢复旧轨迹。同步控制器须每轮写 effort，未更新或切换接口时旧值清零。
+- 普通启动阶段的 HOLD 在目标改变或收到非零 effort 时转入 TRACK，保留拖动示教和纯重力的运行方式。JTC 正常到位维持末点 TRACK。显式 HOLD 优先级更高，不会被新 effort 切回 TRACK。
+- 升级前核对配套固件。旧版可能拒绝大于 10 N·m 的帧或丢弃 HOLD 前馈。断流、故障及输出关闭时不得依靠旧力矩保持，详见 [异常处理边界](./motor-control-v2#hold-与异常处理的边界)。
 
 包内说明：`src/plugin/microros_stm32h723_bridge/README.md`。
 
@@ -179,8 +196,7 @@ POS_VEL、模式切换或 V2 状态失效时不能接管重力控制，已运行
 新鲜米制反馈和七轴无故障 TRACK。兼容 `check` 同样核验手动配置；旧 `move/cancel`
 请求在初始化 ROS 前明确拒绝。配套 Status 移除电动夹爪控件；电动抓放使用 Trajectory。
 
-六轴前馈限幅沿用纯重力模式的每轴 ±10 N·m，夹爪为零。
-不能复用普通位置模式的六轴 5/3 N·m 限幅：零 Kp 下没有位置反馈力矩补足截断的重力。
+示教沿用六轴 24.3/6.3 N·m 前馈上限，夹爪为零。零 Kp 下没有位置反馈力矩补足截断的重力。
 已观察姿态的 Joint3 模型需求为 −7.718 N·m，保留该前馈需求；此限幅不代表新增额定负载能力。
 
 RETURN 增益全部为零，`safe_stop` 直接进入 DISABLE，**不会主动回零**。

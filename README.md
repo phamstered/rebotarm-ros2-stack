@@ -79,6 +79,8 @@ colcon test && colcon test-result --verbose
 
 左腕相机入口自动识别后端。RealSense 后端使用 `camera_namespace=cameras/left_arm`、`camera_name=wrist`，启用彩色、深度、对齐深度和帧同步。Topic 前缀为 `/cameras/left_arm/wrist/`；`camera_link → left_arm/wrist_link` 的零位姿静态 TF 将 RealSense 光学帧连接到现有 URDF hand-eye 外参。真机启动文件让 `robot_state_publisher` 从经过时间戳检查和单调 20 Hz 限流的 `/robot_feedback/tf_joint_states` 生成动态 TF，与 Robot View 的机械臂反馈保持一致，避免 ros2_control 硬件未配置时 `/joint_states` 仍输出旧姿态。RealSense 启动前需要安装 `realsense2_camera`、`tf2_ros` 并完成 `rebotarm_gazebo` 构建。Gemini 305 的驱动安装、独立 TF 和新标定步骤见 [相机迁移指南](docs/gemini305-camera.md)。
 
+MIT 重力前馈按电机峰值的 90% 逐轴限幅，joint1–3 为 24.3 N·m，joint4–6 为 6.3 N·m。启用前须核对配套固件。显式 HOLD 期间持续更新有效前馈，断流不会保留旧力矩。详见 [控制器与限幅](docs/controllers.md#mit-前馈力矩与主动-hold)。
+
 真实轨迹控制器已显式激活后，可单独启动点位规划服务：
 
 ```bash

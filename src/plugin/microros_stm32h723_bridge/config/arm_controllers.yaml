@@ -61,7 +61,8 @@ gravity_compensation_controller:
     model_urdf_path: ""
     gravity_scales: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
     torque_biases: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    effort_limits: [10.0, 10.0, 10.0, 10.0, 10.0, 10.0]
+    # MIT feed-forward in N*m, 90% of motor peak (not a continuous rating).
+    effort_limits: [24.3, 24.3, 24.3, 6.3, 6.3, 6.3]
 
 # This controller is mutually exclusive with gravity_compensation_controller.
 # Support the arm and call begin_pose only after manually placing each pose.
@@ -70,7 +71,8 @@ joint4_calibration_controller:
     joints: [joint1, joint2, joint3, joint4, joint5, joint6]
     model_urdf_path: ""
     gravity_scales: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
-    effort_limits: [10.0, 10.0, 10.0, 10.0, 10.0, 10.0]
+    # Keep the calibration ceiling, including the tighter wrist motor caps.
+    effort_limits: [10.0, 10.0, 10.0, 6.3, 6.3, 6.3]
     calibration_joint: joint4
     payload_frame: camera_link
     nominal_payload_mass: 0.075

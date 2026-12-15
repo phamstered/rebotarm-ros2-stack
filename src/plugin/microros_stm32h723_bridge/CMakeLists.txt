@@ -193,7 +193,7 @@ if(BUILD_TESTING)
   target_include_directories(test_stop_lifecycle PRIVATE include)
   target_link_libraries(test_stop_lifecycle ${HARDWARE_LIBRARY} "${cpp_typesupport_target}" yaml-cpp)
   target_compile_definitions(test_stop_lifecycle PRIVATE
-    TEACHING_GAINS_FILE="${CMAKE_CURRENT_SOURCE_DIR}/config/teaching_mit_gains.yaml")
+    MIT_GAINS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config/")
   ament_target_dependencies(test_stop_lifecycle hardware_interface rclcpp rclcpp_lifecycle sensor_msgs std_srvs)
   ament_add_gtest(test_drive_activation test/test_drive_activation.cpp
     ENV ROS_DOMAIN_ID=217 ROS_LOCALHOST_ONLY=1 TIMEOUT 30)

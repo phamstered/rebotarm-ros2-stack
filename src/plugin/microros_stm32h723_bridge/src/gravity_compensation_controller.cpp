@@ -1,4 +1,5 @@
 #include "microros_stm32h723_bridge/gravity_compensation_controller.hpp"
+#include "microros_stm32h723_bridge/mit_effort_limits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,14 @@
 namespace microros_stm32h723_bridge
 {
 
+namespace
+{
+bool finite_values(const std::vector<double> & values)
+{
+  return std::all_of(values.begin(), values.end(), [](double v) {return std::isfinite(v);});
+}
+}  // namespace
+
 controller_interface::CallbackReturn GravityCompensationController::on_init()
 {
   try {
@@ -22,7 +31,7 @@ controller_interface::CallbackReturn GravityCompensationController::on_init()
     auto_declare<std::vector<double>>("gravity_scales", std::vector<double>(6, 1.0));
     auto_declare<std::vector<double>>("torque_biases", std::vector<double>(6, 0.0));
     auto_declare<std::vector<double>>(
-      "effort_limits", {5.0, 5.0, 5.0, 3.0, 3.0, 3.0});
+      "effort_limits", std::vector<double>(kMitEffortLimits.begin(), kMitEffortLimits.end() - 1));
   } catch (const std::exception & error) {
     RCLCPP_ERROR(get_node()->get_logger(), "Parameter declaration failed: %s", error.what());
     return controller_interface::CallbackReturn::ERROR;
@@ -46,6 +55,12 @@ controller_interface::CallbackReturn GravityCompensationController::on_configure
     RCLCPP_ERROR(
       get_node()->get_logger(),
       "joints, gravity_scales, torque_biases and effort_limits must have the same non-zero length");
+    return controller_interface::CallbackReturn::ERROR;
+  }
+  if (!finite_values(gravity_scales_) || !finite_values(torque_biases_) ||
+    !constrain_arm_effort_limits(joints_, effort_limits_))
+  {
+    RCLCPP_ERROR(get_node()->get_logger(), "Invalid arm joint, gravity tuning or effort limit");
     return controller_interface::CallbackReturn::ERROR;
   }
   if (model_urdf_path_.empty()) {
@@ -85,20 +100,20 @@ rcl_interfaces::msg::SetParametersResult GravityCompensationController::on_param
   for (const auto & parameter : parameters) {
     if (parameter.get_name() == "gravity_scales") {
       if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY ||
-        parameter.as_double_array().size() != joints_.size())
+        parameter.as_double_array().size() != joints_.size() || !finite_values(parameter.as_double_array()))
       {
         result.successful = false;
-        result.reason = "gravity_scales must be a double array matching joints";
+        result.reason = "gravity_scales must be a finite double array matching joints";
         return result;
       }
       next_scales = parameter.as_double_array();
       touch_scales = true;
     } else if (parameter.get_name() == "torque_biases") {
       if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY ||
-        parameter.as_double_array().size() != joints_.size())
+        parameter.as_double_array().size() != joints_.size() || !finite_values(parameter.as_double_array()))
       {
         result.successful = false;
-        result.reason = "torque_biases must be a double array matching joints";
+        result.reason = "torque_biases must be a finite double array matching joints";
         return result;
       }
       next_biases = parameter.as_double_array();
@@ -189,9 +204,12 @@ controller_interface::return_type GravityCompensationController::update(
     biases = torque_biases_;
   }
   for (std::size_t i = 0; i < joints_.size(); ++i) {
-    const double effort = std::clamp(
-      gravity_effort[i] * scales[i] + biases[i], -effort_limits_[i], effort_limits_[i]);
-    command_interfaces_[i].set_value(effort);
+    const double demand = gravity_effort[i] * scales[i] + biases[i];
+    if (!std::isfinite(demand)) {return controller_interface::return_type::ERROR;}
+    gravity_effort[i] = std::clamp(demand, -effort_limits_[i], effort_limits_[i]);
+  }
+  for (std::size_t i = 0; i < joints_.size(); ++i) {
+    command_interfaces_[i].set_value(gravity_effort[i]);
   }
   return controller_interface::return_type::OK;
 }

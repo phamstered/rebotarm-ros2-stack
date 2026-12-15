@@ -13,4 +13,5 @@ idle:
   kp: [0, 0, 0, 0, 0, 0, 0]
   kd: [1, 1, 1, 1, 1, 1, 0]
 # Retain pure-gravity arm limits: zero Kp cannot replace clipped gravity torque.
-effort_limits: [10, 10, 10, 10, 10, 10, 0]
+# MIT motor-side feed-forward caps (N*m), 90% of peak, not continuous ratings.
+effort_limits: [24.3, 24.3, 24.3, 6.3, 6.3, 6.3, 0.0]

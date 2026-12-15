@@ -427,7 +427,7 @@ void GravityIdentificationNode::command_timer_callback()
     command.velocity[i] = static_cast<float>(command_velocity_[i]);
     command.kp[i] = static_cast<float>(is_hold ? hold_kp_[i] : track_kp_[i]);
     command.kd[i] = static_cast<float>(is_hold ? hold_kd_[i] : track_kd_[i]);
-    // HOLD clears MIT effort on firmware; still send 0 explicitly.
+    // Identification HOLD is intentionally torque-free, even on feed-forward firmware.
     command.effort[i] = is_hold ? 0.0F : static_cast<float>(command_effort_[i]);
   }
   if (gripper_locked_) {

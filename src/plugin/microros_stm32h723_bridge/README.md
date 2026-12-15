@@ -162,7 +162,7 @@ Firmware fault latches are never cleared by these services. A stop timeout must
 preserve the publisher and report the unconfirmed state.
 
 The arm and gripper gain profiles use joint4 RETURN `Kp=45`, `Kd=2`; normal
-TRACK/HOLD gains and effort limits are unchanged. With `Kp=15`, an unobstructed
+TRACK/HOLD gains are independent of this tuning. With `Kp=15`, an unobstructed
 near-HOME field test settled around -0.0494 rad, outside the former 0.03 rad
 zero tolerance. An intermediate `Kp=30` test remained around -0.0349 rad.
 Check for physical obstruction and gravity or payload calibration errors if
@@ -203,8 +203,22 @@ RETURN/HOLD gains match the legacy follower driver. The current TRACK defaults
 are 40.0/3.0 for joint1-3 and 15.0/1.5 for joint4-6 (kp/kd); this change does not
 tune gains or gravity calibration. IDLE is 0.0/1.0 for all six joints. The
 independent gravity effort controller is disabled by default in the launch.
-The hardware profile clamps effort feed-forward to 10 N*m for joint1-3 and
-6 N*m for joint4-6. State-only mode never loads this control path.
+MIT feed-forward caps are 24.3 N·m on joint1–3 (DM4340P) and 6.3 N·m
+on joint4–6 and the enabled gripper motor (DM4310). These are 90% of
+peak ratings, not continuous ratings or bounds on total PD plus feed-forward.
+A lower configured limit still applies. The six-axis gravity controller never
+commands the gripper. Unused and teaching gripper slots remain zero.
+Joint4 calibration uses 10/6.3 N·m and retains its 1.5 N·m correction bound.
+State-only mode never loads this control path.
+
+With matching firmware, a healthy MIT `~/hold` or `~/hold_for_switch` latches
+position once, suppresses trajectory velocity and continues each new gravity
+sample. The synchronous effort owner must write every control cycle. Reads
+and ownership changes clear residuals. New effort cannot resume an interrupted
+trajectory. Lost admission or stale JointState inhibits publication. The
+firmware watchdog drops feed-forward after 100 ms without a valid command,
+also on HOLD or RETURN. Check both firmware and ROS versions before enabling
+the updated profile. See [controller details](../../../docs/controllers.md).
 
 ## Trajectory state publication
 
@@ -399,7 +413,7 @@ Start the first low-gain gripper teleoperation test explicitly:
 Without `--gripper=true`, the existing six-joint behavior is unchanged. The
 gripper command is published separately on
 `/gripper_teleop_controller/commands`, limited to 0.02 m/s and clamped to
-0–0.05 m. Initial gripper HOLD/TRACK gains are 2.0/0.5. Safe-stop applies zero
+0–0.05 m. Gripper HOLD gains are 2.0/0.5 and TRACK gains are 100.0/3.0. Safe-stop applies zero
 return stiffness to the gripper, so shutdown does not command it closed.
 
 Return to trajectory control with:
