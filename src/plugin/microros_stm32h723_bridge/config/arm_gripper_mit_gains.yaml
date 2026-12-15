@@ -1,4 +1,4 @@
-# Initial low-gain profile for calibrated gripper teleoperation.
+# Gain profile for calibrated gripper teleoperation.
 # The gripper RETURN stiffness is zero so safe-stop never drives it closed.
 # Joint4 RETURN stiffness matches the non-gripper arm profile for homing.
 return:
@@ -14,4 +14,5 @@ idle:
   kp: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   kd: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 
-effort_limits: [5.0, 5.0, 5.0, 3.0, 3.0, 3.0, 2.0]
+# MIT motor-side feed-forward caps (N*m), 90% of peak, not continuous ratings.
+effort_limits: [24.3, 24.3, 24.3, 6.3, 6.3, 6.3, 6.3]

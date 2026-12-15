@@ -12,4 +12,5 @@ idle:
   kp: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   kd: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
 
-effort_limits: [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 0.0]
+# MIT motor-side feed-forward caps (N*m), 90% of peak, not continuous ratings.
+effort_limits: [24.3, 24.3, 24.3, 6.3, 6.3, 6.3, 0.0]

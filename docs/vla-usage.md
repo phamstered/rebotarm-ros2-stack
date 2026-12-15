@@ -308,14 +308,14 @@ if __name__ == '__main__':
 - **超时期间仍是 TRACK**：`MicroRosSystem` 继续以 100 Hz 发送 `mode=TRACK` 的保持帧（重力补偿若 active 也照常叠加）。控制器日志里提到的 “Upper layer should keep MODE_HOLD” 只是提示，**代码不会主动切换到 HOLD**。
 - **NaN / 长度错误**：整条 chunk 被丢弃，等同于没收到，最终同样走超时保持。
 - **限速**：`max_delta_per_sec` 默认 1.0 rad/s，对每个关节单独钳位（单周期 dt 上限 0.1 s）。这是 VLA 命令斜率，不是 MoveIt 的 2 rad/s 规划上限。
-- **限位 / 力矩**：`MicroRosSystem` 把位置钳到 URDF 限位，把 effort 钳到当前增益文件的 `effort_limits`。不带 `--gripper` 的推荐路径用 `arm_mit_gains.yaml`（j1–3 10 N·m、j4–6 6 N·m）。`--gripper=true` 会改用 `arm_gripper_mit_gains.yaml`（5/3/2 N·m）。`gravity_compensation_controller` 自身 `effort_limits` 为 10 N·m。
+- VLA 的 MIT 路径按 URDF 限制位置。启用重力时，控制器和插件分别约束前馈力矩，joint1–3 为 24.3 N·m，joint4–6 为 6.3 N·m，更低的配置优先。启用带夹爪增益文件时第七槽上限为 6.3 N·m，重力控制器只写六轴。详见 [逐轴上限与 HOLD](./controllers#mit-前馈力矩与主动-hold)。
 
 **固件侧（摘要，详见 [rebotarm-executor docs/vla.md](https://github.com/phamstered/rebotarm-executor/blob/main/docs/vla.md)）**
 
-- 固件在 **TRACK** 下 100 ms 无合法 `JointCommand` → HOLD（`User/motor_bridge.c` 只对 TRACK 做这一步；RETURN 下没有 100 ms HOLD，直接走 500 ms 锁存）。只有 ros2_control / Agent / USB 链路**整体停发**时才会触发；VLA 推理慢**不会**触发（控制器仍在发保持帧）。
+- 配套固件在 TRACK 下超过 100 ms 未收到合法命令时转入本地 HOLD。所有 MIT 模式在命令过期或故障时清零前馈。VLA 推理超时期间只要控制器仍在续发合法帧，就不会触发指令断流。
 - 500 ms 无命令 → 锁存 **fault 11（CMD_LOSS）**，之后拒绝所有命令，**只能重启固件恢复**。
-- 任一关节 `|effort| > 10 Nm` → 固件**拒收整帧**（fault 3），不是钳位；kp/kd 必须 ≥ 0。
-- 固件 HOLD 下 effort = 0、**无重力补偿**，长时间 HOLD 时重关节（joint2/3）可能下垂。
+- MIT 超出逐轴力矩上限时，固件拒收整帧并报告 fault 3，不刷新命令时间。kp/kd 须非负。
+- 主动 MIT HOLD 的新鲜帧仍可携带前馈。断流后本地 HOLD 不复用旧值，关节可能下垂。
 
 **首次实机清单**
 
@@ -398,7 +398,7 @@ Monitor 要解码 `VlaJointChunk`，desk Bridge 的运行环境必须 source 本
 | 臂“走一下停一下” | 推理频率 < 5 Hz 导致频繁超时 | 提高推理频率，或适当增大 `timeout_sec` |
 | 臂动得很慢 / 跟不上 | `max_delta_per_sec` 限速（默认 1 rad/s） | 确认安全后在 YAML 中调大并重启 |
 | 某关节到不了目标 | 目标超出 URDF 限位被钳位（如 joint2/3 > 0） | 检查目标范围 |
-| `/stm32/status` fault 3 | 某关节 effort > 10 Nm，整帧被拒 | 检查重力参数 / 增益文件 `effort_limits` |
+| `/stm32/status` fault 3 | 命令超限，整帧被拒 | 检查逐轴前馈、增益和配套固件版本 |
 | `mode=3` 且 `fault_code=0`，臂停在零位附近且不再跟随 | safe_stop 已锁存 DISABLE，position 目标被覆盖；序号仍每帧递增 | 重启 MCU 不能清 host 锁存。确认 fault 0 后重新激活 `Stm32H723ArmSystem`，或按安全流程重启 ros2_control |
 | `mode=2`，臂停在零位附近 | RETURN 插值尚未结束或仍有关节误差超过 0.05 rad | 留下控制器。RETURN 中停发可能锁存 fault 11 |
 | fault 11 | ros2_control 或 Agent 在非 DISABLE 状态下停发 > 500 ms | 先安全回零，再重启 MCU；见固件文档 |

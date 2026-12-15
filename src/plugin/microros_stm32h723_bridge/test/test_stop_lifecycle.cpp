@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <limits>
 #include <cmath>
-#include <yaml-cpp/yaml.h>
+#include "microros_stm32h723_bridge/mit_effort_limits.hpp"
 #include "microros_stm32h723_bridge/micro_ros_system.hpp"
 
 namespace microros_stm32h723_bridge
@@ -73,12 +73,9 @@ struct MicroRosSystemTestAccess
     system.track_gains_.kd[6] = 0.0;
   }
   static void velocity(MicroRosSystem & system, double value) {system.command_velocity_.fill(value);}
-  static void installed_teaching_gains(MicroRosSystem & system)
+  static void installed_gains(MicroRosSystem & system, const std::string & filename)
   {
-    ASSERT_TRUE(system.load_gains(TEACHING_GAINS_FILE));
-    const auto limits = YAML::LoadFile(TEACHING_GAINS_FILE)["effort_limits"];
-    ASSERT_EQ(limits.size(), 7U);
-    for (std::size_t i = 0; i < 7; ++i) {system.effort_limits_[i] = limits[i].as<double>();}
+    ASSERT_TRUE(system.load_gains(MIT_GAINS_DIR + filename));
   }
   static void effort(MicroRosSystem & system, double value) {system.command_effort_.fill(value);}
   static void legacy(MicroRosSystem & system) {system.velocity_available_.fill(false);}
@@ -208,8 +205,9 @@ struct MicroRosSystemTestAccess
     system.motor_control_status_timeout_ = std::chrono::milliseconds(1000);
     drive_status(system, 1);
   }
-  static void feedback(MicroRosSystem & system, bool fresh)
+  static void feedback(MicroRosSystem & system, bool fresh, double position = 0.0)
   {
+    system.feedback_.position.fill(position);
     system.feedback_.valid = true;
     system.feedback_.received_at = std::chrono::steady_clock::now() -
       (fresh ? std::chrono::seconds(0) : std::chrono::seconds(10));
@@ -741,6 +739,22 @@ TEST(TrajectoryVelocity, TrackForwardsOwnedVelocityButHoldReturnAndDisableDoNot)
   for (const auto value : message.velocity) {EXPECT_EQ(value, 0.0F);}
 }
 
+TEST(TrajectoryEffort, ArmCapsFollowJointNamesAndPreserveLowerCalibrationLimits)
+{
+  std::vector<double> limits = {10.0, 10.0, 0.0, 55.0};
+  ASSERT_TRUE(constrain_arm_effort_limits({"joint4", "joint3", "joint6", "joint1"}, limits));
+  EXPECT_EQ(limits, (std::vector<double>{6.3, 10.0, 0.0, 24.3}));
+  EXPECT_FALSE(constrain_arm_effort_limits({"joint1"}, limits));
+  limits = {1.0};
+  EXPECT_FALSE(constrain_arm_effort_limits({"gripper_finger_left_joint"}, limits));
+  for (const auto bad : {-0.01, std::numeric_limits<double>::infinity(),
+    std::numeric_limits<double>::quiet_NaN()})
+  {
+    limits = {bad};
+    EXPECT_FALSE(constrain_arm_effort_limits({"joint1"}, limits));
+  }
+}
+
 TEST(TrajectoryEffort, ForwardsControllerEffortWithoutAccumulationAndDisableZerosEveryField)
 {
   MicroRosSystem system;
@@ -778,7 +792,51 @@ TEST(TrajectoryEffort, ForwardsControllerEffortWithoutAccumulationAndDisableZero
   EXPECT_FLOAT_EQ(frame().effort[0], 10.0F);
   MicroRosSystemTestAccess::effort(system, -30.0);
   EXPECT_FLOAT_EQ(frame().effort[0], -10.0F);
+
+  // Replay through the deployed gripper profile. Stopping an effort owner
+  // invalidates even a finite calibration residual before another owner starts.
+  MicroRosSystemTestAccess::installed_gains(system, "arm_gripper_mit_gains.yaml");
+  ASSERT_EQ(system.perform_command_mode_switch({"joint3/effort"}, {}),
+    hardware_interface::return_type::OK);
+  EXPECT_FLOAT_EQ(frame().effort[2], 0.0F);
+  MicroRosSystemTestAccess::effort(system, -7.01);
+  EXPECT_FLOAT_EQ(frame().effort[2], -7.01F);
+  ASSERT_EQ(system.perform_command_mode_switch({}, {"joint3/effort"}),
+    hardware_interface::return_type::OK);
+  EXPECT_FLOAT_EQ(frame().effort[2], 0.0F);
+
+  ASSERT_EQ(system.perform_command_mode_switch(
+    {"joint1/effort", "joint2/effort", "joint3/effort", "joint4/effort", "joint5/effort",
+      "joint6/effort", "gripper_finger_left_joint/effort"}, {}), hardware_interface::return_type::OK);
+  MicroRosSystemTestAccess::feedback(system, true, 0.125);
+  auto read = [&]() {return system.read(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01));};
+  ASSERT_EQ(read(), hardware_interface::return_type::OK);
+  MicroRosSystemTestAccess::request_hold(system);
+  for (double demand : {-7.01, 7.4, -30.0, 30.0}) {
+    MicroRosSystemTestAccess::effort(system, demand);
+    const auto held = frame();
+    ASSERT_EQ(held.mode, msg::JointCommand::MODE_HOLD);
+    EXPECT_FLOAT_EQ(held.kp[2], 20.0F);
+    EXPECT_FLOAT_EQ(held.kd[2], 2.0F);
+    for (std::size_t i = 0; i < 7; ++i) {
+      const double cap = i < 3 ? 24.3 : 6.3;
+      EXPECT_FLOAT_EQ(held.position[i], 0.125F);
+      EXPECT_FLOAT_EQ(held.velocity[i], 0.0F);
+      EXPECT_EQ(held.effort[i], static_cast<float>(std::clamp(demand, -cap, cap)));
+    }
+    // New measured position and the old JTC command must not move the latch.
+    MicroRosSystemTestAccess::feedback(system, true, 0.08);
+    ASSERT_EQ(read(), hardware_interface::return_type::OK);
+  }
+  const auto missed = frame();  // No update after read.
+  for (const auto tau : missed.effort) {EXPECT_EQ(tau, 0.0F);}
   const auto before = MicroRosSystemTestAccess::sequence(system);
+  MicroRosSystemTestAccess::feedback(system, false);
+  EXPECT_EQ(read(), hardware_interface::return_type::ERROR);
+  MicroRosSystemTestAccess::effort(system, 7.0);
+  MicroRosSystemTestAccess::write(system);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), before);
   MicroRosSystemTestAccess::disable(system);
   const auto message = frame();
   EXPECT_EQ(message.mode, msg::JointCommand::MODE_DISABLE);
@@ -830,7 +888,7 @@ TEST(DragTeaching, PreservesMeasuredGravityDemandAndZerosGripperOutput)
   MicroRosSystem system;
   MicroRosSystemTestAccess::prepare(system);
   MicroRosSystemTestAccess::teaching(system);
-  MicroRosSystemTestAccess::installed_teaching_gains(system);
+  MicroRosSystemTestAccess::installed_gains(system, "teaching_mit_gains.yaml");
   auto node = MicroRosSystemTestAccess::node(system);
   std::vector<msg::JointCommand> messages;
   auto sub = node->create_subscription<msg::JointCommand>(
@@ -842,7 +900,7 @@ TEST(DragTeaching, PreservesMeasuredGravityDemandAndZerosGripperOutput)
   }
   // Joint3 needed -7.7179 Nm at the observed sag pose. Check both signs and
   // demand above the retained caps through the actual serialized write path.
-  for (const double demand : {-7.7179, 7.7179, -20.0, 20.0}) {
+  for (const double demand : {-7.7179, 7.7179, -20.0, 20.0, -30.0, 30.0}) {
     MicroRosSystemTestAccess::drive_status(system, 1);
     MicroRosSystemTestAccess::effort(system, demand);
     MicroRosSystemTestAccess::write(system);
@@ -858,7 +916,8 @@ TEST(DragTeaching, PreservesMeasuredGravityDemandAndZerosGripperOutput)
     const auto & frame = messages.back();
     ASSERT_EQ(frame.mode, msg::JointCommand::MODE_TRACK);
     for (std::size_t i = 0; i < 6; ++i) {
-      EXPECT_NEAR(frame.effort[i], std::clamp(demand, -10.0, 10.0), 1e-5);
+      const double cap = i < 3 ? 24.3 : 6.3;
+      EXPECT_EQ(frame.effort[i], static_cast<float>(std::clamp(demand, -cap, cap)));
       EXPECT_FLOAT_EQ(frame.kp[i], 0.0F);
       EXPECT_FLOAT_EQ(frame.kd[i], 1.0F);
     }

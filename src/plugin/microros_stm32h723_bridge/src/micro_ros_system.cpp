@@ -1,4 +1,5 @@
 #include "microros_stm32h723_bridge/micro_ros_system.hpp"
+#include "microros_stm32h723_bridge/mit_effort_limits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,9 +20,7 @@ namespace microros_stm32h723_bridge
 namespace
 {
 
-constexpr std::array<const char *, MicroRosSystem::kJointCount> kProtocolJointNames = {
-  "joint1", "joint2", "joint3", "joint4", "joint5", "joint6",
-  "gripper_finger_left_joint"};
+static_assert(MicroRosSystem::kJointCount == kMitEffortLimits.size());
 
 double parameter_or(
   const hardware_interface::HardwareInfo & info, const std::string & key, double fallback)
@@ -164,13 +163,6 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
 
     if (!load_gains(parameter_or(info_, "gains_file", ""))) {
       throw std::runtime_error("failed to load MIT gains");
-    }
-    const auto effort_node = YAML::LoadFile(parameter_or(info_, "gains_file", ""))["effort_limits"];
-    if (!effort_node || effort_node.size() != kJointCount) {
-      throw std::runtime_error("effort_limits must contain 7 values");
-    }
-    for (std::size_t i = 0; i < kJointCount; ++i) {
-      effort_limits_[i] = effort_node[i].as<double>();
     }
 
     drag_teaching_ = parameter_or(info_, "drag_teaching", "false") == "true";
@@ -340,6 +332,7 @@ hardware_interface::return_type MicroRosSystem::perform_command_mode_switch(
     for (std::size_t i = 0; i < joint_names_.size(); ++i) {
       const auto index = configured_protocol_indices_[i];
       if (key == joint_names_[i] + "/position") {positions &= ~(1U << index);}
+      if (key == joint_names_[i] + "/effort") {command_effort_[index] = 0.0;}
       if (key == joint_names_[i] + "/velocity") {
         velocities &= ~(1U << index);
         command_velocity_[index] = 0.0;
@@ -350,6 +343,7 @@ hardware_interface::return_type MicroRosSystem::perform_command_mode_switch(
     for (std::size_t i = 0; i < joint_names_.size(); ++i) {
       const auto index = configured_protocol_indices_[i];
       if (key == joint_names_[i] + "/position") {positions |= 1U << index;}
+      if (key == joint_names_[i] + "/effort") {command_effort_[index] = 0.0;}
       if (key == joint_names_[i] + "/velocity") {
         command_velocity_[index] = 0.0;
         velocities |= 1U << index;
@@ -488,6 +482,10 @@ hardware_interface::return_type MicroRosSystem::read(const rclcpp::Time &, const
   state_position_ = snapshot.position;
   state_velocity_ = snapshot.velocity;
   state_effort_ = snapshot.effort;
+  // The synchronous gravity/calibration owner writes every read-update-write
+  // cycle, including active HOLD. A skipped or failed update must not reuse
+  // the previous torque. Leave POS_VEL untouched so its effort guard can trip.
+  if (!pos_vel_drive_) {command_effort_.fill(0.0);}
   return hardware_interface::return_type::OK;
 }
 
@@ -659,10 +657,9 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     message.velocity[i] = static_cast<float>(raw_velocity);
     message.kp[i] = static_cast<float>(gains.kp[i]);
     message.kd[i] = static_cast<float>(gains.kd[i]);
-    const double requested_effort = command_effort_[i];
-    const double effort = message.mode == msg::JointCommand::MODE_DISABLE ? 0.0 :
-      std::clamp(requested_effort, -effort_limits_[i], effort_limits_[i]);
-    message.effort[i] = static_cast<float>(effort);
+    // HOLD latches position, not the last TRACK torque.
+    message.effort[i] = static_cast<float>(
+      std::clamp(command_effort_[i], -effort_limits_[i], effort_limits_[i]));
   }
   {
     // Serialize the final admission check with reboot/status callbacks. No ROS
@@ -1043,6 +1040,17 @@ bool MicroRosSystem::load_gains(const std::string & path)
   load_group("track", track_gains_);
   load_group("return", return_gains_);
   load_group("idle", idle_gains_);
+  const auto limits = root["effort_limits"];
+  if (!limits.IsSequence() || limits.size() != kJointCount) {
+    throw std::runtime_error("effort_limits must contain 7 values");
+  }
+  for (std::size_t i = 0; i < kJointCount; ++i) {
+    const double limit = limits[i].as<double>();
+    if (!std::isfinite(limit) || limit < 0.0) {
+      throw std::runtime_error("effort_limits must be finite and non-negative");
+    }
+    effort_limits_[i] = std::min(limit, kMitEffortLimits[i]);
+  }
   return true;
 }
 

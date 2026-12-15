@@ -67,7 +67,7 @@ ros2_control 控制器层（controller_manager）
 
 `stm32h723_arm.launch.py` 用 launch 参数组合位置控制器与重力/标定。动态 TF 不直接订阅 `/stm32/joint_states`：`robot_feedback_republisher` 先做时间戳准入，再发布未降频的 `/robot_feedback/joint_states`，以及按单调时钟限到 **20 Hz** 的 `/robot_feedback/tf_joint_states`。`robot_state_publisher` 把 `/joint_states` 重映射到后者，并设置 `ignore_timestamp=true`（只绕过 RSP 自己的旧 epoch 节流，不绕过 republisher 的准入）。ros2_control 的 `/joint_states` 在硬件 unconfigured 时可能停在最后一次位置，不能用于相机点云的实时 TF。准入规则与 `~/time_sync_status` 见 [数据采集质量](./data-collection)。
 
-硬件 `write()` 在 effort 限幅内转发控制器力矩，**没有**轨迹积分补偿。重力前馈只来自 `gravity_compensation_controller`。
+硬件 `write()` 转发当轮控制器力矩并按协议槽位限幅，无轨迹积分补偿。常规重力前馈来自 `gravity_compensation_controller`，标定由独立的互斥控制器计算。显式 MIT HOLD 仍可逐帧更新重力，见 [控制器](./controllers#mit-前馈力矩与主动-hold)。
 
 | 参数 | 取值 | 效果 |
 |------|------|------|

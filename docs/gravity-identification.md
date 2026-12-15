@@ -99,7 +99,7 @@ ROS 编排节点在会话中只要求固件：
 |------|----------|------|
 | 换姿激励 | 短暂 `MODE_TRACK`（1） | 到位后 host 立即切回静置策略 |
 | 静置 / 采样（无前馈） | `MODE_HOLD`（0） | 首次进入 HOLD 时固件锁存实测位置；发送速度 0、**力矩 0**，沿用命令 kp/kd |
-| 静置 / 采样（需重力前馈） | **`MODE_TRACK` @ velocity≈0**，`effort[]` = 重力前馈 | **现网 HOLD 会清零 MIT effort**；不要假设 HOLD 能保持重力前馈。若未来固件提供 HOLD-with-effort，再同步 bump 本文与 executor 接口文档 |
+| 静置 / 采样（需重力前馈） | **`MODE_TRACK` @ velocity≈0**，`effort[]` = 重力前馈 | 辨识节点只在 TRACK 发布前馈。配套固件支持主动 HOLD 保留新鲜前馈，但辨识节点的 HOLD 仍显式发送零力矩 |
 | Abort / cancel | host 下发 HOLD | **不**自动 DISABLE；DISABLE 仅走现有 `safe_stop` / 反馈超时等路径 |
 
 固件无需识别「辨识模式」枚举；超时 / 命令丢失走现网 **command-loss → HOLD** 路径（见 §4.3）。
@@ -158,12 +158,7 @@ notes: ""
 
 ### 3.2 热加载进 `GravityCompensationController`
 
-第一版约定（实现时二选一，优先 A）：
-
-- **A（推荐）**：控制器增加参数 `gravity_scales` / 未来 `torque_biases` 的动态更新（`rclcpp` parameter callback 或 `~/reload_gravity_params` `Trigger` + 读 YAML path 参数）。
-- **B**：action 成功后 deactivate → 改参数 YAML → activate（打断前馈，仅调试可用）。
-
-热加载后 effort 命令立即使用新 scale；**不**自动改 `arm_controllers.yaml` 持久默认值（持久化由用户/desk 另存）。
+`GravityCompensationController` 通过 ROS 参数回调动态更新 `gravity_scales` 与 `torque_biases`。两者须为与关节数相同的有限 double 数组。后续周期使用新值，受 MIT 逐轴前馈限幅约束。持久化须另存配置文件，重力辨识节点自身的激励限制仍独立生效。
 
 ---
 
@@ -178,7 +173,7 @@ notes: ""
 | 2 | `PHASE_ARMED` | 已进入会话，等待首个激励 |
 | 3 | `PHASE_MOVING` | TRACK 前往姿态 |
 | 4 | `PHASE_HOLD_SETTLE` | 静置（HOLD，或需前馈时 TRACK@v≈0） |
-| 5 | `PHASE_CAPTURING` | 采样窗（同上；现网 HOLD 清零 effort） |
+| 5 | `PHASE_CAPTURING` | 采样窗（同上，辨识节点的 HOLD 显式发送零 effort） |
 | 6 | `PHASE_FITTING` | 最小二乘 / 回归 |
 | 7 | `PHASE_WRITING` | 写 YAML / 热加载 |
 | 8 | `PHASE_ABORTING` | 正在 abort → HOLD |
@@ -196,7 +191,7 @@ IDLE → ARMING → ARMED → (MOVING → HOLD_SETTLE → CAPTURING)×N
 **Abort 契约（硬要求）**：
 
 1. Action cancel 或内部故障 → 立即停止激励轨迹。
-2. Host 对所有活动关节下发 **`JointCommand.mode = MODE_HOLD (0)`**，`position = 当前实测位置`，`velocity = 0`（现网 HOLD 下 MIT effort 为 0；abort 优先进 HOLD，不是 DISABLE）。
+2. Host 对所有活动关节下发 **`JointCommand.mode = MODE_HOLD (0)`**，`position = 当前实测位置`，`velocity = 0`（辨识节点显式发送 effort=0，abort 优先进入 HOLD）。
 3. 夹爪保持锁定 HOLD。
 4. 不自动 DISABLE；DISABLE 仅走现有 `safe_stop` / 反馈超时等硬件保护路径。
 5. Feedback.phase = `PHASE_ABORTING`，然后 Result.success=false。
@@ -306,7 +301,7 @@ Payload 子模式见 §6。
   - 会话仅用 **meas + HOLD/TRACK**，**无** GravityID 模式位；  
   - 命令丢失 → **HOLD**（不是会话 abort 首选 DISABLE）；  
   - **`fault_code` 现网十进制表**（CMD_LOSS=11，STALE_SEQUENCE=4，MOTOR=7 等）；  
-  - 现网 HOLD 清零 MIT effort；前馈用 TRACK@v≈0（或未来 HOLD-with-effort）；  
+  - 辨识节点使用 TRACK@v≈0 发送前馈。主动 HOLD 支持更新力矩，辨识中止时仍发零值。
   - `JointCommand` / `JointState` / `HardwareStatus` 字段稳定。  
 - 实现/核对：命令丢失锁存、HOLD 保持、effort 限幅；**不**实现辨识算法。
 - 超时为编译期常量（`COMMAND_TIMEOUT_MS` / `COMMAND_LOSS_LATCH_MS`）；不接受 Goal 运行时改写。

@@ -28,7 +28,7 @@ Hardware 导出接口                    Controller 声明需求
 - command：`position`、`velocity`、`effort`
 - state：`position`、`velocity`、`effort`
 
-write 时把位置、已认领的速度（仅 TRACK）、模式增益（HOLD/TRACK/RETURN/DISABLE/IDLE 增益组）与限幅后的 effort 合成固定长度 `JointCommand`。没有轨迹积分项。速度前馈在接口停止/重启时清零；HOLD、RETURN、DISABLE 的目标速度为 0。
+write 时把位置、已认领的速度（仅 TRACK）、模式增益（HOLD/TRACK/RETURN/DISABLE/IDLE 增益组）与限幅后的 effort 合成固定长度 `JointCommand`。没有轨迹积分项。速度前馈在接口停止/重启时清零；HOLD、RETURN、DISABLE 的目标速度为 0。MIT 的同步 effort 控制器须在每轮 read 与 write 之间提供新值，HOLD 期间只锁存位置。读入新状态和切换力矩接口时清除旧值，DISABLE 仍清零全部控制字段。
 
 ## 配置层级
 

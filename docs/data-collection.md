@@ -64,7 +64,7 @@ Desk 当前约定：Episode **开始** 用 stamp / HOLD / fault 门禁；**中�
 
 ## 3. 不要在 HOLD / fault 11 附近录制
 
-`fault_code=11`（`COMMAND_LOSS_LATCHED`）表示命令丢失锁存：固件侧 effort 被清零，臂会下垂（sag）。`MODE_HOLD` 同样不应作为采集有效段。
+`fault_code=11`（`COMMAND_LOSS_LATCHED`）表示命令丢失锁存：固件侧 effort 被清零，臂可能下垂。即使主动 HOLD 仍有新鲜重力前馈，`MODE_HOLD` 同样不应作为采集有效段。
 
 - 预检或 `ros2 topic echo /stm32/status` 看到 `fault_code=11` 或 `mode=0`：**不要开录**。
 - 锁存清除需按安全流程复位 MCU / 走 safe_stop 与 bring-up（见 [VLA 使用指南](./vla-usage) 故障表）。栈侧 `safe_stop` 相关修复（如 PR #20）有助于避免误入 fault 11，但与本清单的录制门禁是分开的工作。
