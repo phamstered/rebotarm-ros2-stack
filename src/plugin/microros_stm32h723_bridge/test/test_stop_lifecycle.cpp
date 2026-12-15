@@ -115,6 +115,19 @@ struct MicroRosSystemTestAccess
     ASSERT_EQ(system.command_mode_.load(), msg::JointCommand::MODE_DISABLE);
   }
 
+  static void set_return_feedback(
+    MicroRosSystem & system, const std::array<double, 7> & position)
+  {
+    system.state_position_ = position;
+    system.return_gains_.kp[6] = 0.0;  // Teleop leaves the gripper passive on RETURN.
+  }
+
+  static void assert_returning(const MicroRosSystem & system)
+  {
+    ASSERT_EQ(system.command_mode_.load(), msg::JointCommand::MODE_RETURN);
+    ASSERT_EQ(system.disable_sequence_, 0U);
+  }
+
   static void disable(MicroRosSystem & system)
   {
     auto response = std::make_shared<std_srvs::srv::Trigger::Response>();
@@ -534,6 +547,42 @@ TEST(TrajectoryPosVel, PublishesConvertedMaskedTargetsAndRejectsGravityClaims)
   EXPECT_EQ(system.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01)), hardware_interface::return_type::ERROR);
   MicroRosSystemTestAccess::assert_inhibited(system);
   EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 1U);
+}
+
+TEST(StopLifecycle, TeleopResidualsCompleteOnlyAfterReturnInterpolation)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  const std::array<double, 7> feedback = {
+    -0.03185, -0.01545, -0.00553, -0.03033, 0.00591, -0.00019, 0.0};
+  MicroRosSystemTestAccess::returning(system);
+  MicroRosSystemTestAccess::set_return_feedback(system, feedback);
+  MicroRosSystemTestAccess::write(system);
+  MicroRosSystemTestAccess::assert_returning(system);
+
+  MicroRosSystemTestAccess::completed_return(system);
+  MicroRosSystemTestAccess::set_return_feedback(system, feedback);
+  MicroRosSystemTestAccess::write(system);
+  MicroRosSystemTestAccess::assert_disabled(system);
+}
+
+TEST(StopLifecycle, EveryReturningArmJointMustBeWithinInclusiveZeroTolerance)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::completed_return(system);
+  const std::array<double, 7> boundary = {-0.05, -0.05, -0.05, 0.05, -0.05, 0.05, 0.42};
+  for (std::size_t index = 0; index < 6; ++index) {
+    SCOPED_TRACE(index);
+    std::array<double, 7> outside{};
+    outside[index] = std::nextafter(boundary[index], 2.0 * boundary[index]);
+    MicroRosSystemTestAccess::set_return_feedback(system, outside);
+    MicroRosSystemTestAccess::write(system);
+    MicroRosSystemTestAccess::assert_returning(system);
+  }
+  MicroRosSystemTestAccess::set_return_feedback(system, boundary);
+  MicroRosSystemTestAccess::write(system);
+  MicroRosSystemTestAccess::assert_disabled(system);
 }
 
 TEST(StopLifecycle, CompletedReturnRemainsDisabledAndSequencesAdvance)

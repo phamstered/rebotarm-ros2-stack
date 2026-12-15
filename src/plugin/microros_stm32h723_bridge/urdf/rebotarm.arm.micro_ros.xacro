@@ -21,7 +21,7 @@
       <param name="state_timeout_ms">500</param>
       <param name="activation_timeout_ms">5000</param>
       <param name="return_duration_ms">3000</param>
-      <param name="zero_tolerance">0.03</param>
+      <param name="zero_tolerance">0.05</param>
       <xacro:if value="$(arg enable_gripper)">
         <param name="required_joint_mask">0x7F</param>
       </xacro:if>

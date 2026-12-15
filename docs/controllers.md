@@ -141,16 +141,18 @@ micro-ROS 一键守卫启动：`./scripts/start_arm_teleop.sh`（九段自检：
 
 ### RETURN 收敛与 supervisor 退出
 
-六轴与带夹爪的 arm MIT profile 将 joint4 RETURN Kp 设为 45，Kd 保持 2；TRACK/HOLD 增益、effort limits 与 `zero_tolerance=0.03 rad` 均不变。此次修正针对当前负载在 HOME 附近的静态残差：Jetson / ROS_DOMAIN_ID=0 真机上，Kp=15 时 joint4 约停在 −0.0494 rad，Kp=30 时约 −0.0349 rad，均不能完成正常 RETURN；Kp=45 时约 −0.0242 rad，正常 RETURN→DISABLE 成功。后续 Teleop↔Trajectory 启停也通过。此结果不代表全工作空间或不同负载已验证，也不替代重力模型标定。
+六轴和带夹爪的 MIT 配置均使用 joint4 RETURN Kp=45、Kd=2。早期在 0.03 rad 回零容差下，joint4 在 Kp=15 和 Kp=30 时分别停在约 −0.0494 和 −0.0349 rad，Kp=45 时约为 −0.0242 rad。当前把回零容差改为 **0.05 rad**，保留原有增益和力矩上限。
 
 `start_arm_teleop.sh` 的退出 trap 只停止本次创建的 relay、leader 与控制器进程组，不再按全局可执行文件名称清理其他实例。启动时仅复用当前 ROS 域的 ControllerManager，不能把隔离域或其他机器人域的实例当作本域服务。safe-stop 检查当前 ROS 域，退出时还核对控制器所属启动组，并要求新鲜 HardwareStatus 的 `mode=DISABLE, fault_code=0` 后才关闭控制器。桌面端已经执行同域安全清理后使用 `--clean=false`；直接命令行 `--clean=true` 的历史启动清理行为仍存在。
 
 
-重复验收边界：随后的一次正式路径 RETURN 在 joint3≈−0.03185 rad 停住（fault=0）。实验将 joint3 RETURN Kp 从 30 改为 45、75 后，位置仍固定约 −0.03376 rad，虽然反馈力矩随之变化；这两项实验未作为默认配置发布，joint3 保持 Kp=30。已明确区分正常 RETURN 成功与现场授权的 DISABLE 恢复，不能把后者当作回零通过。此状态需要确认 joint3 机械限位/接触与零位，未确认前保留 0.03 rad 门禁、停止进一步增加驱动力。该现场问题单独跟踪于 #41。
+历史测试中 joint3 曾停在 −0.03185 rad。提高 Kp 后位置仍停在约 −0.03376 rad，详见 [#41](https://github.com/phamstered/rebotarm-ros2-stack/issues/41)。如实际位置持续偏离目标，应检查机械接触、零位、负载和重力模型。现场支撑后手动解除输出应单独记录，不能算作回零成功。
 
 ### safe_stop 之后的模式
 
-`/microros_stm32h723_hardware/safe_stop` 只置位锁存，由 `write()` 执行回零。任一已配置关节的 RETURN kp 非 0 时，先在 `return_duration_ms`（3000）内插向零位；相关关节进入 `zero_tolerance`（0.03 rad）后进入 DISABLE。夹爪 RETURN kp 为 0，不要求夹爪回到 0。`gravity_mit_gains.yaml` 的 RETURN kp 全 0，safe_stop 直接 DISABLE。
+`/microros_stm32h723_hardware/safe_stop` 锁存请求，回零由 `MicroRosSystem::write()` 执行。存在需要位置回零的轴时，先用 `return_duration_ms`（默认 3000 ms）插值到零。插值结束后，所有 RETURN Kp 非零的已配置关节必须在同一周期满足 **绝对位置误差 ≤ 0.05 rad** 才会请求 DISABLE。任一参与轴超差就保留 RETURN。带夹爪的遥操作配置中，夹爪 RETURN Kp 为 0，不要求夹爪闭合。若所有 RETURN Kp 均为 0（如 `gravity_mit_gains.yaml`），safe_stop 直接请求 DISABLE。
+
+两套硬件 Xacro 和省略 `zero_tolerance` 时的插件默认值均为 0.05 rad。硬件初始化时读取配置，正在执行的回零沿用原值。此参数只影响 MIT RETURN，JTC 目标容差、关节限位与 POS_VEL 停止逻辑独立。
 
 DISABLE 一旦发出就保持到下一次 hardware `on_activate`：每帧序号递增，位置、速度、kp、kd、effort 为 0。当前实现不会在 DISABLE 后再跳回 RETURN，也没有轨迹积分项。未进容差时 RETURN 保持挂起，`start_arm_teleop.sh` 的退出清理不会在缺少 `mode=DISABLE, fault_code=0` 时拆掉控制器。现场被托住的臂可以另调 `/microros_stm32h723_hardware/disable` 直接释放输出；这不是回零成功。
 

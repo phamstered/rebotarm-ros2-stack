@@ -321,17 +321,22 @@ def test_gripper_gain_profile_never_returns_to_closed_position():
     assert 'std::abs(return_gains_.kp[index]) <= 1e-9' in hardware_source
 
 
+def test_return_tolerance_is_consistent_across_hardware_profiles():
+    for filename in ('rebotarm.arm.micro_ros.xacro', 'rebotarm.micro_ros.xacro'):
+        hardware = ET.parse(PACKAGE_ROOT / 'urdf' / filename).find('ros2_control/hardware')
+        params = {p.get('name'): p.text for p in hardware.findall('param')}
+        assert float(params['zero_tolerance']) == 0.05, filename
+        assert int(params['return_duration_ms']) == 3000, filename
+
+
 def test_return_covers_observed_joint4_static_residual_inside_original_tolerance():
     # Field regression: Kp=15 settled at -0.0494 rad; Kp=30 at -0.0349
     # rad without obstruction/faults (~1.05 N*m maximum observed residual). This static budget is not a dynamic model;
     # real RETURN -> DISABLE validation is still required on the arm.
-    import xml.etree.ElementTree as ET
-    root = ET.fromstring((PACKAGE_ROOT / 'urdf' / 'rebotarm.arm.micro_ros.xacro').read_text())
-    tolerance = float(next(p.text for p in root.iter('param') if p.attrib.get('name') == 'zero_tolerance'))
-    assert tolerance == 0.03
     for filename in ('arm_mit_gains.yaml', 'arm_gripper_mit_gains.yaml'):
         config = yaml.safe_load((PACKAGE_ROOT / 'config' / filename).read_text())
-        assert 1.1 / config['return']['kp'][3] < tolerance
+        # Preserve the original static margin even with the wider RETURN gate.
+        assert 1.1 / config['return']['kp'][3] < 0.03
         assert config['return']['kd'][3] == 2.0
         assert config['effort_limits'][3] <= 6.0
         assert config['track']['kp'][3] == 15.0

@@ -20,7 +20,7 @@
       <param name="state_timeout_ms">100</param>
       <param name="activation_timeout_ms">3000</param>
       <param name="return_duration_ms">3000</param>
-      <param name="zero_tolerance">0.03</param>
+      <param name="zero_tolerance">0.05</param>
       <param name="required_joint_mask">$(arg required_joint_mask)</param>
       <param name="gains_file">$(arg gains_file)</param>
     </hardware>

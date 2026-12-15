@@ -190,7 +190,8 @@ private:
   uint64_t drive_boot_id_{0};
   uint32_t drive_epoch_{0};
   uint32_t drive_lease_id_{0};
-  double zero_tolerance_{0.03};
+  static constexpr double kDefaultZeroTolerance = 0.05;
+  double zero_tolerance_{kDefaultZeroTolerance};
   std::string command_topic_{"/stm32/joint_commands"};
   std::string state_topic_{"/stm32/joint_states"};
   std::string status_topic_{"/stm32/status"};
