@@ -236,16 +236,20 @@ time-aligned feedback comparison or change its existing safety thresholds.
 
 ## Managed trajectory arrival criteria
 
-The arm JTC in `arm_controllers.yaml` accepts absolute endpoint velocity
-error up to **0.1 rad/s** and position error up to **0.05 rad** for joint1–joint6,
-for both MIT and POS_VEL. The goal deadline remains **2 s**. These are execution
-acceptance thresholds, not command speed caps or improved physical accuracy.
+The arm JTC in `arm_controllers.yaml` accepts an absolute endpoint velocity
+error up to **0.1 rad/s** and a position error up to **0.05 rad** per arm joint.
+For `trajectory_drive_mode:=MIT`, `stm32h723_arm.launch.py` loads
+`arm_trajectory_mit.yaml` last to set only the six position goals to **0.1 rad**.
+POS_VEL and legacy sessions retain the baseline. The goal deadline remains
+**2 s**. This change affects endpoint acceptance only. It does not improve
+physical accuracy or change command speed caps. Desktop TCP goals still require
+position error ≤ 5 mm and orientation error ≤ 0.02 rad.
 The desktop Motion stationary gate remains independent and stricter (0.05 rad/s
 for 200 ms); JTC success alone does not release the motion task before this check.
 A successful MoveIt plan can still fail execution with `CONTROL_FAILED` when JTC
 reports `GOAL_TOLERANCE_VIOLATED`. The recorded joint1 HOME errors of 0.016078 rad
-and -0.056166 rad/s now fall inside JTC's endpoint criteria. Larger errors still
-fail. MoveIt planning and start tolerances and the hardware RETURN threshold
+and -0.056166 rad/s fall inside both profiles' JTC endpoint criteria.
+MoveIt planning and start tolerances and the hardware RETURN threshold
 are configured independently of these JTC endpoint criteria.
 
 The gripper retains its independent **0.001 m/s** stopped threshold. Desired
@@ -524,8 +528,8 @@ inhibits publication, leaving firmware protection authoritative; a real command
 loss can still latch fault 11. Holding is confirmed from fresh stationary feedback,
 not from the service response alone.
 
-The six arm JTC joints use a 0.05 rad goal tolerance and a finite 2 s settling
-window. The real MoveIt launch retains execution-duration monitoring with 1.2
+Both [arm JTC profiles](#managed-trajectory-arrival-criteria) use a finite 2 s
+settling window. The real MoveIt launch retains execution-duration monitoring with 1.2
 scaling and a 3 s margin, allowing JTC's settling result to arrive before MoveIt's
 outer timeout. Gripper tolerances remain in metres and are unchanged. The real
 launch explicitly disables its unconfigured Octomap updater using MoveIt's `~`

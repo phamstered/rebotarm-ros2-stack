@@ -13,9 +13,10 @@ from control_msgs.msg import JointTrajectoryControllerState
 
 
 def main():
-    config = yaml.safe_load((Path(__file__).resolve().parents[1] /
-                             'config/arm_controllers.yaml').read_text())
-    parameters = copy.deepcopy(config['arm_trajectory_controller']['ros__parameters'])
+    config_dir = Path(__file__).resolve().parents[1] / 'config'
+    config = yaml.safe_load((config_dir / 'arm_controllers.yaml').read_text())
+    controller = 'arm_trajectory_controller'
+    parameters = copy.deepcopy(config[controller]['ros__parameters'])
     # Only the joint list changes; consume the actual shipped arm constraints.
     parameters['joints'] = ['joint1']
     rclpy.init()
@@ -38,34 +39,40 @@ def main():
                 path.write_text(yaml.safe_dump({
                     'controller_manager': {'ros__parameters': {
                         'update_rate': 100, 'robot_description': description(drive),
-                        'test_jtc': {'type': 'joint_trajectory_controller/JointTrajectoryController'}}},
-                    'test_jtc': {'ros__parameters': parameters}}))
+                        controller: {'type': 'joint_trajectory_controller/JointTrajectoryController'}}},
+                    controller: {'ros__parameters': parameters}}))
+                files = ['--params-file', str(path)]
+                if drive == 'MIT':
+                    files += ['--params-file', str(config_dir / 'arm_trajectory_mit.yaml')]
                 with open(Path(tmp) / (drive + '.log'), 'w+') as log:
                     process = subprocess.Popen(['ros2', 'run', 'controller_manager',
-                        'ros2_control_node', '--ros-args', '--params-file', str(path)],
+                        'ros2_control_node', '--ros-args', *files],
                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                     try:
                         began = time.monotonic()
                         wait_until(lambda: any(t > began and mode == drive for t, mode, _ in peer.frames),
                                    20, 'hardware ready')
                         spawn = subprocess.run(['ros2', 'run', 'controller_manager', 'spawner',
-                            'test_jtc', '--controller-manager-timeout', '15'],
+                            controller, '--controller-manager-timeout', '15'],
                             stdout=log, stderr=subprocess.STDOUT, timeout=25)
                         assert spawn.returncode == 0
                         action = ActionClient(peer.node, FollowJointTrajectory,
-                                              '/test_jtc/follow_joint_trajectory')
+                                              f'/{controller}/follow_joint_trajectory')
                         assert action.wait_for_server(timeout_sec=10)
                         states = []
                         subscription = peer.node.create_subscription(
-                            JointTrajectoryControllerState, '/test_jtc/controller_state',
+                            JointTrajectoryControllerState, f'/{controller}/controller_state',
                             states.append, 10)
                         stops = len(peer.stops)
                         cases = [(0., .012210, True), (0., -.036631, True),
                                  (0., .0999, True), (0., -.0999, True),
                                  (0., .1001, False), (0., -.1001, False),
-                                 (.0501, 0., False), (-.0501, 0., False),
+                                 (.0501, 0., drive == 'MIT'), (-.0501, 0., drive == 'MIT'),
                                  (.0499, 0., True), (-.0499, 0., True),
                                  (-.019476, 0., True), (.016078, -.056166, True)]
+                        if drive == 'MIT':
+                            cases += [(.0999, 0., True), (-.0999, 0., True),
+                                      (.1001, 0., False), (-.1001, 0., False)]
                         for position_bias, velocity_bias, success in cases:
                             def inject():
                                 peer.feedback_position_override = -.2 + position_bias
@@ -83,7 +90,7 @@ def main():
                             point = JointTrajectoryPoint()
                             point.positions = [-.2]
                             point.velocities = [0.]
-                            # Settle the injected 0.05 rad offset without violating the
+                            # Settle the injected offset without violating the
                             # independent simulated hardware velocity cap.
                             point.time_from_start.sec = 1
                             goal.trajectory.points = [point]

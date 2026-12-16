@@ -118,7 +118,7 @@ def test_bringup_profile_exports_separate_position_and_effort_interfaces():
                 joint.findall('command_interface')] == ['position', 'effort', 'velocity']
 
 
-def test_arm_arrival_criteria_use_003_rad_and_preserve_deadline_and_gripper_units():
+def test_arm_arrival_baseline_preserves_deadline_and_gripper_units():
     config = yaml.safe_load((PACKAGE_ROOT / 'config/arm_controllers.yaml').read_text())
     arm = config['arm_trajectory_controller']['ros__parameters']
     assert arm['constraints']['stopped_velocity_tolerance'] == 0.1
@@ -129,6 +129,33 @@ def test_arm_arrival_criteria_use_003_rad_and_preserve_deadline_and_gripper_unit
     gripper = config['gripper_trajectory_controller']['ros__parameters']
     assert gripper['constraints']['stopped_velocity_tolerance'] == 0.001
     assert gripper['constraints']['gripper_finger_left_joint']['goal'] == 0.001
+
+
+def test_mit_overlay_only_changes_the_six_arm_position_goals(tmp_path):
+    import importlib.util
+    import pytest
+    from launch import LaunchContext
+
+    path = PACKAGE_ROOT / 'launch/stm32h723_arm.launch.py'
+    spec = importlib.util.spec_from_file_location('arm_launch', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    context = LaunchContext()
+    base = PACKAGE_ROOT / 'config/arm_controllers.yaml'
+    for drive in ('legacy', 'POS_VEL'):
+        context.launch_configurations['trajectory_drive_mode'] = drive
+        assert module.controller_files(context, base) == [base]
+
+    context.launch_configurations['trajectory_drive_mode'] = 'MIT'
+    files = module.controller_files(context, base)
+    assert files == [base, base.with_name('arm_trajectory_mit.yaml')]
+    assert yaml.safe_load(files[1].read_text()) == {
+        'arm_trajectory_controller': {'ros__parameters': {'constraints': {
+            f'joint{i}': {'goal': 0.1} for i in range(1, 7)
+        }}}
+    }
+    with pytest.raises(FileNotFoundError, match='arm_trajectory_mit.yaml'):
+        module.controller_files(context, tmp_path / base.name)
 
 
 def test_bringup_controllers_claim_joints_1_to_6():
