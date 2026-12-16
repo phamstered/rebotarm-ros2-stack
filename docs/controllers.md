@@ -68,6 +68,19 @@ STM32H723 固件（rebotarm-executor）
 | `joint4_calibration_controller` | 自定义 | effort + 多 Trigger 服务 | 标定模式；与重力互斥 |
 | `vla_position_controller` | 自定义 | **仅** position · j1–6 | VLA scheme B；与 teleop/trajectory 互斥；可与重力并行 |
 
+### JTC 终点容差
+
+真机 `arm_trajectory_controller` 按每个关节的绝对误差核验到位。启动时，`stm32h723_arm.launch.py` 先加载 `arm_controllers.yaml`，仅在显式选择 MIT 轨迹时追加 `arm_trajectory_mit.yaml`。两套固定轨迹入口也使用这条加载路径。
+
+| 驱动 | joint1–joint6 位置误差 | 终点速度误差 | 允许的额外到位时间 |
+| --- | ---: | ---: | ---: |
+| MIT | 0.1 rad | 0.1 rad/s | 2 s |
+| POS_VEL 或 legacy | 0.05 rad | 0.1 rad/s | 2 s |
+
+夹爪的终点容差仍为 0.001 m 和 0.001 m/s。以上参数不改变路径限制、硬件回零、MoveIt 起点检查或桌面端的停稳条件。TCP 位姿目标还须单独满足位置误差 ≤ 5 mm、姿态误差 ≤ 0.02 rad。即使各关节都通过 JTC 判据，末端仍可能超差。
+
+变更需在安全退出原控制会话后重新启动相应模式才生效。可用 `ros2 param get /arm_trajectory_controller constraints.joint3.goal` 只读核对运行值。
+
 ### JTC 状态发布目标
 
 真实 `arm_controllers.yaml` 的 `arm_trajectory_controller` 与

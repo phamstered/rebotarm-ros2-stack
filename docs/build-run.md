@@ -201,6 +201,8 @@ ROS_DOMAIN_ID=226 python3 src/rebotarm_moveit_config/test/test_real_moveit_plann
 
 ## 真机轨迹速度前馈与启动连续性
 
+部署时同时更新 `stm32h723_arm.launch.py`、`arm_controllers.yaml` 和 `arm_trajectory_mit.yaml`。显式 MIT 轨迹的六轴终点位置容差为 0.1 rad，POS_VEL 与 legacy 仍为 0.05 rad。详见 [JTC 终点容差](./controllers#jtc-终点容差)。
+
 真机 arm profile 的 joint1–joint6 导出 position、effort、velocity 命令接口；启用夹爪时 `gripper_finger_left_joint` 同样导出这三类命令。`arm_trajectory_controller` 与 `gripper_trajectory_controller` 认领 position+velocity，重力控制器仍只认领 effort。JTC 插值速度仅在 TRACK 且该速度接口已认领时发到 STM32。Teleop、VLA 和夹爪 position 控制器不认领 velocity，前馈速度保持 0。velocity 接口停止或重新启动时清零残值，HOLD/RETURN/DISABLE 的目标速度恒为 0。旧 position+effort profile 仍兼容，速度只来自已认领的 velocity 接口。MIT 力矩按增益文件与电机逐轴上限中较小值转发。首次启动更新后的配置前核对固件是否支持 24.3/6.3 N·m 逐轴限幅及主动 HOLD 前馈，详见 [控制器](./controllers#mit-前馈力矩与主动-hold)。
 
 更新插件、xacro 和 arm_controllers.yaml 后，需要按既有安全停机流程重启控制栈并重新激活 JTC，仅编译不改变运行中的接口。不要在机械臂维持输出时直接替换/重启进程。与 Desk 的启动连续性门禁配对使用：参考与实测位置大静差会拒绝新点位，不伪造实际起点、不放宽碰撞/起点校验。当前增益与重力模型参数未自动改变；是否改善低速黏滑须用相同点位、负载和监控采集复核。

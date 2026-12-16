@@ -1,0 +1,10 @@
+# Load after arm_controllers.yaml for managed MIT trajectories only.
+arm_trajectory_controller:
+  ros__parameters:
+    constraints:
+      joint1: {goal: 0.1}
+      joint2: {goal: 0.1}
+      joint3: {goal: 0.1}
+      joint4: {goal: 0.1}
+      joint5: {goal: 0.1}
+      joint6: {goal: 0.1}

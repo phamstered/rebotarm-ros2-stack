@@ -1,6 +1,7 @@
-from launch import LaunchDescription
 import math
+from pathlib import Path
 
+from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import (
@@ -32,6 +33,16 @@ def validate_trajectory_drive(context):
     if not math.isfinite(speed) or speed <= 0:
         raise ValueError('POS_VEL speed limit must be finite and positive (motor rad/s)')
     return []
+
+
+def controller_files(context, base):
+    # ROS loads these files in order, including for controllers spawned later.
+    if LaunchConfiguration('trajectory_drive_mode').perform(context) != 'MIT':
+        return [base]
+    overlay = base.with_name('arm_trajectory_mit.yaml')
+    if not overlay.is_file():
+        raise FileNotFoundError(f'Missing MIT trajectory parameters: {overlay}')
+    return [base, overlay]
 
 
 def generate_launch_description():
@@ -111,6 +122,19 @@ def generate_launch_description():
         ]), value_type=str)
     }
 
+    def normal_manager(context):
+        base = Path(controllers_file.perform(context))
+        return [Node(
+            package='controller_manager',
+            executable='ros2_control_node',
+            parameters=[
+                robot_description,
+                *controller_files(context, base),
+                {'use_sim_time': use_sim_time},
+            ],
+            output='screen',
+        )]
+
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('trajectory_profile', default_value='custom',
@@ -161,17 +185,7 @@ def generate_launch_description():
             'pos_vel_velocity_limit', default_value='0.2',
             description='Positive motor-side POS_VEL speed cap in rad/s, including gripper motor.'),
         OpaqueFunction(function=validate_trajectory_drive),
-        Node(
-            package='controller_manager',
-            executable='ros2_control_node',
-            parameters=[
-                robot_description,
-                controllers_file,
-                {'use_sim_time': use_sim_time},
-            ],
-            output='screen',
-            condition=normal_control,
-        ),
+        OpaqueFunction(function=normal_manager, condition=normal_control),
         Node(
             package='controller_manager',
             executable='ros2_control_node',

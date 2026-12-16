@@ -12,7 +12,7 @@ import time
 import smoke_managed_trajectory as fixture
 from controller_manager_msgs.srv import ListControllers
 from control_msgs.action import FollowJointTrajectory
-from rcl_interfaces.srv import SetParameters
+from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.action import ActionClient
 from rclpy.parameter import Parameter
 from trajectory_msgs.msg import JointTrajectoryPoint
@@ -20,6 +20,23 @@ import rclpy
 
 fixture.ROOT = '/stm32'
 fixture.MASK = 127
+
+
+def check_arm_constraints(peer, drive):
+    """Read the configured JTC, including the launch-time parameter file order."""
+    names = [f'constraints.joint{i}.goal' for i in range(1, 7)]
+    names += ['constraints.stopped_velocity_tolerance', 'constraints.goal_time']
+    client = peer.node.create_client(GetParameters, '/arm_trajectory_controller/get_parameters')
+    try:
+        assert client.wait_for_service(timeout_sec=5)
+        reply = fixture.result(client.call_async(GetParameters.Request(names=names)))
+        values = [v.double_value for v in reply.values]
+        expected = [0.1 if drive == 'MIT' else 0.05] * 6 + [0.1, 2.0]
+        assert values == expected, (drive, values, expected)
+        print(f'PASS {drive} joint1–6 goal={values[0]} rad, '
+              f'velocity={values[6]} rad/s, deadline={values[7]} s', flush=True)
+    finally:
+        peer.node.destroy_client(client)
 
 
 def check_mit_hold(peer, track, service):
@@ -95,6 +112,7 @@ def main():
                     response = fixture.result(client.call_async(ListControllers.Request()), 4)
                     return {c.name for c in response.controller if c.state == 'active'} == expected
                 fixture.wait_until(ready, 35, profile + ' active controllers')
+                check_arm_constraints(peer, drive)
                 runtime = json.loads(peer.trigger('trajectory_drive_status'))
                 assert runtime['ready'] and runtime['drive_mode'] == drive and not runtime['motion_inhibited']
                 action = ActionClient(peer.node, FollowJointTrajectory,
