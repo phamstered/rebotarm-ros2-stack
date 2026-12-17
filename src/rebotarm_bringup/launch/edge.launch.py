@@ -76,7 +76,8 @@ def generate_launch_description():
         DeclareLaunchArgument('camera', default_value='false', choices=['true', 'false'],
                               description='Start Gemini 305 only if not already running.'),
         DeclareLaunchArgument('serial_no', default_value=''),
-        DeclareLaunchArgument('gemini_profile', default_value='full', choices=['full', 'preview']),
+        DeclareLaunchArgument('gemini_profile', default_value='full',
+                              choices=['full', 'preview', 'realtime']),
         DeclareLaunchArgument('gemini_fps', default_value='30', choices=['30', '15']),
         OpaqueFunction(function=start),
     ])

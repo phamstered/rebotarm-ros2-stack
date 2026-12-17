@@ -64,10 +64,12 @@ colcon build --packages-select microros_stm32h723_bridge
 
 ```bash
 # 终端 1 · 左腕
-ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_profile:=preview
+ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_profile:=realtime
 # 终端 2 · 外置
 ros2 launch rebotarm_gazebo external_d435i.launch.py
 ```
+
+双机示例使用腕部 `realtime` 档（640×480、30 fps）。也可改用 `preview`（848×530）或默认的 `full`（1280×800）。切换后请重新读取腕部 `CameraInfo`。
 
 | 相机 | Topic 前缀 | 彩色与对齐深度的光学帧 |
 |---|---|---|

@@ -57,7 +57,9 @@ def generate_launch_description():
         DeclareLaunchArgument('serial_no', default_value='', description='Camera serial number'),
         DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30'],
                               description='Gemini 305 synchronized color and depth capture rate'),
-        DeclareLaunchArgument('gemini_profile', default_value='full', choices=['full', 'preview'],
-                              description='Gemini 305 full 1280x800 or preview 848x530 (30 fps only)'),
+        DeclareLaunchArgument('gemini_profile', default_value='full',
+                              choices=['full', 'preview', 'realtime'],
+                              description='Gemini 305 full 1280x800 (15/30 fps), preview 848x530 '
+                                          'or realtime 640x480 (30 fps only)'),
         OpaqueFunction(function=launch_camera),
     ])
