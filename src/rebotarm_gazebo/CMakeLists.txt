@@ -21,6 +21,10 @@ if(BUILD_TESTING)
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_left_wrist_camera_launch.py
   )
   add_test(
+    NAME external_d435i_launch
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_external_d435i_launch.py
+  )
+  add_test(
     NAME gemini_handeye
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_gemini_handeye.py
   )
