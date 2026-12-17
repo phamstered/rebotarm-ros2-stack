@@ -86,6 +86,19 @@ ros2 launch realsense2_camera rs_launch.py \
   publish_tf:=true wait_for_device_timeout:=8.0
 ```
 
+### Robot View 的 D435i 辅助画面
+
+`external_d435i.launch.py` 同时拉起 `/cameras/external/d435i_preview`。此节点通过 `/cameras/external/d435i/color/preview` 提供 320×240 的 RGB 预览，供 AI 模式的「多画面」使用。使用系统 Python 的 `python3-numpy`、`rclpy` 与 `sensor_msgs`。直接运行上面的原厂命令只会启动相机驱动。
+
+预览采用 `sensor_msgs/msg/Image` 和 `BEST_EFFORT + VOLATILE + KeepLast(1)`。有预览订阅者时才订阅外置彩色原图。每个周期只读取最新图像，最高 15 Hz，保留采集时间戳和光学帧。来源不是 D435i 彩色光学帧、源图达到 500 ms、尺寸或编码不符合配置时跳过。无预览订阅者时释放原图订阅。
+
+该图像只供观察，标定和数据采集继续使用 640×480 原图及对应 CameraInfo。不要直接将原图内参应用于缩小图。升级后需重新启动外置 D435i 的 launch。腕部相机无需重启。
+
+```bash
+ros2 topic info -v /cameras/external/d435i/color/preview
+ros2 topic hz /cameras/external/d435i/color/preview
+```
+
 **外参边界**　D435i 只发布以 `d435i_link` 为根的相机内部变换。眼在手外标定前不发布 `base_link → d435i_link`，也不连接到 `camera_link` 或 `link6`。共用 `/tf_static` 时两台相机的子帧名称各自独立。标定完成前可以读取图像和内参，不能直接将它的点云用于基座坐标下的定位。
 
 以下检查应在每个数据话题上看到唯一的对应发布者。对齐深度的 `frame_id` 应与表中的光学帧一致。
