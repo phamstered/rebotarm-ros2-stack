@@ -196,8 +196,11 @@ or `--profile=trajectory_pos_vel --pos-vel-speed=0.2` with the same support/clea
 These select `trajectory_mit.launch.py` (JTC + gravity) and `trajectory_pos_vel.launch.py`
 (JTC without active effort), respectively. Conflicting drive/gravity arguments are rejected.
 The arm JTC accepts a final position error of 0.1 rad per joint for managed MIT
-and 0.05 rad for POS_VEL. The desktop still verifies TCP position and orientation
-independently. See [controller parameters](docs/controllers.md#jtc-终点容差).
+and 0.05 rad for POS_VEL. The desktop Bridge checks the planned TCP pose before
+execution. For [manual MIT arm moves in Robot View](docs/controllers.md#robot-view-的-tcp-复核),
+the updated desktop and Bridge can report measured TCP deviations as diagnostics
+after successful execution and a verified stop. Check the reported error before
+assuming the tool reached its target.
 Existing firmware admission, feedback freshness, ownership and stationary switching checks still apply.
 The hardware normalizes only initial measured seeds within 0.01 rad of arm limits or 0.2 mm
 of calibrated prismatic gripper limits to the nearest legal boundary. Feedback is not altered;
