@@ -6,6 +6,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -55,7 +56,9 @@ def launch_camera(context):
     )
     # Keep parent camera parameters (including tf_prefix and config_file) out
     # of rs_launch.py, and its defaults out of any sibling wrist driver.
-    return [GroupAction(scoped=True, forwarding=False, actions=[camera])]
+    preview = Node(package='rebotarm_gazebo', executable='d435i_preview.py',
+                   namespace='cameras/external', name='d435i_preview', output='screen')
+    return [GroupAction(scoped=True, forwarding=False, actions=[camera, preview])]
 
 
 def generate_launch_description():

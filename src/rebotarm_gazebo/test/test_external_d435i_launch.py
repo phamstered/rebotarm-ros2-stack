@@ -21,7 +21,7 @@ class ExternalCameraTest(unittest.TestCase):
         module.body = [node for node in module.body if isinstance(node, ast.FunctionDef)]
         self.scope = {
             'Path': Path, 'LaunchDescription': list, 'LaunchConfiguration': Config,
-            'OpaqueFunction': lambda function: function, 'GroupAction': dict,
+            'OpaqueFunction': lambda function: function, 'GroupAction': dict, 'Node': dict,
             'DeclareLaunchArgument': lambda name, **kwargs: (name, kwargs),
             'IncludeLaunchDescription': lambda source, launch_arguments: (source, dict(launch_arguments)),
             'FindPackageShare': lambda name: name, 'PathJoinSubstitution': '/'.join,
@@ -39,7 +39,10 @@ class ExternalCameraTest(unittest.TestCase):
             group, = launch(context)
             self.assertTrue(group['scoped'])
             self.assertFalse(group['forwarding'])
-            (source, args), = group['actions']
+            (source, args), preview = group['actions']
+            self.assertEqual(preview['executable'], 'd435i_preview.py')
+            self.assertEqual(preview['namespace'], 'cameras/external')
+            self.assertEqual(preview['name'], 'd435i_preview')
             self.assertEqual(source, 'realsense2_camera/launch/rs_launch.py')
             self.assertEqual(args['camera_namespace'] + '/' + args['camera_name'],
                              'cameras/external/d435i')
