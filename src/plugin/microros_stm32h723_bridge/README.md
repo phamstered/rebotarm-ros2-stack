@@ -242,10 +242,21 @@ For `trajectory_drive_mode:=MIT`, `stm32h723_arm.launch.py` loads
 `arm_trajectory_mit.yaml` last to set only the six position goals to **0.1 rad**.
 POS_VEL and legacy sessions retain the baseline. The goal deadline remains
 **2 s**. This change affects endpoint acceptance only. It does not improve
-physical accuracy or change command speed caps. Desktop TCP goals still require
-position error ≤ 5 mm and orientation error ≤ 0.02 rad.
-The desktop Motion stationary gate remains independent and stricter (0.05 rad/s
-for 200 ms); JTC success alone does not release the motion task before this check.
+physical accuracy or change command speed caps. The desktop Bridge still checks
+the planned TCP endpoint before execution (position error ≤ 5 mm and orientation
+error ≤ 0.02 rad) and validates planned jog increments.
+
+With the [paired desktop and Bridge update](https://github.com/phamstered/rebotarm-debug-desk/pull/441),
+Robot View can start another plan from the measured joints after a manual TCP
+move or arm jog without a gripper target. This requires the same verified
+managed MIT session at admission and completion, successful MoveIt execution
+and fresh feedback confirming a stop for 200 ms (each arm joint ≤ 0.03 rad/s
+in absolute speed). The separate pre-move speed check uses 0.05 rad/s.
+When `tcp_arrival.diagnostic_only` is true, measured pose and jog errors are
+diagnostic. Completion does not guarantee accurate tool placement. POS_VEL,
+legacy clients or drives, combined TCP and gripper goals, and automated picking
+retain their existing checks.
+
 A successful MoveIt plan can still fail execution with `CONTROL_FAILED` when JTC
 reports `GOAL_TOLERANCE_VIOLATED`. The recorded joint1 HOME errors of 0.016078 rad
 and -0.056166 rad/s fall inside both profiles' JTC endpoint criteria.

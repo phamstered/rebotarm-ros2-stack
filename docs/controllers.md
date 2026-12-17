@@ -77,9 +77,23 @@ STM32H723 固件（rebotarm-executor）
 | MIT | 0.1 rad | 0.1 rad/s | 2 s |
 | POS_VEL 或 legacy | 0.05 rad | 0.1 rad/s | 2 s |
 
-夹爪的终点容差仍为 0.001 m 和 0.001 m/s。以上参数不改变路径限制、硬件回零、MoveIt 起点检查或桌面端的停稳条件。TCP 位姿目标还须单独满足位置误差 ≤ 5 mm、姿态误差 ≤ 0.02 rad。即使各关节都通过 JTC 判据，末端仍可能超差。
+夹爪的终点容差仍为 0.001 m 和 0.001 m/s。以上参数不改变路径限制、硬件回零、MoveIt 起点检查或桌面端的停稳条件。即使各关节都通过 JTC 判据，末端仍可能超差。
 
 变更需在安全退出原控制会话后重新启动相应模式才生效。可用 `ros2 param get /arm_trajectory_controller constraints.joint3.goal` 只读核对运行值。
+
+### Robot View 的 TCP 复核
+
+执行前，Bridge 仍通过正向运动学核对计划终点。TCP 位置误差须 ≤ 5 mm，姿态误差须 ≤ 0.02 rad。点动还须满足计划增量限制。
+
+更新[配套桌面端和 Bridge](https://github.com/phamstered/rebotarm-debug-desk/pull/441)（该版 Bridge 构建号 `5308345610a8`）后，Robot View 的独立手动 TCP 目标和机械臂点动可从停稳后的实测位置继续规划。只有同时满足以下条件，实测位姿和点动增量超差才仅作诊断，不会单独触发 HOLD。
+
+- 请求标记 `tcp_context` 为 `robot_view`，且不带夹爪目标。
+- 受理与停稳时均核验为同一受管 MIT 会话。
+- MoveIt 执行成功，新鲜反馈显示六轴速度绝对值连续 200 ms 均 ≤ 0.03 rad/s。启动检查使用的 0.05 rad/s 与此不同。
+
+此时终态的 `tcp_arrival.diagnostic_only` 为 `true`。执行完成不代表末端精确到位，请查看 Robot View 左上角的实测偏差。
+
+POS_VEL、旧版客户端或驱动、带夹爪的 TCP 目标及自动抓取仍按原规则核验。JTC 拒绝、MoveIt 执行失败和停稳未确认都不能按成功处理。
 
 ### JTC 状态发布目标
 
