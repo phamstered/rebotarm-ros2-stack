@@ -58,13 +58,52 @@ colcon build --packages-select microros_stm32h723_bridge
 - URDF 中 `package://` 需替换为绝对路径（`scripts/prepare_urdf.py`）
 - `base_link` 通过 world fixed joint 固定在世界原点
 
-左腕相机（需要 RealSense 与已构建的 `rebotarm_gazebo`）：
+## 眼在手外 D435i 与腕部 Gemini 305 {#dual-camera}
+
+在 Jetson 安装 Humble 的 `realsense2_camera` 和 [Gemini 305 驱动](gemini305-camera.md)。从工作区根目录运行 `colcon build --symlink-install --packages-select rebotarm_gazebo`，在两个终端分别加载 `source /opt/ros/humble/setup.bash` 和 `source install/setup.bash`，然后各执行一条命令。已启动的相机无需重复启动。
 
 ```bash
-ros2 launch rebotarm_gazebo left_wrist_camera.launch.py
+# 终端 1 · 左腕
+ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_profile:=preview
+# 终端 2 · 外置
+ros2 launch rebotarm_gazebo external_d435i.launch.py
 ```
 
-Gemini 305 的独立 URDF 挂载及 2026-12-09 标定记录见 [相机文档](gemini305-camera.md)。以下 RealSense 路径固定 `camera_namespace=cameras/left_arm`、`camera_name=wrist`，开启彩色、深度、对齐深度和帧同步。Topic 前缀为 `/cameras/left_arm/wrist/`。`camera_link → left_arm/wrist_link` 的零位姿静态 TF 把 RealSense 光学帧接到 URDF 手眼外参。`link6 → camera_link` 使用 2026-09-12 标定四元数 `xyzw=[0.598366, 0.00397963, 0.801167, 0.00856162]`。真机动态 TF 来自 20 Hz 的 `/robot_feedback/tf_joint_states`，不是未配置硬件时可能冻结的 `/joint_states`。
+| 相机 | Topic 前缀 | 彩色与对齐深度的光学帧 |
+|---|---|---|
+| Gemini 305 | `/cameras/left_arm/wrist` | `gemini305_left_wrist_color_optical_frame` |
+| D435i | `/cameras/external/d435i` | `d435i_color_optical_frame` |
+
+两路分别提供 `color/image_raw`、`color/camera_info`、`aligned_depth_to_color/image_raw` 和 `aligned_depth_to_color/camera_info`。双机时腕部入口必须明确指定 `camera_backend:=gemini305`。若另接多台 D435i，外置入口要求用 `serial_no:=设备序列号` 指定一台，保留开头的零。多个实例不能共用同一个外置名称。
+
+外置入口调用 [RealSense ROS 驱动](https://github.com/realsenseai/realsense-ros) 的 `rs_launch.py`，限定型号为 D435I。它在独立作用域中固定节点和帧名，启用单机彩色与深度同步、深度对齐及相机内部 TF。默认两路流均为 640×480、30 fps，带宽不足时可加 `fps:=15`。同步只作用于单台相机。以下为同等核心参数的原厂命令，和外置入口二选一。直接调用时由操作者确保只选中一台相机，指定纯数字序列号时使用 `serial_no:=_设备序列号`。
+
+```bash
+ros2 launch realsense2_camera rs_launch.py \
+  camera_namespace:=cameras/external camera_name:=d435i device_type:=D435I \
+  rgb_camera.color_profile:=640x480x30 depth_module.depth_profile:=640x480x30 \
+  enable_color:=true enable_depth:=true enable_sync:=true align_depth.enable:=true \
+  publish_tf:=true wait_for_device_timeout:=8.0
+```
+
+**外参边界**　D435i 只发布以 `d435i_link` 为根的相机内部变换。眼在手外标定前不发布 `base_link → d435i_link`，也不连接到 `camera_link` 或 `link6`。共用 `/tf_static` 时两台相机的子帧名称各自独立。标定完成前可以读取图像和内参，不能直接将它的点云用于基座坐标下的定位。
+
+以下检查应在每个数据话题上看到唯一的对应发布者。对齐深度的 `frame_id` 应与表中的光学帧一致。
+
+```bash
+for prefix in /cameras/left_arm/wrist /cameras/external/d435i; do
+  for stream in color aligned_depth_to_color; do
+    ros2 topic info -v "$prefix/$stream/image_raw"
+    ros2 topic info -v "$prefix/$stream/camera_info"
+  done
+  ros2 topic echo "$prefix/aligned_depth_to_color/image_raw" sensor_msgs/msg/Image \
+    --once --qos-reliability best_effort --field header
+done
+```
+
+### 旧款 RealSense 腕部配置
+
+Gemini 305 的独立 URDF 挂载及 2026-12-09 标定记录见 [相机文档](gemini305-camera.md)。仅在 RealSense 实际安装于左腕时使用 `left_wrist_camera.launch.py camera_backend:=realsense`。该路径固定 `camera_namespace=cameras/left_arm`、`camera_name=wrist`，开启彩色、深度、对齐深度和帧同步。Topic 前缀为 `/cameras/left_arm/wrist/`。`camera_link → left_arm/wrist_link` 的零位姿静态 TF 把 RealSense 光学帧接到 URDF 手眼外参。`link6 → camera_link` 使用 2026-09-12 标定四元数 `xyzw=[0.598366, 0.00397963, 0.801167, 0.00856162]`。真机动态 TF 来自 20 Hz 的 `/robot_feedback/tf_joint_states`，不是未配置硬件时可能冻结的 `/joint_states`。
 
 ## 场景：主从跟随（应用层）
 

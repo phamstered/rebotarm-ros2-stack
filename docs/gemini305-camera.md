@@ -14,10 +14,10 @@ sudo udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor
 source /opt/ros/humble/setup.bash
 colcon build --packages-select rebotarm_gazebo --symlink-install
 source install/setup.bash
-ros2 launch rebotarm_gazebo left_wrist_camera.launch.py
+ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305
 ```
 
-启动入口默认 `camera_backend:=auto`：USB `2bc5:0840` 选择 Gemini 305；无 Orbbec 时保留 RealSense 路径。检测到不支持的 Orbbec 产品或两厂商设备同时出现时拒绝猜测；可明确指定 `camera_backend:=gemini305` 或 `realsense`，以及 `serial_no:=...`。旧桌面端的一键 RealSense 入口仍调用此相机启动文件，所以能启动 Gemini 305，界面名称暂未改名。相机启动不加载或切换电机控制器。
+启动入口默认 `camera_backend:=auto`：USB `2bc5:0840` 选择 Gemini 305；无 Orbbec 时保留 RealSense 路径。检测到不支持的 Orbbec 产品或两厂商设备同时出现时拒绝猜测；可明确指定 `camera_backend:=gemini305` 或 `realsense`，以及 `serial_no:=...`。外置 D435i 使用[独立启动入口](build-run.md#dual-camera)。旧桌面端的 RealSense 重启会误停腕部相机，双机时请使用新版的独立相机按钮或分开执行两条启动命令。相机启动不加载或切换电机控制器。
 
 替换前停止原相机的 launch 进程，避免两个发布者占据同名 Topic；不要批量终止机器人节点。驱动日志可沿用桌面端的 `~/.cache/robot-console/arm-realsense.log`，此文件名不代表实际驱动厂商。
 
