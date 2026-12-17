@@ -20,7 +20,7 @@ The [headless Runtime](docs/runtime.md) runs perception, task admission, motion 
 
 左腕使用 Gemini 305，固定在工作区的 RealSense D435i 使用[独立的眼在手外启动入口](docs/build-run.md#dual-camera)。两台相机接入时显式选择腕部后端，外置相机不复用腕部外参。D435i 启动入口另提供按需的 `/cameras/external/d435i/color/preview` 彩色预览，用于 AI 多画面辅助观察。
 
-左腕相机入口现支持自动识别 Orbbec Gemini 305，并保持现有 RGBD Topic。安装、重启与新手眼标定配置见 [Gemini 305 相机](docs/gemini305-camera.md)。更换相机后不复用 RealSense 外参。 Gemini 305 已保存 2026-12-09 的 30 点标定，URDF 使用独立的 `link6 → gemini305_left_wrist_link` 挂载；复验最大偏差 2.654 mm / 0.776°。
+左腕相机入口支持自动识别 Orbbec Gemini 305，保持现有 RGBD Topic。双机预览可加 `gemini_profile:=realtime` 使用 640×480、30 fps。手眼标定建议保留默认的 `full` 档。安装、重启与新手眼标定配置见 [Gemini 305 相机](docs/gemini305-camera.md)。更换相机后不复用 RealSense 外参。 Gemini 305 已保存 2026-12-09 的 30 点标定，URDF 使用独立的 `link6 → gemini305_left_wrist_link` 挂载；复验最大偏差 2.654 mm / 0.776°。
 
 ## 相关仓库 / 职责
 

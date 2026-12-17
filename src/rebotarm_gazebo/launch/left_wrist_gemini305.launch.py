@@ -10,8 +10,13 @@ from launch_ros.parameter_descriptions import ParameterValue
 def launch_camera(context):
     fps = int(LaunchConfiguration('gemini_fps').perform(context))
     profile = LaunchConfiguration('gemini_profile').perform(context)
-    if profile == 'preview' and fps != 30:
-        raise ValueError('Gemini 305 preview uses 848x530 YUYV at 30 fps only. '
+    width, height = {
+        'full': (1280, 800),
+        'preview': (848, 530),
+        'realtime': (640, 480),
+    }[profile]
+    if profile != 'full' and fps != 30:
+        raise ValueError(f'Gemini 305 {profile} uses {width}x{height} YUYV at 30 fps only. '
                          'Set gemini_fps:=30 or use gemini_profile:=full for 15 fps.')
     return [
         Node(
@@ -43,8 +48,9 @@ def launch_camera(context):
                 'depth_qos': 'sensor_data',
                 'color_camera_info_qos': 'default',
                 'depth_camera_info_qos': 'default',
-                'color_width': 1280 if profile == 'full' else 848,
-                'color_height': 800 if profile == 'full' else 530,
+                'color_frame_queue_max_frames': 1,
+                'color_width': width,
+                'color_height': height,
                 'color_fps': fps,
                 # USB transport only. The ROS color image is still decoded RGB.
                 'color_format': 'YUYV' if fps == 30 else 'MJPG',
@@ -67,8 +73,10 @@ def generate_launch_description():
         DeclareLaunchArgument('serial_no', default_value=''),
         DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30'],
                               description='Synchronized color and depth capture rate'),
-        DeclareLaunchArgument('gemini_profile', default_value='full', choices=['full', 'preview'],
-                              description='Gemini 305 full 1280x800 or preview 848x530 (30 fps only)'),
+        DeclareLaunchArgument('gemini_profile', default_value='full',
+                              choices=['full', 'preview', 'realtime'],
+                              description='Gemini 305 full 1280x800 (15/30 fps), preview 848x530 '
+                                          'or realtime 640x480 (30 fps only)'),
         LogInfo(msg='Gemini 305: 2026-12-09 hand-eye mount is provided by the robot URDF. Driver publishes body-to-optical TF only. Recalibrate after remounting.'),
         OpaqueFunction(function=launch_camera),
     ])

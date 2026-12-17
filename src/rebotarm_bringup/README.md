@@ -23,7 +23,7 @@ publishers before enabling either flag to avoid duplicate TF or USB ownership.
 | `perception` | `true` | Set false to use an existing perception node. |
 | `state_only` | `false` | Start read-only STM32 feedback, robot description and TF. Requires the robot description packages and a running micro-ROS Agent. |
 | `camera` | `false` | Start the Gemini 305 wrist driver. Requires `rebotarm_gazebo` launch files and `orbbec_camera`. |
-| `serial_no`, `gemini_profile`, `gemini_fps` | empty, `full`, `30` | Forward camera options. The `preview` profile requires 30 fps. |
+| `serial_no`, `gemini_profile`, `gemini_fps` | empty, `full`, `30` | Forward camera options. Use `full` (1280×800) at 15 or 30 fps. Both `preview` (848×530) and `realtime` (640×480) require 30 fps. |
 | `profile` | `observe` | Other profiles are `motion` and `calibration`. Choosing a profile never submits a task or activates a controller. |
 | `visual_pick_config` | package default | Absolute path shared by local perception and Runtime. |
 | `object_detection_config` | package default | Absolute path for the local detector. |

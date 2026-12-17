@@ -43,19 +43,22 @@ Gemini 的 frame 前缀为 `gemini305_left_wrist`，独立于旧 RealSense。驱
 | `full` | 1280×800 | 30 | YUYV |
 | `full` | 1280×800 | 15 | MJPG |
 | `preview` | 848×530 | 30 | YUYV |
+| `realtime` | 640×480 | 30 | YUYV |
 
-若点云预览出现帧龄增长或传输压力，可选择 `preview`。两种分辨率均为 16∶10，轻量档每帧像素数约为全尺寸的 44%。先停止原相机进程，再从以下两条命令中选一条启动。
+双机并发时若腕部画面延迟较大，可以选择 `realtime`。它直接采集 640×480 的彩色和深度图像，保留彩色去畸变、同步、软件对齐和全局时间戳。与 `preview` 相比，需要处理的彩色像素减少约 32%。按 30 fps 计算，ROS 原始 RGB 和对齐深度的合计像素数据量从 67.4 MB/s 降至 46.1 MB/s，不含传输开销。需要保留 16∶10 画幅时可选 `preview` 或 `full`。
+
+先停掉原腕部相机的 launch，再从以下两条命令中选一条启动。
 
 ```bash
-ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_profile:=preview
-ros2 launch rebotarm_gazebo left_wrist_gemini305.launch.py gemini_profile:=preview
+ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_profile:=realtime
+ros2 launch rebotarm_gazebo left_wrist_gemini305.launch.py gemini_profile:=realtime
 ```
 
-轻量档只支持 30 fps。若同时设置 `gemini_fps:=15`，启动会在创建驱动节点前报错。需要 15 fps 时使用 `gemini_profile:=full gemini_fps:=15`。省略两个参数可恢复默认配置。通用入口仅向 Gemini 后端传递这两个参数。
+`preview` 和 `realtime` 只支持 30 fps。若同时设置 `gemini_fps:=15`，启动会在创建驱动节点前报错。需要 15 fps 时使用 `gemini_profile:=full gemini_fps:=15`。省略两个参数可恢复默认配置。通用入口仅向 Gemini 后端传递这两个参数。
 
 **切换分辨率后请重新订阅并核对内参。** 检查新发布的 RGB、对齐深度及各自 `CameraInfo` 的宽高，按当前档位读取 K 和 D。宽高比相同也不能跨档使用内参或把两种分辨率的样本混入同一次手眼标定。手眼标定建议使用 `full`，切换档位后如需重新标定，应新建数据集并独立复验。启动参数不修改 URDF 挂载外参。
 
-各档使用 Linux V4L2 后端，ROS 端均发布校正后的 RGB 图像。从 LibUVC 迁移到 V4L2 时，先停止旧相机进程，再用 `lsusb -t` 和 `v4l2-ctl --list-devices` 核对该 Gemini 的深度和彩色视频接口已绑定 `uvcvideo`。驱动日志提示 `No v4l device found for port` 时，可在旧相机进程退出后单独重连 Gemini 的 USB，再启动相机。
+各档使用 Linux V4L2 后端，ROS 端均发布校正后的 RGB 图像。驱动的彩色帧队列上限显式设为 1（`color_frame_queue_max_frames`）。这一设置只约束该队列，SDK 内部处理、CPU 调度和 DDS 传输仍可能引入延迟。从 LibUVC 迁移到 V4L2 时，先停止旧相机进程，再用 `lsusb -t` 和 `v4l2-ctl --list-devices` 核对该 Gemini 的深度和彩色视频接口已绑定 `uvcvideo`。驱动日志提示 `No v4l device found for port` 时，可在旧相机进程退出后单独重连 Gemini 的 USB，再启动相机。
 
 在 Jetson 分别测量 `/cameras/left_arm/wrist/color/image_raw` 与 `/cameras/left_arm/wrist/aligned_depth_to_color/image_raw` 的实际发布频率。桌面点云预览有独立的帧率配置，检测开启时另受检测处理频率限制。
 

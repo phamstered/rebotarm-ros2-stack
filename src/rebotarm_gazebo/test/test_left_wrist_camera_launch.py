@@ -108,7 +108,8 @@ class GeminiCameraLaunchTests(unittest.TestCase):
         gemini = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()
         for source in (LAUNCH_FILE.read_text(), gemini):
             self.assertIn("DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30']", source)
-            self.assertIn("DeclareLaunchArgument('gemini_profile', default_value='full', choices=['full', 'preview']", source)
+            self.assertIn("DeclareLaunchArgument('gemini_profile', default_value='full'", source)
+            self.assertIn("choices=['full', 'preview', 'realtime']", source)
         self.assertIn("if backend == 'gemini305':\n        arguments['gemini_fps']", LAUNCH_FILE.read_text())
         self.assertIn('launch_arguments=arguments.items()', LAUNCH_FILE.read_text())
 
@@ -131,11 +132,12 @@ class GeminiCameraLaunchTests(unittest.TestCase):
 
     def test_entry_forwards_profile_only_to_gemini(self):
         for backend in ('gemini305', 'realsense'):
-            with self.subTest(backend=backend):
-                config = dict(serial_no='123', gemini_profile='preview', gemini_fps='30')
-                _, (path, args) = self.launch(LAUNCH_FILE, dict(config, camera_backend=backend))
-                self.assertEqual(Path(path).name, f'left_wrist_{backend}.launch.py')
-                self.assertEqual(args, config if backend == 'gemini305' else {'serial_no': '123'})
+            for profile in ('preview', 'realtime'):
+                with self.subTest(backend=backend, profile=profile):
+                    config = dict(serial_no='123', gemini_profile=profile, gemini_fps='30')
+                    _, (path, args) = self.launch(LAUNCH_FILE, dict(config, camera_backend=backend))
+                    self.assertEqual(Path(path).name, f'left_wrist_{backend}.launch.py')
+                    self.assertEqual(args, config if backend == 'gemini305' else {'serial_no': '123'})
 
     def test_gemini_selects_matching_usb_profiles(self):
         source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
@@ -143,6 +145,7 @@ class GeminiCameraLaunchTests(unittest.TestCase):
             ('full', 30, 'YUYV', (1280, 800)),
             ('full', 15, 'MJPG', (1280, 800)),
             ('preview', 30, 'YUYV', (848, 530)),
+            ('realtime', 30, 'YUYV', (640, 480)),
         ]:
             with self.subTest(profile=profile, fps=fps):
                 node, = self.launch(source, {'gemini_profile': profile, 'gemini_fps': str(fps)})
@@ -153,11 +156,21 @@ class GeminiCameraLaunchTests(unittest.TestCase):
                 self.assertEqual(parameters['depth_fps'], fps)
                 self.assertEqual(parameters['color_format'], usb_format)
                 self.assertEqual(parameters['uvc_backend'], 'v4l2')
+                self.assertEqual(parameters['color_frame_queue_max_frames'], 1)
+                self.assertTrue(parameters['enable_frame_sync'])
+                self.assertTrue(parameters['enable_color_undistortion'])
+                self.assertTrue(parameters['depth_registration'])
+                self.assertEqual(parameters['align_mode'], 'SW')
+                self.assertEqual(parameters['align_target_stream'], 'COLOR')
+                self.assertEqual(parameters['frame_aggregate_mode'], 'full_frame')
+                self.assertEqual(parameters['time_domain'], 'global')
 
-    def test_preview_rejects_15_fps_before_creating_a_camera_node(self):
+    def test_preview_profiles_reject_15_fps_before_creating_a_camera_node(self):
         source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
-        with self.assertRaisesRegex(ValueError, r'preview.*848x530.*gemini_fps:=30'):
-            self.launch(source, {'gemini_profile': 'preview', 'gemini_fps': '15'})
+        for profile, size in [('preview', '848x530'), ('realtime', '640x480')]:
+            with self.subTest(profile=profile), self.assertRaisesRegex(
+                    ValueError, f'{profile}.*{size}.*gemini_fps:=30'):
+                self.launch(source, {'gemini_profile': profile, 'gemini_fps': '15'})
 
     def test_gemini_uses_registered_depth_and_unique_frames(self):
         source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()
@@ -165,8 +178,6 @@ class GeminiCameraLaunchTests(unittest.TestCase):
         for value in ["namespace='cameras/left_arm/wrist'", "'depth_registration': True",
                       "'enable_frame_sync': True", "'enable_color_undistortion': True", "'time_domain': 'global'",
                       "'camera_name': 'gemini305_left_wrist'",
-                      "'color_width': 1280", "'color_height': 800",
-                      "'depth_width': 640", "'depth_height': 480",
                       "('depth/image_raw', 'aligned_depth_to_color/image_raw')",
                       "('depth/camera_info', 'aligned_depth_to_color/camera_info')"]:
             self.assertIn(value, source)
