@@ -30,12 +30,16 @@ class ExternalCameraTest(unittest.TestCase):
         exec(compile(module, str(LAUNCH), 'exec'), self.scope)
 
     def test_isolated_driver_with_no_robot_mount(self):
-        serial, rate, launch = self.scope['generate_launch_description']()
+        serial, rate, preview_rate, launch = self.scope['generate_launch_description']()
         self.assertEqual((serial[0], serial[1]['default_value']), ('serial_no', ''))
         self.assertEqual((rate[0], rate[1]['default_value']), ('fps', '30'))
         self.assertEqual(rate[1]['choices'], ['15', '30'])
-        for fps in rate[1]['choices']:
-            context = dict(serial_no='00123', fps=fps, camera_name='wrist', tf_prefix='left_arm/')
+        self.assertEqual(preview_rate[0], 'preview_fps')
+        self.assertEqual(preview_rate[1]['default_value'], '30')
+        self.assertEqual(preview_rate[1]['choices'], ['15', '30'])
+        for fps, preview_fps in [('30', '30'), ('30', '15'), ('15', '30'), ('15', '15')]:
+            context = dict(serial_no='00123', fps=fps, preview_fps=preview_fps,
+                           camera_name='wrist', tf_prefix='left_arm/')
             group, = launch(context)
             self.assertTrue(group['scoped'])
             self.assertFalse(group['forwarding'])
@@ -43,6 +47,9 @@ class ExternalCameraTest(unittest.TestCase):
             self.assertEqual(preview['executable'], 'd435i_preview.py')
             self.assertEqual(preview['namespace'], 'cameras/external')
             self.assertEqual(preview['name'], 'd435i_preview')
+            self.assertEqual(preview['parameters'], [{'preview_fps': int(preview_fps)}])
+            self.assertEqual(preview['prefix'], 'nice -n 5')
+            self.assertNotIn('preview_fps', args)
             self.assertEqual(source, 'realsense2_camera/launch/rs_launch.py')
             self.assertEqual(args['camera_namespace'] + '/' + args['camera_name'],
                              'cameras/external/d435i')

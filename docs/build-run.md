@@ -92,7 +92,15 @@ ros2 launch realsense2_camera rs_launch.py \
 
 `external_d435i.launch.py` 同时拉起 `/cameras/external/d435i_preview`。此节点通过 `/cameras/external/d435i/color/preview` 提供 320×240 的 RGB 预览，供 AI 模式的「多画面」使用。使用系统 Python 的 `python3-numpy`、`rclpy` 与 `sensor_msgs`。直接运行上面的原厂命令只会启动相机驱动。
 
-预览采用 `sensor_msgs/msg/Image` 和 `BEST_EFFORT + VOLATILE + KeepLast(1)`。有预览订阅者时才订阅外置彩色原图。每个周期只读取最新图像，最高 15 Hz，保留采集时间戳和光学帧。来源不是 D435i 彩色光学帧、源图达到 500 ms、尺寸或编码不符合配置时跳过。无预览订阅者时释放原图订阅。
+预览采用 `sensor_msgs/msg/Image` 和 `BEST_EFFORT + VOLATILE + KeepLast(1)`。有预览订阅者时才订阅外置彩色原图。新帧到达时读取最新一帧并缩图，保留采集时间戳和光学帧。定时器只检查订阅需求。来源不是 D435i 彩色光学帧、源图达到 500 ms、尺寸或编码不符合配置时跳过。无预览订阅者时释放原图订阅。
+
+默认 `preview_fps:=30`。辅助预览进程通过 `nice -n 5` 降低 CPU 调度优先级，让腕部数据处理在争用时优先运行。如需减少辅助图的带宽和处理负载，可在启动外置相机时选 15 Hz。
+
+```bash
+ros2 launch rebotarm_gazebo external_d435i.launch.py preview_fps:=15
+```
+
+`preview_fps` 只控制辅助图的目标频率，按源图时间戳节流，支持 15 和 30。采集参数 `fps` 独立控制原始彩色和深度。原图为 15 fps 时预览不会补帧。负载较高时实际频率可能降低。
 
 该图像只供观察，标定和数据采集继续使用 640×480 原图及对应 CameraInfo。不要直接将原图内参应用于缩小图。升级后需重新启动外置 D435i 的 launch。腕部相机无需重启。
 
