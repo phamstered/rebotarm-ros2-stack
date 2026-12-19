@@ -40,6 +40,7 @@ def launch_camera(context):
     arguments = {'serial_no': serial_no}
     if backend == 'gemini305':
         arguments['gemini_fps'] = LaunchConfiguration('gemini_fps').perform(context)
+        arguments['gemini_low_latency'] = LaunchConfiguration('gemini_low_latency').perform(context)
         arguments['gemini_profile'] = LaunchConfiguration('gemini_profile').perform(context)
     return [
         LogInfo(msg=f'Left wrist camera backend: {backend}'),
@@ -55,6 +56,8 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_backend', default_value='auto',
                               description='auto detects USB Gemini 305; otherwise use RealSense'),
         DeclareLaunchArgument('serial_no', default_value='', description='Camera serial number'),
+        DeclareLaunchArgument('gemini_low_latency', default_value='true', choices=['true', 'false'],
+                              description='Bound SDK queues and enable in-driver full-profile preview'),
         DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30'],
                               description='Gemini 305 synchronized color and depth capture rate'),
         DeclareLaunchArgument('gemini_profile', default_value='full',

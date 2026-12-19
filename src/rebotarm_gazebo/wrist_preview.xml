@@ -1,0 +1,7 @@
+<library path="rebotarm_wrist_preview">
+  <class name="image_transport/wrist_preview_pub"
+         type="rebotarm_gazebo::WristPreview"
+         base_class_type="image_transport::PublisherPlugin">
+    <description>On-demand Gemini 305 RGB and aligned depth preview.</description>
+  </class>
+</library>
