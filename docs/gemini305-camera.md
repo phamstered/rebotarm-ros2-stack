@@ -21,6 +21,30 @@ ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini30
 
 替换前停止原相机的 launch 进程，避免两个发布者占据同名 Topic；不要批量终止机器人节点。驱动日志可沿用桌面端的 `~/.cache/robot-console/arm-realsense.log`，此文件名不代表实际驱动厂商。
 
+## 选择深度到彩色对齐模式 {#d2c}
+
+两个腕部入口都接受 `gemini_align_mode`。默认 `sw` 由 Jetson 上的 Orbbec SDK 对齐，`hw` 请求相机硬件对齐并开启深度缩放。也可写成 `SW` 或 `HW`。参数只对 Gemini 生效，切换需先停止当前腕部相机并重新启动。以下命令任选一条。
+
+```bash
+# 通用入口，用硬件对齐启动 full 30 fps
+ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_align_mode:=hw
+
+# Gemini 专用入口，使用默认的软件对齐
+ros2 launch rebotarm_gazebo left_wrist_gemini305.launch.py gemini_align_mode:=sw
+```
+
+2026-12-19 在上述版本的 Gemini 305 上验证了 `full` 档 1280×800 YUYV 彩色和 640×480 Y16 深度、30 fps 的两种对齐方式。两种模式都输出 1280×800 对齐深度，保留去畸变、帧同步、光学帧、预览开关及原有话题。原始深度采样分辨率仍是 640×480。切换模式不会重写 URDF 或手眼标定。
+
+启动日志中的 `requested D2C` 仅记录请求。运行后用下列命令核对设备配置和输出。
+
+```bash
+ros2 service call /cameras/left_arm/wrist/get_device_config orbbec_camera_msgs/srv/GetDeviceConfig '{}'
+ros2 topic echo --once /cameras/left_arm/wrist/color/camera_info
+ros2 topic echo --once /cameras/left_arm/wrist/aligned_depth_to_color/camera_info
+```
+
+硬件模式应读到 `align_mode='HW'`、`depth_registration=True` 和 `align_target_stream='COLOR'`。还应检查两路图像持续更新，宽高、光学帧及内参 K 一致，畸变 D 为零。在使用 RGB 取点或抓取前，以已知目标复核深度边缘与彩色轮廓。其他固件及档位的硬件支持取决于设备返回的流组合，可用 [SDK 的 getD2CDepthProfileList](https://orbbec.github.io/OrbbecSDK_v2/examples/3.advanced.hw_d2c_align/) 查询。启动器不自动降档或改回软件对齐。遇到不支持、无图或配准异常时，停止本次腕部启动并用 `gemini_align_mode:=sw` 重启。
+
 ## Topic 与 TF
 
 | 数据 | Topic |
@@ -36,7 +60,7 @@ Gemini 的 frame 前缀为 `gemini305_left_wrist`，独立于旧 RealSense。驱
 
 ### 预览分辨率与同步帧率
 
-`gemini_profile` 和 `gemini_fps` 在相机启动时读取。默认使用 `full` 和 30 fps。原始深度均为 640×480，软件对齐后的深度与彩色图像尺寸一致。
+`gemini_profile` 和 `gemini_fps` 在相机启动时读取。默认使用 `full` 和 30 fps。原始深度均为 640×480，对齐后的深度与彩色图像尺寸一致。
 
 | `gemini_profile` | RGB 与对齐深度 | `gemini_fps` | USB 彩色格式 |
 |---|---|---|---|
@@ -45,7 +69,7 @@ Gemini 的 frame 前缀为 `gemini305_left_wrist`，独立于旧 RealSense。驱
 | `preview` | 848×530 | 30 | YUYV |
 | `realtime` | 640×480 | 30 | YUYV |
 
-双机并发时若腕部画面延迟较大，可以选择 `realtime`。它直接采集 640×480 的彩色和深度图像，保留彩色去畸变、同步、软件对齐和全局时间戳。与 `preview` 相比，需要处理的彩色像素减少约 32%。按 30 fps 计算，ROS 原始 RGB 和对齐深度的合计像素数据量从 67.4 MB/s 降至 46.1 MB/s，不含传输开销。需要保留 16∶10 画幅时可选 `preview` 或 `full`。
+双机并发时若腕部画面延迟较大，可以选择 `realtime`。它直接采集 640×480 的彩色和深度图像，保留彩色去畸变、同步、所选对齐模式和全局时间戳。与 `preview` 相比，需要处理的彩色像素减少约 32%。按 30 fps 计算，ROS 原始 RGB 和对齐深度的合计像素数据量从 67.4 MB/s 降至 46.1 MB/s，不含传输开销。需要保留 16∶10 画幅时可选 `preview` 或 `full`。
 
 先停掉原腕部相机的 launch，再从以下两条命令中选一条启动。
 

@@ -69,7 +69,7 @@ ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini30
 ros2 launch rebotarm_gazebo external_d435i.launch.py
 ```
 
-双机示例使用腕部 `realtime` 档（640×480、30 fps）。也可改用 `preview`（848×530）或默认的 `full`（1280×800）。切换后请重新读取腕部 `CameraInfo`。
+双机示例使用腕部 `realtime` 档（640×480、30 fps）。也可改用 `preview`（848×530）或默认的 `full`（1280×800）。默认使用软件对齐。要在左腕启动时使用硬件对齐，追加 `gemini_align_mode:=hw`，详见[对齐模式与验证](gemini305-camera.md#d2c)。切换后请重新读取腕部 `CameraInfo`。
 
 | 相机 | Topic 前缀 | 彩色与对齐深度的光学帧 |
 |---|---|---|

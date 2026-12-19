@@ -64,6 +64,7 @@ def launch_camera(context):
     if profile != 'full' and fps != 30:
         raise ValueError(f'Gemini 305 {profile} uses {width}x{height} YUYV at 30 fps only. '
                          'Set gemini_fps:=30 or use gemini_profile:=full for 15 fps.')
+    align_mode = LaunchConfiguration('gemini_align_mode').perform(context).upper()
     fast = LaunchConfiguration('gemini_low_latency').perform(context) == 'true'
     env = driver_environment() if fast else {}
     preview = fast and profile == 'full'
@@ -72,6 +73,8 @@ def launch_camera(context):
     if preview:
         transports.append('image_transport/wrist_preview')
     return [
+        LogInfo(msg=f'Gemini 305 requested D2C {align_mode} for {width}x{height} RGB '
+                    f'and 640x480 depth at {fps} fps'),
         Node(
             package='orbbec_camera',
             executable='orbbec_camera_node',
@@ -90,10 +93,11 @@ def launch_camera(context):
                 'enable_point_cloud': False,
                 'enable_colored_point_cloud': False,
                 'depth_registration': True,
-                # RGBD consumers use a pinhole model; rectify color before D2C.
+                # RGBD consumers use a pinhole model and a shared pixel grid.
                 'enable_color_undistortion': True,
-                'align_mode': 'SW',
+                'align_mode': align_mode,
                 'align_target_stream': 'COLOR',
+                **({'enable_depth_scale': True} if align_mode == 'HW' else {}),
                 'enable_frame_sync': True,
                 'frame_aggregate_mode': 'full_frame',
                 'time_domain': 'global',
@@ -129,6 +133,8 @@ def generate_launch_description():
                               description='Bound SDK queues and enable in-driver full-profile preview'),
         DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30'],
                               description='Synchronized color and depth capture rate'),
+        DeclareLaunchArgument('gemini_align_mode', default_value='sw', choices=['sw', 'hw', 'SW', 'HW'],
+                              description='Gemini 305 depth-to-color alignment (sw: SDK, hw: camera)'),
         DeclareLaunchArgument('gemini_profile', default_value='full',
                               choices=['full', 'preview', 'realtime'],
                               description='Gemini 305 full 1280x800 (15/30 fps), preview 848x530 '
