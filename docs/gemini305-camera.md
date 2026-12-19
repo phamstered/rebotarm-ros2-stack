@@ -54,13 +54,33 @@ ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini30
 ros2 launch rebotarm_gazebo left_wrist_gemini305.launch.py gemini_profile:=realtime
 ```
 
-`preview` 和 `realtime` 只支持 30 fps。若同时设置 `gemini_fps:=15`，启动会在创建驱动节点前报错。需要 15 fps 时使用 `gemini_profile:=full gemini_fps:=15`。省略两个参数可恢复默认配置。通用入口仅向 Gemini 后端传递这两个参数。
+`preview` 和 `realtime` 只支持 30 fps。若同时设置 `gemini_fps:=15`，启动会在创建驱动节点前报错。需要 15 fps 时使用 `gemini_profile:=full gemini_fps:=15`。省略两个参数可恢复默认配置。通用入口只向 Gemini 后端传递这些相机参数。
 
 **切换分辨率后请重新订阅并核对内参。** 检查新发布的 RGB、对齐深度及各自 `CameraInfo` 的宽高，按当前档位读取 K 和 D。宽高比相同也不能跨档使用内参或把两种分辨率的样本混入同一次手眼标定。手眼标定建议使用 `full`，切换档位后如需重新标定，应新建数据集并独立复验。启动参数不修改 URDF 挂载外参。
 
 各档使用 Linux V4L2 后端，ROS 端均发布校正后的 RGB 图像。驱动的彩色帧队列上限显式设为 1（`color_frame_queue_max_frames`）。这一设置只约束该队列，SDK 内部处理、CPU 调度和 DDS 传输仍可能引入延迟。从 LibUVC 迁移到 V4L2 时，先停止旧相机进程，再用 `lsusb -t` 和 `v4l2-ctl --list-devices` 核对该 Gemini 的深度和彩色视频接口已绑定 `uvcvideo`。驱动日志提示 `No v4l device found for port` 时，可在旧相机进程退出后单独重连 Gemini 的 USB，再启动相机。
 
 在 Jetson 分别测量 `/cameras/left_arm/wrist/color/image_raw` 与 `/cameras/left_arm/wrist/aligned_depth_to_color/image_raw` 的实际发布频率。桌面点云预览有独立的帧率配置，检测开启时另受检测处理频率限制。
+
+### 低延迟预览
+
+两个 Gemini 启动入口默认使用 `gemini_low_latency:=true`。除驱动的彩色队列外，启动器为当前子进程创建临时 ament 前缀，将 SDK 的 `PipelineFrameQueueSize` 和 `FrameProcessingBlockQueueSize` 设为 1，限制内部积压。负载过高时允许丢帧，仍要求驱动提供同步的完整帧组。配置缺少对应字段时输出提示并沿用已安装的 SDK 队列。不会写入系统 SDK，也不改变时间拟合队列、标定、去畸变或 D2C 算法。
+
+`full` 档额外加载 `image_transport/wrist_preview`。预览的三个 Topic 使用前缀 `/cameras/left_arm/wrist/preview/`。
+
+| 后缀 | 数据 |
+|---|---|
+| `color/image_raw` | 320×200 RGB8，BEST_EFFORT，KeepLast(1) |
+| `aligned_depth_to_color/image_raw` | 320×200 对齐深度，16UC1，BEST_EFFORT，KeepLast(1) |
+| `color/camera_info` | 320×200 CameraInfo，RELIABLE，KeepLast(2) |
+
+驱动内的 C++ 插件从校正后的彩色和对齐深度分别取样。只有对应预览图像有订阅者时才生成该图，每个输出像素 `(x,y)` 对应全幅 `(4x,4y)`。保留原始采集时间、光学帧、编码和字节序，内参 K 与投影 P 的前两行除以 4。订阅者仍需按时间戳配对。仅查看轻量预览时无需把两路全幅图像经 DDS 发给 Bridge。需配套支持预览自动发现的桌面版本。
+
+手眼标定、检测和原图采集继续使用上面的全幅 Topic。用 `ros2 topic info -v` 分别检查原图和预览订阅者。用 `ros2 topic hz` 统计频率会额外订阅图像，评估空闲或仅预览负载时应停止该命令。需要恢复原路径时，先正常结束腕部相机，再执行以下命令。
+
+```bash
+ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305 gemini_low_latency:=false
+```
 
 ## 高分辨率 UDP 传输缓存
 

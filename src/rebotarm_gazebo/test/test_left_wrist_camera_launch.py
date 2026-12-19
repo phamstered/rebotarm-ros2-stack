@@ -121,7 +121,7 @@ class GeminiCameraLaunchTests(unittest.TestCase):
             def perform(self, context):
                 return context[self]
 
-        scope = {'Node': dict, 'LaunchConfiguration': LaunchConfiguration,
+        scope = {'driver_environment': lambda: {'AMENT_PREFIX_PATH': '/private'}, 'Node': dict, 'LaunchConfiguration': LaunchConfiguration,
                  'select_backend': lambda requested: requested,
                  'Path': Path, 'get_package_share_directory': lambda package: '/share/' + package,
                  'LogInfo': dict, 'PythonLaunchDescriptionSource': str,
@@ -134,7 +134,7 @@ class GeminiCameraLaunchTests(unittest.TestCase):
         for backend in ('gemini305', 'realsense'):
             for profile in ('preview', 'realtime'):
                 with self.subTest(backend=backend, profile=profile):
-                    config = dict(serial_no='123', gemini_profile=profile, gemini_fps='30')
+                    config = dict(serial_no='123', gemini_low_latency='true', gemini_profile=profile, gemini_fps='30')
                     _, (path, args) = self.launch(LAUNCH_FILE, dict(config, camera_backend=backend))
                     self.assertEqual(Path(path).name, f'left_wrist_{backend}.launch.py')
                     self.assertEqual(args, config if backend == 'gemini305' else {'serial_no': '123'})
@@ -148,7 +148,7 @@ class GeminiCameraLaunchTests(unittest.TestCase):
             ('realtime', 30, 'YUYV', (640, 480)),
         ]:
             with self.subTest(profile=profile, fps=fps):
-                node, = self.launch(source, {'gemini_profile': profile, 'gemini_fps': str(fps)})
+                node, = self.launch(source, {'gemini_low_latency': 'true', 'gemini_profile': profile, 'gemini_fps': str(fps)})
                 parameters, = node['parameters']
                 self.assertEqual((parameters['color_width'], parameters['color_height']), dimensions)
                 self.assertEqual((parameters['depth_width'], parameters['depth_height']), (640, 480))
@@ -171,6 +171,45 @@ class GeminiCameraLaunchTests(unittest.TestCase):
             with self.subTest(profile=profile), self.assertRaisesRegex(
                     ValueError, f'{profile}.*{size}.*gemini_fps:=30'):
                 self.launch(source, {'gemini_profile': profile, 'gemini_fps': '15'})
+
+    def test_preview_is_scoped_and_can_be_disabled(self):
+        source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
+        for enabled, profile in [('true', 'full'), ('true', 'preview'), ('false', 'full')]:
+            config = dict(gemini_low_latency=enabled, gemini_profile=profile, gemini_fps='30')
+            node, = self.launch(source, config)
+            env = node['additional_env']
+            expected = enabled == 'true' and profile == 'full'
+            self.assertEqual('AMENT_PREFIX_PATH' in env, enabled == 'true')
+            self.assertEqual(env['REBOTARM_GEMINI_PREVIEW'], '1' if expected else '0')
+            for channel in ('color', 'depth'):
+                plugins = node['parameters'][0][channel + '.image_raw.enable_pub_plugins']
+                self.assertIn('image_transport/raw', plugins)
+                self.assertEqual('image_transport/wrist_preview' in plugins, expected)
+
+    def test_sdk_queue_changes_are_private_and_preserve_other_settings(self):
+        source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
+        function = next(n for n in ast.parse(source.read_text()).body
+                        if isinstance(n, ast.FunctionDef) and n.name == 'low_latency_prefix')
+        scope = {'ElementTree': ET}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec'), scope)
+        with tempfile.TemporaryDirectory() as tmp:
+            vendor = Path(tmp) / 'vendor'
+            overlay = Path(tmp) / 'private'
+            path = Path('share/orbbec_camera/config/OrbbecSDKConfig_v2.0.xml')
+            (vendor / path).parent.mkdir(parents=True)
+            (vendor / 'lib').mkdir()
+            xml = ('<Config><Memory><FrameProcessingBlockQueueSize>10</FrameProcessingBlockQueueSize>'
+                   '<PipelineFrameQueueSize>10</PipelineFrameQueueSize></Memory><Clock>100</Clock></Config>')
+            (vendor / path).write_text(xml)
+            scope['low_latency_prefix'](vendor, overlay)
+            self.assertEqual((vendor / path).read_text(), xml)
+            tree = ET.parse(overlay / path)
+            self.assertEqual([node.text for node in tree.findall('Memory/*')], ['1', '1'])
+            self.assertEqual(tree.findtext('Clock'), '100')
+            self.assertEqual((overlay / 'lib').resolve(), (vendor / 'lib').resolve())
+            (vendor / path).write_text('<Config/>')
+            with self.assertRaises(ValueError):
+                scope['low_latency_prefix'](vendor, Path(tmp) / 'unknown')
 
     def test_gemini_uses_registered_depth_and_unique_frames(self):
         source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()

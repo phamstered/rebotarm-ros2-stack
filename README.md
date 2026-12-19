@@ -80,6 +80,8 @@ colcon test && colcon test-result --verbose
 | 眼在手外 RealSense D435i | Jetson | `ros2 launch rebotarm_gazebo external_d435i.launch.py` |
 | Sync + remote build | Dev machine | `./scripts/sync_and_build.sh` (uses `rsync --delete` — review first) |
 
+Gemini 305 默认限制 SDK 输入队列，全幅档提供可按需订阅的 [320×200 同源 RGBD 预览](docs/gemini305-camera.md#低延迟预览)。可传入 `gemini_low_latency:=false` 恢复原路径。
+
 单厂商时左腕相机入口可自动识别后端。仅限旧款 RealSense 安装在腕部的配置使用 `camera_namespace=cameras/left_arm`、`camera_name=wrist`，启用彩色、深度、对齐深度和帧同步。Topic 前缀为 `/cameras/left_arm/wrist/`；`camera_link → left_arm/wrist_link` 的零位姿静态 TF 将 RealSense 光学帧连接到现有 URDF hand-eye 外参。真机启动文件让 `robot_state_publisher` 从经过时间戳检查和单调 20 Hz 限流的 `/robot_feedback/tf_joint_states` 生成动态 TF，与 Robot View 的机械臂反馈保持一致，避免 ros2_control 硬件未配置时 `/joint_states` 仍输出旧姿态。RealSense 启动前需要安装 `realsense2_camera`、`tf2_ros` 并完成 `rebotarm_gazebo` 构建。Gemini 305 的驱动安装、独立 TF 和新标定步骤见 [相机迁移指南](docs/gemini305-camera.md)。
 
 MIT 重力前馈按电机峰值的 90% 逐轴限幅，joint1–3 为 24.3 N·m，joint4–6 为 6.3 N·m。启用前须核对配套固件。显式 HOLD 期间持续更新有效前馈，断流不会保留旧力矩。详见 [控制器与限幅](docs/controllers.md#mit-前馈力矩与主动-hold)。
