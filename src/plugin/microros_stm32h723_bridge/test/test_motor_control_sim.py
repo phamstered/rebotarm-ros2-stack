@@ -327,15 +327,24 @@ def test_hold_rejects_out_of_bounds_or_invalid_measured_position(position):
     assert model.command_v2(command(model, mode=0), 0.08) == LIMITS
 
 
+def test_first_track_with_stale_disabled_proof_revokes_unused_lease_before_tick():
+    model = acquired()
+    frame = command(model)
+    assert model.command_v2(frame, .17) == LEASE
+    assert not model.lease_id and not model.enabled_joint_mask
+    assert model.reject_code == LEASE and model.rejected_sequence == frame['sequence']
+
+
 def test_hold_requires_zero_input_positions_and_fresh_measurements():
     model = acquired()
     frame = command(model, mode=0)
     frame['position'][0] = 0.1
     assert model.command_v2(frame, 0.08) == INVALID
     frame['position'][0] = 0.0
-    # A stale proof on the very first frame invalidates the unused lease.
-    assert model.command_v2(frame, .17) == LEASE
+    # HOLD reports the failed measurement check before the generic lease error.
+    assert model.command_v2(frame, 0.17) == FAULT
     assert not model.lease_id and not model.enabled_joint_mask
+    assert model.reject_code == FAULT and model.rejected_sequence == frame['sequence']
     # After a valid TRACK, stale measurements still prevent latching HOLD
     # while the 100 ms running lease itself remains valid.
     model = acquired()

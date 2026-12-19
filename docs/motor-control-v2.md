@@ -178,6 +178,8 @@ boot/epoch/source/lease 的 V2 TRACK 消息持续更新位置，到位后继续�
 | `Motion inhibited` | 看 reason 与 phase。before_first_send 表示尚未发送，awaiting_first_ack 表示已发未确认，running 表示运行中。核对预期和实收租约、epoch、掩码、固件序列号与拒绝码。反馈过期时不引用旧值 |
 | `POS_VEL explicit DISABLE received` | 主动关闭后匹配的停机序列已读回，租约按预期撤销。仍需完整关闭证明才能退出 |
 
+模拟器和固件区分两种拒绝原因。首帧到达时若关闭证明已经过期，空闲租约失效，TRACK 返回 LEASE。HOLD 会先检查所选关节的实测反馈，测量过期时优先返回 FAULT。单帧拒绝码与锁存的 fault_code 分开记录。
+
 ### 正常切换保持与启动核验
 
 `~/hold_for_switch` 在有效控制会话中锁存当前实测位置，持续发布保持帧并维持租约；

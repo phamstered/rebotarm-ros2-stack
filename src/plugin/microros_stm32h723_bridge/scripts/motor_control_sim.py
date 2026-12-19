@@ -225,6 +225,17 @@ class MotorControlSim:
     def command_v2(self, command, now):
         self._expire_lease(now)
         sequence = command['sequence']
+        # Like motor_bridge_accept_command_v2, latch only from fresh, in-range
+        # measurements. This check precedes the generic V2 lease rejection.
+        hold = command['mode'] == 0
+        if hold and command['active_joint_mask'] & 0x7f:
+            if self._feedback_at is None or now - self._feedback_at > 0.1:
+                return self._reject(sequence, FAULT)
+            for i in range(7):
+                if command['active_joint_mask'] & (1 << i) and (
+                        not finite_float32(self.position[i]) or
+                        not self.position_min[i] <= self.position[i] <= self.position_max[i]):
+                    return self._reject(sequence, LIMITS)
         if command['boot_id'] != self.boot_id or command['control_epoch'] != self.control_epoch:
             return self._reject(sequence, STALE_IDENTITY)
         if self.switching:
@@ -250,11 +261,8 @@ class MotorControlSim:
             return self._reject(sequence, INVALID)
         if not all(finite_float32(value) for value in list(position) + list(speed)):
             return self._reject(sequence, NONFINITE)
-        hold = command['mode'] == 0
         if hold and any(value != 0 for value in position):
             return self._reject(sequence, INVALID)
-        if hold and (self._feedback_at is None or now - self._feedback_at > 0.1):
-            return self._reject(sequence, FAULT)
         for index in range(7):
             if mask & (1 << index):
                 target = self.position[index] if hold else position[index]
