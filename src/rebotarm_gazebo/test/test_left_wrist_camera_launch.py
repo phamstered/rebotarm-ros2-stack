@@ -108,6 +108,8 @@ class GeminiCameraLaunchTests(unittest.TestCase):
         gemini = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py').read_text()
         for source in (LAUNCH_FILE.read_text(), gemini):
             self.assertIn("DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30']", source)
+            self.assertIn("DeclareLaunchArgument('gemini_align_mode', default_value='sw', "
+                          "choices=['sw', 'hw', 'SW', 'HW']", source)
             self.assertIn("DeclareLaunchArgument('gemini_profile', default_value='full'", source)
             self.assertIn("choices=['full', 'preview', 'realtime']", source)
         self.assertIn("if backend == 'gemini305':\n        arguments['gemini_fps']", LAUNCH_FILE.read_text())
@@ -134,7 +136,8 @@ class GeminiCameraLaunchTests(unittest.TestCase):
         for backend in ('gemini305', 'realsense'):
             for profile in ('preview', 'realtime'):
                 with self.subTest(backend=backend, profile=profile):
-                    config = dict(serial_no='123', gemini_low_latency='true', gemini_profile=profile, gemini_fps='30')
+                    config = dict(serial_no='123', gemini_low_latency='true', gemini_profile=profile,
+                                  gemini_fps='30', gemini_align_mode='hw')
                     _, (path, args) = self.launch(LAUNCH_FILE, dict(config, camera_backend=backend))
                     self.assertEqual(Path(path).name, f'left_wrist_{backend}.launch.py')
                     self.assertEqual(args, config if backend == 'gemini305' else {'serial_no': '123'})
@@ -148,7 +151,9 @@ class GeminiCameraLaunchTests(unittest.TestCase):
             ('realtime', 30, 'YUYV', (640, 480)),
         ]:
             with self.subTest(profile=profile, fps=fps):
-                node, = self.launch(source, {'gemini_low_latency': 'true', 'gemini_profile': profile, 'gemini_fps': str(fps)})
+                config = dict(gemini_low_latency='true', gemini_profile=profile,
+                              gemini_fps=str(fps), gemini_align_mode='sw')
+                _, node = self.launch(source, config)
                 parameters, = node['parameters']
                 self.assertEqual((parameters['color_width'], parameters['color_height']), dimensions)
                 self.assertEqual((parameters['depth_width'], parameters['depth_height']), (640, 480))
@@ -161,9 +166,18 @@ class GeminiCameraLaunchTests(unittest.TestCase):
                 self.assertTrue(parameters['enable_color_undistortion'])
                 self.assertTrue(parameters['depth_registration'])
                 self.assertEqual(parameters['align_mode'], 'SW')
+                self.assertNotIn('enable_depth_scale', parameters)
                 self.assertEqual(parameters['align_target_stream'], 'COLOR')
                 self.assertEqual(parameters['frame_aggregate_mode'], 'full_frame')
                 self.assertEqual(parameters['time_domain'], 'global')
+
+                # Hardware D2C must preserve input profiles, rectification, sync,
+                # topics and the preview plugin. Only the alignment options differ.
+                for mode in ('hw', 'HW'):
+                    log, hw_node = self.launch(source, dict(config, gemini_align_mode=mode))
+                    self.assertIn('D2C HW', log['msg'])
+                    expected = dict(parameters, align_mode='HW', enable_depth_scale=True)
+                    self.assertEqual(hw_node, dict(node, parameters=[expected]))
 
     def test_preview_profiles_reject_15_fps_before_creating_a_camera_node(self):
         source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
@@ -175,8 +189,9 @@ class GeminiCameraLaunchTests(unittest.TestCase):
     def test_preview_is_scoped_and_can_be_disabled(self):
         source = LAUNCH_FILE.with_name('left_wrist_gemini305.launch.py')
         for enabled, profile in [('true', 'full'), ('true', 'preview'), ('false', 'full')]:
-            config = dict(gemini_low_latency=enabled, gemini_profile=profile, gemini_fps='30')
-            node, = self.launch(source, config)
+            config = dict(gemini_low_latency=enabled, gemini_profile=profile, gemini_fps='30',
+                          gemini_align_mode='SW')
+            _, node = self.launch(source, config)
             env = node['additional_env']
             expected = enabled == 'true' and profile == 'full'
             self.assertEqual('AMENT_PREFIX_PATH' in env, enabled == 'true')

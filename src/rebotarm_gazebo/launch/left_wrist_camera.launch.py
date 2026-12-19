@@ -42,6 +42,7 @@ def launch_camera(context):
         arguments['gemini_fps'] = LaunchConfiguration('gemini_fps').perform(context)
         arguments['gemini_low_latency'] = LaunchConfiguration('gemini_low_latency').perform(context)
         arguments['gemini_profile'] = LaunchConfiguration('gemini_profile').perform(context)
+        arguments['gemini_align_mode'] = LaunchConfiguration('gemini_align_mode').perform(context)
     return [
         LogInfo(msg=f'Left wrist camera backend: {backend}'),
         IncludeLaunchDescription(
@@ -60,6 +61,8 @@ def generate_launch_description():
                               description='Bound SDK queues and enable in-driver full-profile preview'),
         DeclareLaunchArgument('gemini_fps', default_value='30', choices=['15', '30'],
                               description='Gemini 305 synchronized color and depth capture rate'),
+        DeclareLaunchArgument('gemini_align_mode', default_value='sw', choices=['sw', 'hw', 'SW', 'HW'],
+                              description='Gemini 305 depth-to-color alignment (sw: SDK, hw: camera)'),
         DeclareLaunchArgument('gemini_profile', default_value='full',
                               choices=['full', 'preview', 'realtime'],
                               description='Gemini 305 full 1280x800 (15/30 fps), preview 848x530 '
