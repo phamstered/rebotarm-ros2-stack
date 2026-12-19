@@ -37,4 +37,8 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(get_package_prefix(package)) / 'lib' / package))
     import _stm32_feedback
 
-    _stm32_feedback.run(sys.argv, RelayClock())
+    try:
+        _stm32_feedback.run(sys.argv, RelayClock())
+    except KeyboardInterrupt:
+        # rclcpp shuts down on SIGINT and also chains Python's signal handler.
+        pass

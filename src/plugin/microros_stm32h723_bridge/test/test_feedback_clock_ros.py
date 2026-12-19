@@ -27,16 +27,16 @@ def start_relay():
     node = rclpy.create_node('clock_feedback_test')
     processes = []
 
-    def start(*args):
+    def start(*args, stop_signal=signal.SIGTERM):
         child = subprocess.Popen([sys.executable, str(script), '--ros-args', *args])
-        processes.append(child)
+        processes.append((child, stop_signal))
         return node
 
     try:
         yield start
     finally:
-        for process in processes:
-            process.terminate()
+        for process, stop_signal in processes:
+            process.send_signal(stop_signal)
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -45,11 +45,11 @@ def start_relay():
                 pytest.fail('relay shutdown timed out')
         node.destroy_node()
         rclpy.shutdown()
-        assert all(p.returncode == 0 for p in processes)
+        assert all(p.returncode == 0 for p, _ in processes)
 
 
 def test_real_rsp_recovers_large_source_rollback_and_tf_rate_is_bounded(start_relay):
-    node = start_relay('-p', 'publish_tf_feedback:=true')
+    node = start_relay('-p', 'publish_tf_feedback:=true', stop_signal=signal.SIGINT)
     pub = node.create_publisher(JointState, '/stm32/joint_states', qos_profile_sensor_data)
     bypass = node.create_publisher(JointState, '/robot_feedback/tf_joint_states', qos_profile_sensor_data)
     received = []
