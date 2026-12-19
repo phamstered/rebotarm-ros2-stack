@@ -485,6 +485,15 @@ and coordinates the arm and gripper FollowJointTrajectory controllers. The
 real MoveIt launch never starts or switches controllers. Without
 `enable_gripper:=true`, its controller mapping remains arm-only.
 
+Build with `pybind11-dev` and `python3-dev` (installed by rosdep). The installed
+`stm32_state_republisher.py` entry point loads the adjacent `_stm32_feedback`
+module. Rebuild the package with colcon after upgrading the script. The native
+rclcpp executor reuses ordered message buffers and looks up joint indices again
+whenever names change. Each process calls Python's `FeedbackClock` for every
+sample, keeps its own `~/time_sync_status` and uses the same ROS parameters.
+Both relays use best-effort volatile depth 1 for inputs and TF, reliable
+transient-local depth 10 for normalized states.
+
 `robot_feedback_republisher` converts live STM32 feedback to
 `/robot_feedback/joint_states` at the admitted source rate. Robot state
 publisher consumes the separate `/robot_feedback/tf_joint_states` stream,
