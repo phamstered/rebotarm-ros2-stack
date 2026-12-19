@@ -41,8 +41,8 @@ MODE、LEASE、SEQUENCE、NONFINITE、LIMITS、FAULT、READBACK、TIMEOUT。拒�
 `rejected_sequence/reject_code` 与锁存 `fault_code` 分开，不把丢包或错模式当作已成功执行。
 DISABLE 撤销 lease，故障 11 下仍可请求关闭输出，但不能清除锁存故障。500 ms watchdog
 不能解释为一定关闭输出；停止结果仍以反馈为准。
-ACQUIRE 后仍处于 DISABLE、且尚未收到第一帧合法 V2 时，lease 有 500 ms 握手窗口；
-第一帧受理后使用 100 ms 指令超时（HOLD 也需要持续刷新）。空闲 lease 到期不会使能输出。
+[配套固件 #57](https://github.com/phamstered/rebotarm-executor/pull/57) 将 ACQUIRE 后的首帧窗口从 500 ms 调整为 2000 ms，仅适用于尚未接收合法 V2 帧且七轴持续有新鲜关闭证明的阶段。证明失效或窗口到期即撤销空闲租约，重复 ACQUIRE 不能延长原期限。旧版仍可能是 500 ms，单看协议 v4 无法区分。
+第一帧受理后仍使用 100 ms 指令超时（HOLD 也需要持续刷新）。空闲 lease 到期不会使能输出。
 
 ## MIT 生命周期准入
 
@@ -163,6 +163,21 @@ boot/epoch/source/lease 的 V2 TRACK 消息持续更新位置，到位后继续�
 `configured_joint_mask`，它们描述配置，不替代固件实时读回。完整桌面切换流程和现场验证
 仍需与配套上位机版本联调，不能仅凭底层测试通过认定已安装或可现场使用。
 
+### POS_VEL 启动与日志
+
+受管 POS_VEL launch 先将 `Stm32H723ArmSystem` 保持在 inactive。辅助进程核对本次启动的 Manager PID、节点唯一性和硬件状态，在 12 秒内看到两次递增的 inactive 写循环计数后才请求一次激活。此时执行原有准入、CONFIGURE、ACQUIRE，避免启动实时线程的耗时占用首帧窗口。生命周期激活服务等待上限为 15 秒，结果不明时不重发。激活后由正常写循环发送实测位置保持帧（V2 TRACK），不单独开发布线程。
+
+激活服务成功后最多等待 3 秒。插件需收到本次身份、驱动模式、使能掩码匹配且序列号落在已发送区间的 TRACK 反馈。反馈可能跨过第一帧。确认后才启动关节状态广播器和手臂、夹爪 JTC。等待上限不延长固件租约。失败时不自动重发激活、重取租约或关闭输出，仍需核验实际状态。受管 MIT 维持原有启动顺序和重力补偿。
+
+| 首条相关日志 | 含义 |
+| --- | --- |
+| `POS_VEL RT loop ready` | PID 和未激活写循环已核实 |
+| `Drive activation refused` | 参看 drive、stage、elapsed_ms 与 reason，区分预检、配置和租约操作 |
+| `Drive POS_VEL verified` | 驱动和租约已读回，保持帧仍待确认 |
+| `POS_VEL first hold published` / `acknowledged` | 从 Jetson 发出 ACQUIRE 请求到首次发布、到首次有效反馈的毫秒数，包含传输和调度耗时 |
+| `Motion inhibited` | 看 reason 与 phase。before_first_send 表示尚未发送，awaiting_first_ack 表示已发未确认，running 表示运行中。核对预期和实收租约、epoch、掩码、固件序列号与拒绝码。反馈过期时不引用旧值 |
+| `POS_VEL explicit DISABLE received` | 主动关闭后匹配的停机序列已读回，租约按预期撤销。仍需完整关闭证明才能退出 |
+
 ### 正常切换保持与启动核验
 
 `~/hold_for_switch` 在有效控制会话中锁存当前实测位置，持续发布保持帧并维持租约；
@@ -174,7 +189,7 @@ TRACK 与原正速度上限。服务受理不等于已静止，必须核验连�
 
 `~/trajectory_drive_status`（`std_srvs/Trigger`）返回 JSON 运行证据：schema_version、
 managed、drive_mode、active、ready、motion_inhibited、hold_for_switch、joint_mask、
-motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。64 位 ID 使用字符串；
+motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。另有 manager_pid（进程号）、inactive_write_cycles（未激活写循环累计次数）和 first_pos_vel_ack（当前生命周期的保持帧已获确认）。boot_id 和 source_id 使用字符串。
 服务 `success=true` 只表示查询完成，`ready` 和固件的相同身份/实际模式仍须同时核验。
 首次激活在同一有界超时内等待 JointState、HardwareStatus、MotorControlStatus，
 不会因 DDS 订阅匹配先后不同而立即误报；缺失/过期反馈不会取得租约或使能。

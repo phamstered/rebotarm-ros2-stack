@@ -2,7 +2,8 @@ import math
 from pathlib import Path
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
+from launch.event_handlers import OnProcessExit, OnProcessStart
 from launch.conditions import IfCondition
 from launch.substitutions import (
     Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution,
@@ -122,18 +123,75 @@ def generate_launch_description():
         ]), value_type=str)
     }
 
+    # Do not broadcast the zero-initialized joint state before hardware activation.
+    start_after_activation = [
+        Node(
+            package='controller_manager',
+            executable='spawner',
+            arguments=[
+                'joint_state_broadcaster',
+                '--controller-manager', '/controller_manager',
+            ],
+            output='screen',
+            condition=normal_control,
+        ),
+        Node(
+            package='controller_manager',
+            executable='spawner',
+            arguments=[
+                'gripper_trajectory_controller',
+                '--controller-manager', '/controller_manager',
+            ],
+            output='screen',
+            condition=gripper_trajectory_active,
+        ),
+        Node(
+            package='controller_manager',
+            executable='spawner',
+            arguments=[
+                'arm_trajectory_controller',
+                '--controller-manager', '/controller_manager',
+            ],
+            output='screen',
+            condition=trajectory_active,
+        ),
+    ]
+
     def normal_manager(context):
         base = Path(controllers_file.perform(context))
-        return [Node(
+        pos_vel = LaunchConfiguration('trajectory_drive_mode').perform(context) == 'POS_VEL'
+        settings = {'use_sim_time': use_sim_time}
+        if pos_vel:
+            settings['hardware_components_initial_state'] = {'inactive': ['Stm32H723ArmSystem']}
+        manager = Node(
             package='controller_manager',
             executable='ros2_control_node',
             parameters=[
                 robot_description,
                 *controller_files(context, base),
-                {'use_sim_time': use_sim_time},
+                settings,
             ],
             output='screen',
-        )]
+        )
+        if not pos_vel:
+            return [manager, *start_after_activation]
+
+        def after_start(event, context):
+            activation = Node(
+                package='microros_stm32h723_bridge', executable='activate_pos_vel.py',
+                arguments=[str(event.pid)], output='screen')
+
+            def after_activation(result, context):
+                if result.returncode == 0 and not context.is_shutdown:
+                    return start_after_activation
+                return []
+
+            return [
+                RegisterEventHandler(OnProcessExit(target_action=activation, on_exit=after_activation)),
+                activation,
+            ]
+
+        return [RegisterEventHandler(OnProcessStart(target_action=manager, on_start=after_start)), manager]
 
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
@@ -248,31 +306,11 @@ def generate_launch_description():
             package='controller_manager',
             executable='spawner',
             arguments=[
-                'gripper_trajectory_controller',
-                '--controller-manager', '/controller_manager',
-            ],
-            output='screen',
-            condition=gripper_trajectory_active,
-        ),
-        Node(
-            package='controller_manager',
-            executable='spawner',
-            arguments=[
                 'gripper_teleop_controller',
                 '--controller-manager', '/controller_manager',
             ],
             output='screen',
             condition=gripper_teleop_active,
-        ),
-        Node(
-            package='controller_manager',
-            executable='spawner',
-            arguments=[
-                'joint_state_broadcaster',
-                '--controller-manager', '/controller_manager',
-            ],
-            output='screen',
-            condition=normal_control,
         ),
         Node(
             package='controller_manager',
@@ -313,16 +351,6 @@ def generate_launch_description():
             ],
             output='screen',
             condition=calibration_inactive,
-        ),
-        Node(
-            package='controller_manager',
-            executable='spawner',
-            arguments=[
-                'arm_trajectory_controller',
-                '--controller-manager', '/controller_manager',
-            ],
-            output='screen',
-            condition=trajectory_active,
         ),
         Node(
             package='controller_manager',

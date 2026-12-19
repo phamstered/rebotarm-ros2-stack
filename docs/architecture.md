@@ -65,6 +65,8 @@ ros2_control 控制器层（controller_manager）
 | `…/Joint4CalibrationController` | `ControllerInterface` | 多姿态回归（gravity_scale / 偏置 / camera_link 等效质量）；与重力控制器 **互斥** |
 | `…/VlaPositionController` | `ControllerInterface` | 订阅 `/vla/joint_chunk`，只写 joint1–6 position；与 teleop / trajectory **互斥** |
 
+受管 POS_VEL 的硬件激活由 `activate_pos_vel.py` 编排。它在本次 Manager 进程的硬件处于 inactive 且写循环推进后请求一次激活。插件沿用同一控制循环发布实测位置保持帧。只有固件确认接收后，launch 才启动 joint_state_broadcaster 与轨迹控制器。辅助进程只调用生命周期服务和查询状态，不发布电机命令。详见 [启动与日志](./motor-control-v2#pos-vel-启动与日志)。
+
 `stm32h723_arm.launch.py` 用 launch 参数组合位置控制器与重力/标定。两个只读转发节点保留 `stm32_state_republisher.py` 进程入口及各自的反馈时钟。`_stm32_feedback` 扩展通过 rclcpp 单线程执行器收发消息，复用关节排序和输出缓冲区，逐帧由 Python `FeedbackClock` 判定源时间。动态 TF 不直接订阅 `/stm32/joint_states`：`robot_feedback_republisher` 先做时间戳准入，再发布未降频的 `/robot_feedback/joint_states`，以及按单调时钟限到 **20 Hz** 的 `/robot_feedback/tf_joint_states`。`robot_state_publisher` 把 `/joint_states` 重映射到后者，并设置 `ignore_timestamp=true`（只绕过 RSP 自己的旧 epoch 节流，不绕过 republisher 的准入）。ros2_control 的 `/joint_states` 在硬件 unconfigured 时可能停在最后一次位置，不能用于相机点云的实时 TF。准入规则与 `~/time_sync_status` 见 [数据采集质量](./data-collection)。
 
 硬件 `write()` 转发当轮控制器力矩并按协议槽位限幅，无轨迹积分补偿。常规重力前馈来自 `gravity_compensation_controller`，标定由独立的互斥控制器计算。显式 MIT HOLD 仍可逐帧更新重力，见 [控制器](./controllers#mit-前馈力矩与主动-hold)。

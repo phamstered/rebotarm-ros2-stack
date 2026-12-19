@@ -14,9 +14,15 @@ bool MicroRosSystem::activate_managed_drive()
   using Clock = std::chrono::steady_clock;
   using Status = MotorModeGate::Snapshot;
   using Request = srv::MotorControl::Request;
-  const auto deadline = Clock::now() + drive_activation_timeout_;
-  auto fail = [this](const std::string & reason) {
-      RCLCPP_ERROR(node_->get_logger(), "Drive activation refused: %s; no motion started", reason.c_str());
+  const auto started = Clock::now();
+  const auto deadline = started + drive_activation_timeout_;
+  const char * stage = "preflight";
+  Clock::time_point acquire_requested{};
+  auto fail = [this, started, &stage](const std::string & reason) {
+      RCLCPP_ERROR(node_->get_logger(), "Drive activation refused: drive=%s stage=%s elapsed_ms=%ld reason=%s; no motion started",
+        pos_vel_drive_ ? "POS_VEL" : "MIT", stage,
+        static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count()),
+        reason.c_str());
       return false;
     };
   auto snapshot = [this](Status & status) {
@@ -113,6 +119,9 @@ bool MicroRosSystem::activate_managed_drive()
       request->active_joint_mask = configured_joint_mask_;
       request->control_mode = pos_vel_drive_ ? 2 : 1;
       request->disable_sequence = initial.last_command_sequence;
+      stage = action == Request::CONFIGURE ? "CONFIGURE" :
+        (action == Request::ACQUIRE ? "ACQUIRE" : "RELEASE");
+      if (action == Request::ACQUIRE) {acquire_requested = Clock::now();}
       auto pending = motor_control_client_->async_send_request(request);
       while (!cancelled() && pending.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
         paused();
@@ -149,7 +158,11 @@ bool MicroRosSystem::activate_managed_drive()
             }
           } else if (next.owner_source_id != source || next.selected_joint_mask != configured_joint_mask_ ||
             next.lease_id != response->lease_id) {
-            return fail("owner, lease or selected mask mismatch");
+            return fail("owner, lease or selected mask mismatch: owner_matches=" +
+              std::to_string(next.owner_source_id == source) + " expected_lease=" +
+              std::to_string(response->lease_id) + " lease=" + std::to_string(next.lease_id) +
+              " expected_mask=" + std::to_string(configured_joint_mask_) +
+              " selected=" + std::to_string(next.selected_joint_mask));
           }
           const uint32_t verify_mask = pos_vel_drive_ ? configured_joint_mask_ : 0x7fU;
           if ((next.verified_joint_mask & verify_mask) != verify_mask) {
@@ -185,9 +198,13 @@ bool MicroRosSystem::activate_managed_drive()
     drive_boot_id_ = admitted.boot_id;
     drive_epoch_ = admitted.control_epoch;
     drive_lease_id_ = admitted.lease_id;
+    acquire_requested_at_ = acquire_requested;
+    first_pos_vel_sequence_ = 0;
+    first_pos_vel_ack_ = false;
   }
-  RCLCPP_INFO(node_->get_logger(), "Drive %s verified, mask=0x%02x epoch=%u; initializing measured target",
-    pos_vel_drive_ ? "POS_VEL" : "MIT", configured_joint_mask_, admitted.control_epoch);
+  RCLCPP_INFO(node_->get_logger(),
+    "Drive %s verified, mask=0x%02x epoch=%u lease=%u sequence=%u; initializing measured target",
+    pos_vel_drive_ ? "POS_VEL" : "MIT", configured_joint_mask_, admitted.control_epoch, admitted.lease_id, admitted.last_command_sequence);
   return true;
 }
 

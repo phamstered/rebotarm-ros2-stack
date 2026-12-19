@@ -1,5 +1,6 @@
 #include <cassert>
 #include <chrono>
+#include <string>
 #include "microros_stm32h723_bridge/motor_mode_gate.hpp"
 
 using microros_stm32h723_bridge::MotorModeGate;
@@ -110,8 +111,41 @@ static void check_protocol(uint8_t version)
   assert(!stop.confirms_disable(10, 12, now, 1s));
 }
 
+static void check_pos_vel_diagnostics()
+{
+  const auto now = MotorModeGate::Clock::now();
+  MotorModeGate::Snapshot status;
+  status.protocol_version = 4;
+  status.boot_id = 12;
+  status.source_stamp = 100;
+  status.control_epoch = 4;
+  status.owner_source_id = 23;
+  status.lease_id = 7;
+  status.selected_joint_mask = status.verified_joint_mask = status.pos_vel_supported_mask = 0x41;
+  status.control_modes[0] = status.control_modes[6] = 2;
+  auto check = [&](const MotorModeGate::Snapshot & sample, const char * expected, int age_ms = 0) {
+      MotorModeGate gate;
+      gate.observe(sample, now);
+      const auto at = now + std::chrono::milliseconds(age_ms);
+      const auto * reason = gate.pos_vel_rejection(0x41, 23, 7, 12, 4, at, 1s);
+      assert(gate.allows_pos_vel(0x41, 23, 7, 12, 4, at, 1s) == (expected == nullptr));
+      if (expected) {assert(reason && std::string(reason) == expected);}
+    };
+  check(status, nullptr);
+  check(status, "stale MotorControlStatus", 1000);
+  auto changed = status; changed.lease_id = 0; check(changed, "lease revoked");
+  changed = status; changed.lease_id++; check(changed, "lease_id changed");
+  changed = status; changed.owner_source_id++; check(changed, "owner_source_id changed");
+  changed = status; changed.control_epoch++; check(changed, "control_epoch changed");
+  changed = status; changed.enabled_joint_mask = 2; check(changed, "unexpected enabled joint");
+  changed = status; changed.control_modes[6] = 1; check(changed, "drive mode mismatch");
+  changed = status; changed.fault_code = 11; check(changed, "firmware fault");
+  changed = status; changed.error_code = 7; check(changed, "firmware operation error");
+}
+
 int main()
 {
+  check_pos_vel_diagnostics();
   check_protocol(2);
   check_protocol(3);
   check_protocol(4);

@@ -861,6 +861,10 @@ hardware_components="$(
         --controller-manager "$CONTROLLER_MANAGER" 2>&1 | strip_ansi || true
 )"
 if ! grep -Eq 'label=active' <<<"$hardware_components"; then
+    if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
+        echo "ERROR: managed $TRAJECTORY_DRIVE hardware activation unconfirmed; no automatic reactivation." >&2
+        exit 1
+    fi
     echo "HardwareInterface is not active; recovering its lifecycle."
     for controller in "${ACTIVE_COMMAND_CONTROLLERS[@]}"; do
         timeout 10 ros2 control set_controller_state \
