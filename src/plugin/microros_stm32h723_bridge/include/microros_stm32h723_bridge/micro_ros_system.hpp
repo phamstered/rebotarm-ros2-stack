@@ -83,6 +83,8 @@ private:
   bool measured_hold_targets(const TrajectoryDrive::Values & measured,
     TrajectoryDrive::Values & targets, std::string & error);
   bool drive_ready_locked();
+  long acquire_elapsed_ms() const;
+  void inhibit_drive_locked(const char * stage);
   bool publish_pos_vel(const std::array<double, kJointCount> & targets);
   void inhibit_motion(const char * reason);
   void request_safe_stop(
@@ -190,6 +192,12 @@ private:
   uint64_t drive_boot_id_{0};
   uint32_t drive_epoch_{0};
   uint32_t drive_lease_id_{0};
+  // Only the inactive write loop publishes this heartbeat. All first-frame
+  // fields below it are guarded by motor_control_mutex_.
+  std::atomic<uint64_t> inactive_write_cycles_{0};
+  std::chrono::steady_clock::time_point acquire_requested_at_{};
+  uint32_t first_pos_vel_sequence_{0};
+  bool first_pos_vel_ack_{false};
   static constexpr double kDefaultZeroTolerance = 0.05;
   double zero_tolerance_{kDefaultZeroTolerance};
   std::string command_topic_{"/stm32/joint_commands"};

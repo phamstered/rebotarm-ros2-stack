@@ -68,6 +68,10 @@ STM32H723 固件（rebotarm-executor）
 | `joint4_calibration_controller` | 自定义 | effort + 多 Trigger 服务 | 标定模式；与重力互斥 |
 | `vla_position_controller` | 自定义 | **仅** position · j1–6 | VLA scheme B；与 teleop/trajectory 互斥；可与重力并行 |
 
+### 轨迹启动顺序
+
+受管 POS_VEL 启动时，先核对 Controller Manager 进程与写循环，再激活硬件。等待 STM32 确认实测位置保持帧期间，手臂与夹爪 JTC、关节状态广播器尚未启动。若日志出现 `POS_VEL startup stopped`，请查看此前的[驱动拒绝原因与租约记录](./motor-control-v2#pos-vel-启动与日志)。控制器缺失可能是启动被阻止的结果。受管 MIT 和 POS_VEL 的硬件激活结果不明时，启动脚本都不会自动重试激活。
+
 ### JTC 终点容差
 
 真机 `arm_trajectory_controller` 按每个关节的绝对误差核验到位。启动时，`stm32h723_arm.launch.py` 先加载 `arm_controllers.yaml`，仅在显式选择 MIT 轨迹时追加 `arm_trajectory_mit.yaml`。两套固定轨迹入口也使用这条加载路径。

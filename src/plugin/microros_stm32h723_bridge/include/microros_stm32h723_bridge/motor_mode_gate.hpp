@@ -38,6 +38,8 @@ public:
     uint8_t mode{0};
     uint16_t fault_code{0};
     uint16_t error_code{0};
+    uint32_t rejected_sequence{0};
+    uint16_t reject_code{0};
   };
 
   void discovered() {observed_ = true;}
@@ -122,23 +124,40 @@ public:
     return true;
   }
 
+  // One source of truth for both admission and the first fault diagnostic.
+  // Static strings keep the success path allocation-free.
+  const char * pos_vel_rejection(
+    uint32_t mask, uint64_t source, uint32_t lease, uint64_t boot, uint32_t epoch,
+    Clock::time_point now, std::chrono::milliseconds timeout) const
+  {
+    if (!source || !lease || !boot || !epoch || !mask || (mask & ~0x7fU)) {
+      return "invalid local drive identity or mask";
+    }
+    if (!valid_) {return "invalid or missing MotorControlStatus";}
+    if (now < received_at_ || now - received_at_ >= timeout) {return "stale MotorControlStatus";}
+    if (snapshot_.boot_id != boot) {return "boot_id changed";}
+    if (snapshot_.control_epoch != epoch) {return "control_epoch changed";}
+    if (snapshot_.fault_code) {return "firmware fault";}
+    if (snapshot_.error_code) {return "firmware operation error";}
+    if (snapshot_.switching || snapshot_.operation_state == 1) {return "drive switching";}
+    if (snapshot_.owner_source_id != source) {return "owner_source_id changed";}
+    if (!snapshot_.lease_id) {return "lease revoked";}
+    if (snapshot_.lease_id != lease) {return "lease_id changed";}
+    if (snapshot_.selected_joint_mask != mask) {return "selected_joint_mask changed";}
+    if ((snapshot_.verified_joint_mask & mask) != mask) {return "unverified joint";}
+    if ((snapshot_.pos_vel_supported_mask & mask) != mask) {return "unsupported POS_VEL joint";}
+    if (snapshot_.enabled_joint_mask & ~mask) {return "unexpected enabled joint";}
+    for (std::size_t i = 0; i < 7; ++i) {
+      if ((mask & (1U << i)) && snapshot_.control_modes[i] != 2) {return "drive mode mismatch";}
+    }
+    return nullptr;
+  }
+
   bool allows_pos_vel(
     uint32_t mask, uint64_t source, uint32_t lease, uint64_t boot, uint32_t epoch,
     Clock::time_point now, std::chrono::milliseconds timeout) const
   {
-    Snapshot current;
-    if (!source || !lease || !boot || !epoch || !mask || (mask & ~0x7fU) ||
-      !fresh_snapshot(current, now, timeout) || current.boot_id != boot ||
-      current.control_epoch != epoch || current.owner_source_id != source ||
-      current.lease_id != lease || current.selected_joint_mask != mask ||
-      current.switching || current.operation_state == 1 || current.fault_code ||
-      current.error_code || (current.verified_joint_mask & mask) != mask ||
-      (current.pos_vel_supported_mask & mask) != mask ||
-      (current.enabled_joint_mask & ~mask)) {return false;}
-    for (std::size_t i = 0; i < 7; ++i) {
-      if ((mask & (1U << i)) && current.control_modes[i] != 2) {return false;}
-    }
-    return true;
+    return !pos_vel_rejection(mask, source, lease, boot, epoch, now, timeout);
   }
 
   bool confirms_disable(

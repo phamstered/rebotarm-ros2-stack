@@ -243,12 +243,51 @@ def test_hold_latches_measured_position_and_watchdog_revokes_lease():
     assert model.service(request(model, op=3), 0.65)['error_code'] == FAULT
 
 
-def test_idle_lease_expires_without_enabling_outputs():
+@pytest.mark.parametrize("grace", [0.5, 2.0])
+def test_idle_lease_expires_without_enabling_outputs(grace):
     model = acquired()
+    model.first_frame_timeout = grace
     model.tick(0.171)
     assert model.lease_id != 0 and model.enabled_joint_mask == 0 and model.mode == 3
-    model.tick(0.571)
+    model.tick(0.07 + grace)
+    assert model.lease_id and model.disabled_verified
+    model.tick(0.071 + grace)
     assert model.lease_id == 0 and model.enabled_joint_mask == 0 and model.mode == 3
+
+
+def test_first_frame_delayed_past_legacy_window_and_expiry_without_tick():
+    model = acquired()
+    model.tick(1.8)
+    assert model.command_v2(command(model), 1.81) == 0
+    assert model.command_v2(command(model, sequence=3), 1.911) == LEASE
+    model = acquired()
+    model.tick(2.05)
+    assert model.command_v2(command(model), 2.071) == LEASE
+    assert not model.enabled_joint_mask and not model.lease_id
+
+
+def test_idle_grant_cannot_be_extended_or_revived_by_duplicate_acquire():
+    model = configured()
+    acquire = request(model, action=2, op=2)
+    reply = model.service(acquire, .07)
+    assert reply['accepted']
+    model.tick(2.)
+    assert model.service(acquire, 2.01) == reply
+    model.tick(2.069)
+    assert model.service(acquire, 2.071)['error_code'] == LEASE
+    assert not model.lease_id and not model.enabled_joint_mask
+
+
+def test_idle_grant_lost_if_disabled_proof_lapses():
+    model = acquired()
+    frame = command(model)
+    model.feedback_enabled = False
+    model.tick(.162)
+    assert not model.disabled_verified and not model.lease_id
+    model.feedback_enabled = True
+    model.tick(.17)
+    assert model.disabled_verified and model.command_v2(frame, .18) == LEASE
+    assert not model.enabled_joint_mask
 
 
 def test_first_accepted_frame_replaces_startup_grace_with_command_timeout():
@@ -288,12 +327,29 @@ def test_hold_rejects_out_of_bounds_or_invalid_measured_position(position):
     assert model.command_v2(command(model, mode=0), 0.08) == LIMITS
 
 
+def test_first_track_with_stale_disabled_proof_revokes_unused_lease_before_tick():
+    model = acquired()
+    frame = command(model)
+    assert model.command_v2(frame, .17) == LEASE
+    assert not model.lease_id and not model.enabled_joint_mask
+    assert model.reject_code == LEASE and model.rejected_sequence == frame['sequence']
+
+
 def test_hold_requires_zero_input_positions_and_fresh_measurements():
     model = acquired()
     frame = command(model, mode=0)
     frame['position'][0] = 0.1
     assert model.command_v2(frame, 0.08) == INVALID
     frame['position'][0] = 0.0
+    # HOLD reports the failed measurement check before the generic lease error.
+    assert model.command_v2(frame, 0.17) == FAULT
+    assert not model.lease_id and not model.enabled_joint_mask
+    assert model.reject_code == FAULT and model.rejected_sequence == frame['sequence']
+    # After a valid TRACK, stale measurements still prevent latching HOLD
+    # while the 100 ms running lease itself remains valid.
+    model = acquired()
+    assert model.command_v2(command(model), .09) == 0
+    frame = command(model, sequence=3, mode=0)
     assert model.command_v2(frame, 0.17) == FAULT
 
 

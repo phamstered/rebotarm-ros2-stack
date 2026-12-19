@@ -25,7 +25,8 @@ def finite_float32(value):
 class MotorControlSim:
     """All time comes from the caller; no real CAN, timers, or ROS in this model."""
 
-    def __init__(self, boot_id=1, supported_mask=0x3f):
+    def __init__(self, boot_id=1, supported_mask=0x3f, first_frame_timeout=2.0):
+        self.first_frame_timeout = first_frame_timeout
         self.boot_id = boot_id
         self.control_epoch = 1
         self.owner_source_id = 0
@@ -86,7 +87,13 @@ class MotorControlSim:
         digest = tuple(sorted(request.items()))
         if key in self._operations:
             old_digest, reply = self._operations[key]
-            return dict(reply) if old_digest == digest else self._reply(op, INVALID)
+            if old_digest != digest:
+                return self._reply(op, INVALID)
+            if request['action'] == 2 and reply['accepted']:
+                self._expire_lease(now)
+                if reply['lease_id'] != self.lease_id:
+                    return self._reply(op, LEASE)
+            return dict(reply)
         error = self._service(request, now)
         reply = self._reply(op, error)
         if op and source:
@@ -203,8 +210,32 @@ class MotorControlSim:
         self.reject_code = NONE
         return NONE
 
+    def _expire_lease(self, now):
+        if not self.lease_id:
+            return
+        if self._last_motion_at is not None:
+            expired = now - self._last_motion_at > 0.1
+        else:
+            expired = (self._lease_at is None or now - self._lease_at > self.first_frame_timeout
+                       or not self.disabled_verified or self.mode != 3 or self.enabled_joint_mask
+                       or self._disabled_feedback_at is None or now - self._disabled_feedback_at > 0.1)
+        if expired:
+            self.lease_id = 0
+
     def command_v2(self, command, now):
+        self._expire_lease(now)
         sequence = command['sequence']
+        # Like motor_bridge_accept_command_v2, latch only from fresh, in-range
+        # measurements. This check precedes the generic V2 lease rejection.
+        hold = command['mode'] == 0
+        if hold and command['active_joint_mask'] & 0x7f:
+            if self._feedback_at is None or now - self._feedback_at > 0.1:
+                return self._reject(sequence, FAULT)
+            for i in range(7):
+                if command['active_joint_mask'] & (1 << i) and (
+                        not finite_float32(self.position[i]) or
+                        not self.position_min[i] <= self.position[i] <= self.position_max[i]):
+                    return self._reject(sequence, LIMITS)
         if command['boot_id'] != self.boot_id or command['control_epoch'] != self.control_epoch:
             return self._reject(sequence, STALE_IDENTITY)
         if self.switching:
@@ -230,11 +261,8 @@ class MotorControlSim:
             return self._reject(sequence, INVALID)
         if not all(finite_float32(value) for value in list(position) + list(speed)):
             return self._reject(sequence, NONFINITE)
-        hold = command['mode'] == 0
         if hold and any(value != 0 for value in position):
             return self._reject(sequence, INVALID)
-        if hold and (self._feedback_at is None or now - self._feedback_at > 0.1):
-            return self._reject(sequence, FAULT)
         for index in range(7):
             if mask & (1 << index):
                 target = self.position[index] if hold else position[index]
@@ -277,10 +305,9 @@ class MotorControlSim:
                 self.verified_joint_mask |= mask
                 self.control_epoch += 1
                 self.operation_state, self.error_code = 2, NONE
+        self._expire_lease(now)
         if self._last_motion_at is not None:
             age = now - self._last_motion_at
-            if age > 0.1:
-                self.lease_id = 0
             if self.mode == 1 and age > 0.1:
                 self.mode = 0
                 self.target = self.position.copy()
@@ -289,8 +316,6 @@ class MotorControlSim:
                 self.mode = 0
                 self.target = self.position.copy()
                 self.lease_id = 0
-        elif self.lease_id and self._lease_at is not None and now - self._lease_at > 0.5:
-            self.lease_id = 0
         dt = 0.0 if self._last_tick is None else max(0.0, now - self._last_tick)
         if self.mode != 3:
             for index in range(7):

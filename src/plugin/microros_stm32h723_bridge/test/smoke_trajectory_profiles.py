@@ -102,6 +102,10 @@ def main():
                 if drive == 'MIT' and cycle == 2:
                     package = Path(fixture.get_package_share_directory('microros_stm32h723_bridge'))
                     args.append('gains_file:=' + str(package / 'config/arm_gripper_mit_gains.yaml'))
+                # Keep the old firmware's short grant for a complete cycle.
+                if cycle == 1:
+                    peer.model.first_frame_timeout = .5
+                first_frame = len(peer.frames)
                 proc = subprocess.Popen(args,
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 processes.append(proc)
@@ -112,6 +116,19 @@ def main():
                     response = fixture.result(client.call_async(ListControllers.Request()), 4)
                     return {c.name for c in response.controller if c.state == 'active'} == expected
                 fixture.wait_until(ready, 35, profile + ' active controllers')
+                if drive == 'POS_VEL':
+                    # This must be a measured hold from the CM write loop, not an
+                    # early enable in on_activate or the previous JTC reference.
+                    first = peer.frames[first_frame][2]
+                    assert abs(first.position[0] + .05) < 1e-5
+                    assert not any(first.position[1:3])
+                    events = Path(log.name).read_text()
+                    markers = ['POS_VEL RT loop ready', 'Drive POS_VEL verified',
+                               'POS_VEL first hold published', 'POS_VEL first hold acknowledged',
+                               'POS_VEL hold confirmed; starting trajectory controllers']
+                    assert all(m in events for m in markers), markers
+                    order = [events.index(m) for m in markers]
+                    assert order == sorted(order), order
                 check_arm_constraints(peer, drive)
                 runtime = json.loads(peer.trigger('trajectory_drive_status'))
                 assert runtime['ready'] and runtime['drive_mode'] == drive and not runtime['motion_inhibited']
@@ -150,14 +167,48 @@ def main():
                     time.sleep(.3)
                 peer.trigger('disable')
                 fixture.wait_until(lambda: peer.model.disabled_verified and peer.model.enabled_joint_mask == 0)
+                if drive == 'POS_VEL':
+                    fixture.wait_until(lambda: 'POS_VEL explicit DISABLE received' in Path(log.name).read_text(),
+                                       3, 'explicit shutdown receipt')
                 action.destroy()
                 # Signal launch once; it forwards to its children. Signalling
                 # its entire group as well sends two SIGINTs to Python/RSP.
                 proc.send_signal(signal.SIGINT)
                 proc.wait(timeout=20)
                 assert proc.returncode in (0, 130, -signal.SIGINT)
+                if drive == 'POS_VEL':
+                    events = Path(log.name).read_text()
+                    assert 'POS_VEL explicit DISABLE received' in events
+                    assert 'Motion inhibited:' not in events
                 fixture.wait_until(lambda: not client.service_is_ready(), 45, 'old manager exited')
                 peer.reboot_fixture()
+
+            # Lose every startup command while still receiving MCU status.
+            # No motion controller may start on a service ACK alone.
+            peer.model.first_frame_timeout = .5
+            peer.drop_commands = True
+            stops = len(peer.stops)
+            log = open(Path(tmp) / 'lost-first-frame.log', 'w+')
+            logs.append(log)
+            proc = subprocess.Popen(['ros2', 'launch', 'microros_stm32h723_bridge',
+                                     'trajectory_pos_vel.launch.py', 'enable_gripper:=true'],
+                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            processes.append(proc)
+            fixture.wait_until(lambda: 'POS_VEL startup stopped:' in Path(log.name).read_text(),
+                               25, 'rejection after first frame loss')
+            events = Path(log.name).read_text()
+            assert 'POS_VEL first hold published' in events
+            assert 'POS_VEL first hold acknowledged' not in events
+            assert 'reason=lease revoked phase=awaiting_first_ack' in events
+            assert 'expected_lease=' in events and ' lease=0 ' in events and 'firmware_seq=' in events
+            state = json.loads(peer.trigger('trajectory_drive_status'))
+            assert state['motion_inhibited'] and not state['ready'] and not state['first_pos_vel_ack']
+            controllers = fixture.result(client.call_async(ListControllers.Request()), 4).controller
+            assert not any(c.name.endswith('_trajectory_controller') for c in controllers)
+            assert not peer.model.enabled_joint_mask and not peer.model.lease_id and len(peer.stops) == stops
+            print('PASS dropped initial POS_VEL frames: lease revoked, no JTC, no automatic DISABLE', flush=True)
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=20)
     except Exception:
         for log in logs:
             log.flush(); log.seek(0); print(log.read(), flush=True)

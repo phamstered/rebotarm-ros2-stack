@@ -49,6 +49,7 @@ def test_joint_goal_groups_keep_gripper_out_of_six_axis_ik():
 ])
 def test_launch_never_activates_two_gripper_owners(mode, enabled, state_only, expected):
     from launch import LaunchContext
+    from launch.actions import OpaqueFunction
     from launch_ros.actions import Node
     spec = importlib.util.spec_from_file_location(
         'gripper_arm_launch', PACKAGE / 'launch/stm32h723_arm.launch.py')
@@ -63,11 +64,18 @@ def test_launch_never_activates_two_gripper_owners(mode, enabled, state_only, ex
     context = LaunchContext()
     context.launch_configurations.update({
         'position_controller': mode, 'enable_gripper': enabled,
+        'trajectory_drive_mode': 'legacy', 'pos_vel_velocity_limit': '0.2',
         'state_only': state_only, 'enable_gravity_controller': 'false',
         'enable_joint4_calibration': 'false', 'use_sim_time': 'false',
     })
     owners = []
-    for action in module.generate_launch_description().entities:
+    # Resolve the manager's dynamic spawners without starting any ROS nodes.
+    actions = list(module.generate_launch_description().entities)
+    for action in actions:
+        if isinstance(action, OpaqueFunction):
+            if action.condition is None or action.condition.evaluate(context):
+                actions.extend(action.execute(context) or [])
+            continue
         if not isinstance(action, Node):
             continue
         condition = action.condition
