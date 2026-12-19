@@ -124,6 +124,13 @@ target_link_libraries(${GRAVITY_IDENTIFICATION_NODE} pinocchio::pinocchio)
 target_link_libraries(${GRAVITY_IDENTIFICATION_NODE} "${cpp_typesupport_target}")
 
 
+# Preserve the Python process/entry point used by the desktop manager.
+find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module)
+find_package(pybind11 REQUIRED)
+pybind11_add_module(_stm32_feedback NO_EXTRAS src/stm32_feedback.cpp)
+ament_target_dependencies(_stm32_feedback PUBLIC rclcpp sensor_msgs std_msgs)
+install(TARGETS _stm32_feedback LIBRARY DESTINATION lib/${PROJECT_NAME})
+
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch urdf DESTINATION share/${PROJECT_NAME})
 install(FILES

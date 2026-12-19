@@ -36,7 +36,9 @@ Agent epoch / 时间如何配置，见 executor 侧文档。`check_collection_re
 
 ### 反馈时钟（TF / Robot View，不是录制脚本）
 
-`stm32_state_republisher.py` 在转发之前用 `FeedbackClock` 检查**原始** stamp，不用本机收到时间冒充源时间。拒绝：零或非法 stamp、超前超过 50 ms、陈旧达到 1 s、相对上一帧回拨超过 50 ms。重复或轻微乱序的样本直接丢掉。相对单调时钟，ROS 时间跳变超过 250 ms 会重新准入。恢复要求连续 200 ms 的有效递增反馈。静默 1 s 记为过期。
+`stm32_state_republisher.py` 通过同目录的 `_stm32_feedback` 扩展收发 JointState，输入关节名称或顺序变化时重新计算索引。更新时需要构建并安装整个 `microros_stm32h723_bridge` 包，单独复制脚本无法运行。
+
+每个节点在转发之前用 `FeedbackClock` 检查**原始** stamp，不用本机收到时间冒充源时间。拒绝：零或非法 stamp、超前超过 50 ms、陈旧达到 1 s、相对上一帧回拨超过 50 ms。重复或轻微乱序的样本直接丢掉。相对单调时钟，ROS 时间跳变超过 250 ms 会重新准入。恢复要求连续 200 ms 的有效递增反馈。静默 1 s 记为过期。
 
 固件诊断 v1（16 字）仍兼容。v2（24 字）还要求固件状态已同步、上次同步年龄 &lt; 15 s、诊断在 3 s 内收到；固件 epoch 变化会重新等待。每个 republisher 在 `~/time_sync_status` 发布只读 JSON（`state`、`generation`、`source_offset_ms`、`feedback_age_ms`）。链路通不等于时间已同步。
 

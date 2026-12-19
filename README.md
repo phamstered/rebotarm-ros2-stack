@@ -134,7 +134,10 @@ The Teleop entry uses a process-scoped Fast DDS UDP profile unless an explicit D
 
 ### STM32 feedback clock admission
 
-`stm32_state_republisher.py` preserves the original acquisition stamp. Zero/malformed stamps,
+`stm32_state_republisher.py` keeps its Python entry point and original acquisition stamp.
+The installed `_stm32_feedback` extension handles ROS I/O, caches joint indices while
+the input name list stays unchanged and reuses the ordered message buffers. Each
+relay still validates every source stamp with the same Python `FeedbackClock`. Zero/malformed stamps,
 more than 50 ms in the future, 1 s or more old, and regressions greater than 50 ms
 are rejected; duplicate/minor out-of-order samples are dropped. ROS clock jumps relative
 to monotonic time greater than 250 ms restart admission. Recovery requires 200 ms of
@@ -151,8 +154,8 @@ monotonic time. RSP's `ignore_timestamp=true` bypasses its old-epoch throttle *a
 relay guard, retaining the source stamp on TF; corrected timestamps can therefore publish
 without restarting RSP/controllers. TF consumers must clear already-cached future data on
 epoch changes (the desktop Bridge handles its own buffer); changing the guard cannot erase
-historical buffers in external consumers. Upgrade requires installing the helper script,
-republisher and launch together and restarting these read-only nodes through the normal
+historical buffers in external consumers. Install build dependencies with rosdep (including `pybind11-dev` and `python3-dev`),
+rebuild `microros_stm32h723_bridge` with colcon and restart the installed relays through the normal
 safe bring-up flow. Controllers and firmware watchdogs are unchanged.
 
 ### 六轴规划上限 2/2 的核验
