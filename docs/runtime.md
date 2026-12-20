@@ -59,6 +59,7 @@ ros2 topic echo --once /rebotarm/perception/objects
 
 - 动作组存为 `<名称>.json`，最多 256 KiB，格式及执行约束见 [motion](https://github.com/phamstered/rebotarm-ros2-stack/tree/main/src/rebotarm_motion)。远端只能提交配置名，不能上传路径、命令或关节数值。
 - 标定目录 `<名称>/` 包含 config.json、origin.json、seed.json、robot.urdf 和独立 owner 的 owner.sock。按[现场流程](https://github.com/phamstered/rebotarm-ros2-stack/tree/main/scripts/handeye)核实支撑与限位，退出其他发布者（含空闲 Bridge）后才可单独启动 owner。Runtime 只启动采集客户端。结果写入 `runs/<command_id>/`，必须通过独立复验，并在采集进程退出后重新取得连续三组新鲜停稳及 HOLD 或关闭回执。结果不会自动覆盖生产外参。
+- `context.mode=eye_to_hand` 使用固定 D435i 和末端标定板，只校验预检保存的起点，不自动移动到该点。Runtime 计划仍要求 seed.json。首次无初值标定请使用独立 ROS 2 命令行流程，依次进行只读预检、现场确认和 30 点采样。
 
 ## 远程监督和恢复
 

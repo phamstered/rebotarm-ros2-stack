@@ -78,6 +78,7 @@ colcon test && colcon test-result --verbose
 | micro-ROS ros2_control (teleop/trajectory/gravity/calibration) | Jetson | `./scripts/start_arm_teleop.sh` (see `--position-controller`, `--gravity`, `--mode=calibration`) |
 | 左臂腕部 Gemini 305 | Jetson | `ros2 launch rebotarm_gazebo left_wrist_camera.launch.py camera_backend:=gemini305` |
 | 眼在手外 RealSense D435i | Jetson | `ros2 launch rebotarm_gazebo external_d435i.launch.py` |
+| D435i 自动手眼标定 | Jetson | [ROS 2 直连预检、六轴采样与独立复验](scripts/handeye/README.md) |
 | Sync + remote build | Dev machine | `./scripts/sync_and_build.sh` (uses `rsync --delete` — review first) |
 
 Gemini 305 默认限制 SDK 输入队列，全幅档提供可按需订阅的 [320×200 同源 RGBD 预览](docs/gemini305-camera.md#低延迟预览)。可传入 `gemini_low_latency:=false` 恢复原路径。

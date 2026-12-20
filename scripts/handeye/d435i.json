@@ -1,0 +1,24 @@
+{
+  "source_key": "b601-external-d435i",
+  "context": {
+    "mode": "eye_to_hand",
+    "image_topic": "/cameras/external/d435i/color/image_raw",
+    "camera_info_topic": "/cameras/external/d435i/color/camera_info",
+    "joint_topic": "/robot_feedback/joint_states",
+    "base_frame": "base_link",
+    "eef_frame": "link6",
+    "sensor_frame": "d435i_color_optical_frame",
+    "camera_body_frame": "d435i_link"
+  },
+  "board": {
+    "kind": "charuco",
+    "dictionary": "DICT_5X5_250",
+    "squares_x": 12,
+    "squares_y": 9,
+    "square_m": 0.015,
+    "marker_m": 0.01125,
+    "legacy_pattern": true
+  },
+  "board_reach_m": 0.30,
+  "joint4_window_rad": [-1.4, 1.4]
+}

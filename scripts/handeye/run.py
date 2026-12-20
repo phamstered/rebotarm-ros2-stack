@@ -4,7 +4,6 @@ import argparse
 import base64
 import html
 import json
-import os
 from pathlib import Path
 import socket
 import shutil
@@ -16,7 +15,11 @@ import uuid
 
 import cv2
 import numpy as np
-from geometry import ArmModel, angle, detect, fit, joint_candidates, joint_path, matrix, quality, solve, same_camera
+from capture import validate_config
+from external import (ExternalChecks, arm_joints, check_capture, check_origin,
+                      check_rigid_board, planning_eye, restrict_to_owner, validate_setup)
+from geometry import (ArmModel, angle, detect, fit, joint_candidates, joint_path,
+                      matrix, quality, same_camera, solve)
 
 
 def save(path, value):
@@ -113,13 +116,30 @@ def capture(context):
     return c,image
 
 
-def report(directory, status, samples, attempts, result=None):
+def report(directory, status, samples, attempts, result=None, *, context, preflight=False):
+    external = context['mode'] == 'eye_to_hand'
+    title = '眼在手外 · D435i' if external else '眼在手内 · 腕部相机'
+    control = ('只读预检<strong>无运动</strong>未连接电机发送进程' if preflight else
+               '控制<strong>POS_VEL · 6 轴</strong>独立 100 Hz ROS Topic 发送')
+    parent = context['base_frame'] if external else context['eef_frame']
+    reference = context['eef_frame'] if external else context['base_frame']
+    frames = html.escape(f"{parent} ← {context['sensor_frame']} · 用 {reference} ← 标定板 复验")
+    links = ' · '.join(
+        f'<a href="{name}">{label}</a>' for name, label in (
+            ('origin-detected.png', '起点检测图'), ('dataset.json', '原始数据'),
+            ('bootstrap.json', '初始候选'), ('plan.json', '候选姿态'),
+            ('events.jsonl', '执行事件'), ('owner.jsonl', '发送与固件反馈'))
+        if (directory / name).is_file())
     metrics=''
     if result:
         for key,label in [('training','训练'),('validation','独立复验')]:
             m=result[key]
             metrics+=f'<div class="metric">{label}<strong>{m["translation_max_m"]*1000:.2f} mm / {m["rotation_max_deg"]:.2f}°</strong>最大偏差</div>'
-        metrics+='<pre>link6 ← camera optical\n'+np.array2string(np.array(result['transform']).reshape(4,4),precision=6)+'</pre>'
+        for field, frame in [('transform', 'sensor_frame'), ('body_transform', 'camera_body_frame')]:
+            label = html.escape(f"{parent} ← {context[frame]}")
+            values = np.array2string(matrix(result[field]), precision=6)
+            metrics += f'<pre>{label}（平移单位 m）\n{values}</pre>'
+        metrics += '<a href="result.json">下载求解结果</a>'
     rows=[]; role_index={'training':0,'validation':0}
     for i,sample in enumerate(samples):
         role=sample['role']; index=role_index[role];role_index[role]+=1
@@ -152,10 +172,10 @@ def report(directory, status, samples, attempts, result=None):
     failures=''.join(f'<li>候选 {a["candidate"]}：{html.escape(a["reason"])}</li>' for a in attempts if not a['accepted'])
     body=f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ROS 2 自动手眼标定报告</title>
 <style>body{{background:#091a22;color:#dcebee;font:16px/1.7 system-ui;max-width:1200px;margin:32px auto;padding:24px}}h1,strong{{color:#78d9cb}}.cards{{display:flex;gap:20px;flex-wrap:wrap}}.metric{{padding:18px;background:#13303b;border-radius:12px}}strong{{display:block;font-size:28px}}table{{width:100%;border-collapse:collapse}}td,th{{text-align:left;padding:12px;border-bottom:1px solid #35505a}}img{{max-width:100%;border-radius:8px}}a{{color:#78d9cb}}pre{{overflow:auto}}.status{{padding:18px;background:#20323b}}</style>
-<h1>ROS 2 自动手眼标定报告</h1><p class="status">{html.escape(status)}</p><div class="cards"><div class="metric">有效采样<strong>{len(samples)} / 30</strong>24 训练 + 6 独立复验</div><div class="metric">控制<strong>POS_VEL · 6 轴</strong>独立 100 Hz ROS Topic 发送</div>{metrics}</div>
+<h1>ROS 2 自动手眼标定报告 · {title}</h1><p>{frames}</p><p class="status">{html.escape(status)}</p><div class="cards"><div class="metric">有效采样<strong>{len(samples)} / 30</strong>24 训练 + 6 独立复验</div><div class="metric">{control}</div>{metrics}</div>
 <p>未使用上位机、ros2_control Controller 或 MoveIt。目标为 URDF 内缩 0.01 rad 范围；运动插值速度 ≤ 0.1 rad/s，电机速度上限 0.2 rad/s。候选围绕保存起点，前三轴偏移 ≤ 0.12 rad，后三轴 ≤ 0.35 rad，末端位置偏移 ≤ 45 mm。仅做关节限位与视野预测，不包含碰撞规划。</p>
 <p>有效样本：至少 70% 角点、整板边界余量 ≥ 2.5%、覆盖率 ≥ 3%、重投影 RMS ≤ 0.8 px；运动停稳后使用图像时刻 TF。验收：训练及独立复验最大偏差 ≤ 5 mm / 2°。结果未写入生产 TF。</p>
-<p><a href="dataset.json">原始数据</a> · <a href="plan.json">候选姿态</a> · <a href="events.jsonl">执行事件</a> · <a href="owner.jsonl">发送与固件反馈</a></p>
+<p>{links}</p>
 {timing}<h2>逐点记录</h2><table><tr><th>#</th><th>用途</th><th>角点</th><th>RMS</th><th>覆盖率</th><th>外参残差</th><th>图像</th></tr>{rows}</table><h2>拒绝记录</h2><ul>{failures or '<li>无</li>'}</ul></html>'''
     temporary=directory/'report.html.tmp';temporary.write_text(body);temporary.replace(directory/'report.html')
 
@@ -171,6 +191,12 @@ def import_samples(previous, directory, config):
         quality(board,s['detection'])
         matrix(s['capture']['robot']);matrix(s['detection']['target'])
         if s['role']!=('validation' if (i+1)%5==0 else 'training'): raise ValueError('Holdout roles changed')
+        if context['mode'] == 'eye_to_hand':
+            for accepted in result:
+                if (s['capture']['stamp_ns'] == accepted['capture']['stamp_ns'] or
+                        angle(matrix(s['capture']['robot']),
+                              matrix(accepted['capture']['robot'])) < np.deg2rad(5)):
+                    raise ValueError('Duplicate or near-identical external resume sample')
         for key in ('image','annotated'):
             source=(previous/s[key]).resolve();target_path=(directory/s[key]).resolve()
             if not source.is_relative_to(previous/'images') or not target_path.is_relative_to(directory.resolve()/'images'):
@@ -180,88 +206,235 @@ def import_samples(previous, directory, config):
     return result
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    for name in ('owner-socket','config','origin','seed-dataset','urdf','output'): parser.add_argument('--'+name,required=True)
-    parser.add_argument('--armed',action='store_true',required=True)
-    parser.add_argument('--resume-samples',help='Import accepted samples only into a new run; never replay prior commands')
-    args=parser.parse_args(); directory=Path(args.output)
-    directory.mkdir(parents=True,exist_ok=True)
-    # No replay after partial motion; start a new run directory explicitly.
-    with (directory/'started').open('x') as f: f.write(str(time.time()))
-    (directory/'images').mkdir(exist_ok=True)
-    event_file=(directory/'events.jsonl').open('a',buffering=1)
-    def event(kind,**kw):
-        row=dict(event=kind,time=time.time(),**kw)
-        event_file.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n');print(json.dumps(row,ensure_ascii=False),flush=True)
-    config=json.loads(Path(args.config).read_text());board=config['board'];context=config['context']
-    seed=json.loads(Path(args.seed_dataset).read_text()); saved=json.loads(Path(args.origin).read_text())
-    if seed['context']!=context or seed['board']!=board: raise ValueError('Seed dataset context/board differs')
-    eye=fit([s for s in seed['samples'] if s['role']=='training'])
-    model=ArmModel(args.urdf); names=saved['joints']['names']; positions=saved['joints']['positions']
-    target=[positions[names.index(f'joint{i}')] for i in range(1,7)]
-    samples=[];attempts=[];owner=None;result=None
-    if args.resume_samples:
-        samples=import_samples(args.resume_samples,directory,config)
-        event('import_samples',count=len(samples),source=args.resume_samples,motion_replayed=False)
-    dataset=dict(version=1,board=board,context=context,source_key=config['source_key'],samples=samples)
-    def checkpoint(status):
-        save(directory/'dataset.json',dataset);save(directory/'attempts.json',attempts)
-        report(directory,status,samples,attempts,result)
+def solve_result(samples, context):
+    mode = context['mode']
+    result = solve(samples, mode)
+    body_from_sensor = matrix(samples[0]['capture']['body_to_sensor'])
+    body = matrix(result['transform']) @ np.linalg.inv(body_from_sensor)
+    external = mode == 'eye_to_hand'
+    result.update(method='PARK', translation_unit='m',
+                  parent_frame=context['base_frame' if external else 'eef_frame'],
+                  optical_frame=context['sensor_frame'],
+                  camera_body_frame=context['camera_body_frame'],
+                  body_transform=body.flatten().tolist(),
+                  reference_frame=context['eef_frame' if external else 'base_frame'])
+    return result
+
+
+def write_images(directory, filename, image, annotation, annotated):
+    if not cv2.imwrite(str(directory / filename), image) or not cv2.imwrite(
+            str(directory / annotation), annotated):
+        raise RuntimeError('Could not save calibration images')
+
+
+def stopped_image(context, owner, event, index):
+    for attempt in range(2):
+        try:
+            return capture(context)
+        except RuntimeError as exc:
+            owner.status()
+            if not str(exc).startswith('Arm must remain stopped'):
+                raise
+            if attempt == 1:
+                raise ValueError(str(exc)) from exc
+            event('waiting_stable_capture', candidate=index)
+
+
+def collect_pose(index, candidate, owner, event, directory, dataset, origin, checks, eye):
+    context, board, samples = dataset['context'], dataset['board'], dataset['samples']
+    for old in samples:
+        if angle(matrix(old['capture']['robot']), matrix(candidate['robot'])) < np.deg2rad(5.5):
+            return 'Already covered by accepted orientation; no motion'
+    if checks:
+        checks.before_move(owner.status(), candidate['joints'])
+    owner.move(candidate['joints'], event)
+    owner.hold()
     try:
-        checkpoint('准备恢复保存的标定起点')
-        owner=Owner(args.owner_socket); event('start',origin=target,owner=owner.status())
-        owner.move(target,event);owner.hold()
-        c,image=capture(context); d,annotated=detect(board,c,image); quality(board,d)
-        same_camera(seed['samples'][0]['capture'],c)
-        for saved_sample in samples: same_camera(saved_sample['capture'],c)
-        cv2.imwrite(str(directory/'origin.png'),image);cv2.imwrite(str(directory/'origin-detected.png'),annotated)
-        save(directory/'origin.json',dict(capture=c,detection=d,requested_joints=target))
-        current=[c['joints']['positions'][c['joints']['names'].index(f'joint{i}')] for i in range(1,7)]
-        pool=joint_candidates(model,current,board,c,d,eye);save(directory/'plan.json',pool)
-        event('plan',candidates=len(pool),origin=current)
-        # View prediction uses only a seed X. Fit/validation below use new poses exclusively.
-        for index,candidate in enumerate(pool):
-            if len(samples)==30: break
-            if any(angle(matrix(s['capture']['robot']),matrix(candidate['robot']))<np.deg2rad(5.5) for s in samples):
-                attempts.append(dict(candidate=index+1,accepted=False,reason='Already covered by accepted orientation; no motion'))
-                continue
-            checkpoint(f'执行候选 {index+1}/{len(pool)}，已采 {len(samples)}/30')
-            owner.move(candidate['joints'],event);owner.hold()
-            try:
-                for capture_attempt in range(2):
-                    try:
-                        capture_data,image=capture(context);break
-                    except RuntimeError as exc:
-                        owner.status()
-                        if not str(exc).startswith('Arm must remain stopped'): raise
-                        if capture_attempt==1: raise ValueError(str(exc))
-                        event('waiting_stable_capture',candidate=index+1)
-                detection,annotated=detect(board,capture_data,image);quality(board,detection)
-                try: same_camera(c,capture_data)
-                except ValueError as exc: raise RuntimeError(str(exc))
-                for old in samples:
-                    if old['capture']['stamp_ns']==capture_data['stamp_ns']: raise RuntimeError('Duplicate image')
-                    if angle(matrix(old['capture']['robot']),matrix(capture_data['robot']))<np.deg2rad(5):
-                        raise ValueError('Measured orientation too close to an accepted sample')
-                number=len(samples)+1; filename=f'images/{number:02d}.png'; ann=f'images/{number:02d}-corners.png'
-                cv2.imwrite(str(directory/filename),image);cv2.imwrite(str(directory/ann),annotated)
-                # Interspersed holdout roles fixed by acceptance index, never optimized by result.
-                role='validation' if number%5==0 else 'training'
-                samples.append(dict(id=str(uuid.uuid4()),role=role,capture=capture_data,detection=detection,image=filename,annotated=ann))
-                attempts.append(dict(candidate=index+1,accepted=True,sample=number));event('sample',number=number,role=role,detection={k:v for k,v in detection.items() if k!='target'})
-            except ValueError as exc:
-                attempts.append(dict(candidate=index+1,accepted=False,reason=str(exc)));event('sample_rejected',candidate=index+1,reason=str(exc))
-            checkpoint(f'采样中：{len(samples)}/30')
-        if len(samples)!=30: raise RuntimeError(f'Candidate pool exhausted with {len(samples)}/30 usable samples')
-        owner.send({'op':'hold'});result=solve(samples);save(directory/'result.json',result)
-        checkpoint('30 点采样完成，独立复验通过' if result['validated'] else '30 点采样完成，独立复验未通过；外参不可作为已验收结果')
-        event('finished',validated=result['validated'],training=result['training'],validation=result['validation'])
+        c, image = stopped_image(context, owner, event, index)
+    except ValueError as exc:
+        if checks:
+            raise
+        return str(exc)
+    owner.status()
+    same_camera(origin['capture'], c)
+    if c['stamp_ns'] == origin['capture']['stamp_ns'] or any(
+            old['capture']['stamp_ns'] == c['stamp_ns'] for old in samples):
+        raise RuntimeError('Duplicate image')
+    try:
+        detection, annotated = detect(board, c, image)
+        quality(board, detection)
+    except ValueError as exc:
+        # With a board on the arm, loss of visibility can mean it has moved.
+        if checks:
+            raise RuntimeError('External board observation failed: ' + str(exc)) from exc
+        return str(exc)
+    if checks:
+        checks.observed(c, detection, owner.status(), candidate['joints'], eye)
+    if any(angle(matrix(old['capture']['robot']), matrix(c['robot'])) < np.deg2rad(5)
+           for old in samples):
+        return 'Measured orientation too close to an accepted sample'
+    number = len(samples) + 1
+    filename, ann = f'images/{number:02d}.png', f'images/{number:02d}-corners.png'
+    write_images(directory, filename, image, ann, annotated)
+    role = 'validation' if number % 5 == 0 else 'training'
+    samples.append(dict(id=str(uuid.uuid4()), role=role, capture=c, detection=detection,
+                        image=filename, annotated=ann))
+    event('sample', number=number, role=role,
+          detection={k: v for k, v in detection.items() if k != 'target'})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('config', 'urdf', 'output'):
+        parser.add_argument('--' + name, required=True)
+    parser.add_argument('--owner-socket')
+    parser.add_argument('--origin', help='Saved wrist start or external pose to verify without restoring')
+    parser.add_argument('--seed-dataset', help='Same setup, for predicting visibility only')
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--armed', action='store_true', help='Allow real six-axis motion')
+    action.add_argument('--preflight', action='store_true', help='Read-only external start and view check')
+    parser.add_argument('--resume-samples', help='Import accepted samples only, never replay commands')
+    args = parser.parse_args()
+    config = json.loads(Path(args.config).read_text())
+    board, context = config['board'], config['context']
+    model = ArmModel(args.urdf)
+    validate_config(dict(context, mode='capture'))
+    validate_setup(config, model)
+    mode = context['mode']
+    external = mode == 'eye_to_hand'
+    if args.armed and not args.owner_socket:
+        parser.error('--armed requires --owner-socket')
+    if args.preflight and (not external or args.owner_socket or args.resume_samples):
+        parser.error('--preflight is a read-only external check without owner or resume')
+    if not external and not (args.origin and args.seed_dataset):
+        parser.error('Wrist calibration requires --origin and --seed-dataset')
+    saved = json.loads(Path(args.origin).read_text()) if args.origin else None
+    seed = json.loads(Path(args.seed_dataset).read_text()) if args.seed_dataset else None
+    if seed is not None:
+        if seed['context'] != context or seed['board'] != board or (
+                external and seed['source_key'] != config['source_key']):
+            raise ValueError('Seed dataset belongs to another robot, camera or board')
+        if not seed['samples']:
+            raise ValueError('Empty seed dataset')
+    eye = None
+    if not external:
+        eye = fit([s for s in seed['samples'] if s['role'] == 'training'], mode)
+
+    directory = Path(args.output)
+    directory.mkdir(parents=True, exist_ok=True)
+    # Never replay a started directory, even when a run was interrupted.
+    with (directory / 'started').open('x') as marker:
+        marker.write(str(time.time()))
+    (directory / 'images').mkdir(exist_ok=True)
+    attempts, samples = [], []
+    dataset = dict(version=1, board=board, context=context, source_key=config['source_key'], samples=samples)
+    result = owner = None
+
+    def event(kind, **kw):
+        row = json.dumps(dict(event=kind, time=time.time(), **kw), ensure_ascii=False, allow_nan=False)
+        with (directory / 'events.jsonl').open('a') as log:
+            log.write(row + '\n')
+        print(row, flush=True)
+
+    def checkpoint(status):
+        save(directory / 'dataset.json', dataset)
+        save(directory / 'attempts.json', attempts)
+        report(directory, status, samples, attempts, result, context=context, preflight=args.preflight)
+
+    try:
+        if args.resume_samples:
+            samples.extend(import_samples(args.resume_samples, directory, config))
+            event('import_samples', count=len(samples), source=args.resume_samples, motion_replayed=False)
+        save(directory / 'config.json', config)
+        checkpoint('检查外置相机和当前停稳姿态' if external else '准备恢复保存的标定起点')
+        if args.armed:
+            owner = Owner(args.owner_socket)
+            event('start', mode=mode, owner=owner.status())
+            if external:
+                restrict_to_owner(model, owner.status())
+            else:
+                owner.move(arm_joints(saved.get('capture', saved)), event)
+            owner.hold()
+
+        c, image = capture(context)
+        d, annotated = detect(board, c, image)
+        quality(board, d)
+        origin = dict(capture=c, detection=d, config=config)
+        checks = None
+        if external:
+            current = check_capture(model, c, owner.status() if owner else None)
+            check_origin(saved, origin)
+            checks = ExternalChecks(model, origin)
+        else:
+            current = arm_joints(c)
+            origin['requested_joints'] = arm_joints(saved.get('capture', saved))
+        for sample in (seed['samples'] if seed else []) + samples:
+            same_camera(sample['capture'], c)
+        if external:
+            if seed:
+                eye = planning_eye(seed['samples'], origin)
+            elif len(samples) >= 10:
+                eye = planning_eye(samples, origin)
+            for sample in samples:
+                check_rigid_board(origin, sample, eye)
+        write_images(directory, 'origin.png', image, 'origin-detected.png', annotated)
+        save(directory / 'origin.json', origin)
+        save(directory / 'limits.json', [model.lower, model.upper])
+
+        def stage(initial):
+            pool = joint_candidates(model, current, board, c, d, eye, mode,
+                                    board_reach_m=config.get('board_reach_m'))
+            name = 'bootstrap' if initial else 'plan'
+            save(directory / (name + '.json'), pool)
+            event(name, candidates=len(pool), origin=current)
+            if args.preflight:
+                checkpoint('只读预检通过，已保存起点和候选姿态。未连接电机发送进程。')
+                return
+            count = 10 if initial else 30
+            for candidate in pool:
+                if len(samples) >= count:
+                    break
+                index = len(attempts) + 1
+                checkpoint(f'{"初始估计" if initial else "自动采样"} · 候选 {index}，已采 {len(samples)}/30')
+                reason = collect_pose(index, candidate, owner, event, directory, dataset, origin,
+                                      checks, eye)
+                if reason:
+                    attempts.append(dict(candidate=index, accepted=False, reason=reason))
+                    event('sample_rejected', candidate=index, reason=reason)
+                else:
+                    attempts.append(dict(candidate=index, accepted=True, sample=len(samples)))
+                checkpoint(f'采样中 · {len(samples)}/30')
+            if len(samples) < count:
+                raise RuntimeError(f'Candidate pool exhausted with {len(samples)}/{count} usable samples')
+
+        if eye is None:
+            stage(True)
+            if args.preflight:
+                return
+            # The first 10 accepted poses have 8 training samples. Do not pass
+            # the two withheld board observations into the planning estimate.
+            eye = planning_eye(samples, origin)
+        stage(False)
+        if args.preflight:
+            return
+        owner.hold()
+        result = solve_result(samples, context)
+        status = owner.status()
+        if checks:
+            check_capture(model, checks.last, status)
+        save(directory / 'result.json', result)
+        checkpoint('30 点采样完成，独立复验通过' if result['validated'] else
+                   '30 点采样完成，独立复验未通过，外参不可作为已验收结果')
+        event('finished', validated=result['validated'], training=result['training'],
+              validation=result['validation'])
     except BaseException as exc:
-        event('stopped',reason=str(exc));checkpoint('任务停止：'+str(exc)+'。已保留全部采样，未自动 DISABLE。')
+        event('stopped', reason=str(exc))
+        checkpoint('任务停止 · ' + str(exc) + '。已保留采样，未自动 DISABLE。')
         raise
     finally:
-        if owner: owner.close()
+        if owner:
+            owner.close()
 
 
-if __name__=='__main__': main()
+if __name__ == '__main__':
+    main()
