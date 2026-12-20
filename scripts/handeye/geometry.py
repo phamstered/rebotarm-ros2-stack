@@ -30,27 +30,52 @@ def margin(board, capture, target):
     if np.min((p @ target[:3, :3].T + target[:3, 3])[:, 2]) < .08:
         return -1.
     px = cv2.projectPoints(p, cv2.Rodrigues(target[:3, :3])[0], target[:3, 3],
-                           np.array(capture['k']).reshape(3, 3), np.array(capture['d']))[0].reshape(-1, 2)
+                           np.array(capture['k'], float).reshape(3, 3),
+                           np.array(capture['d'], float))[0].reshape(-1, 2)
     px /= [capture['width'], capture['height']]
     return float(min(px.min(), 1-px.max()))
+
+
+def _charuco_corners(board, image, k, d):
+    if not board.get('legacy_pattern', True):
+        raise ValueError('Automatic calibration supports legacy ChArUco layout only')
+    dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, board['dictionary']))
+    nx, ny = board['squares_x'], board['squares_y']
+    if hasattr(cv2.aruco, 'CharucoBoard_create'):  # Jetson / Ubuntu 22.04
+        cb = cv2.aruco.CharucoBoard_create(nx, ny, board['square_m'], board['marker_m'], dictionary)
+        corners, ids, _ = cv2.aruco.detectMarkers(image, dictionary)
+        if ids is None:
+            raise ValueError('No board markers')
+        _, cc, ci = cv2.aruco.interpolateCornersCharuco(
+            corners, ids, image, cb, cameraMatrix=k, distCoeffs=d)
+        chessboard = cb.chessboardCorners
+    else:
+        cb = cv2.aruco.CharucoBoard((nx, ny), board['square_m'], board['marker_m'], dictionary)
+        if hasattr(cb, 'setLegacyPattern'):
+            cb.setLegacyPattern(True)
+        elif ny % 2 == 0:
+            raise ValueError('OpenCV lacks legacy ChArUco support for even row counts')
+        params = cv2.aruco.CharucoParameters()
+        params.cameraMatrix, params.distCoeffs = k, d
+        cc, ci, _, ids = cv2.aruco.CharucoDetector(cb, params).detectBoard(image)
+        if ids is None:
+            raise ValueError('No board markers')
+        chessboard = cb.getChessboardCorners()
+        if ci is not None:
+            # Preserve the OpenCV 4.5 bottom-left board frame and corner IDs.
+            # setLegacyPattern restores the printed pattern only.
+            row, col = np.divmod(ci, nx - 1)
+            ci = (ny - 2 - row) * (nx - 1) + col
+    if ci is None or len(ci) < 8:
+        raise ValueError('Too few board corners')
+    return cc, ci, chessboard[ci.flatten()]
 
 
 def detect(board, capture, image):
     if capture['distortion_model'] not in ('plumb_bob', 'rational_polynomial', 'none'):
         raise ValueError('Unsupported camera distortion model')
-    dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, board['dictionary']))
-    cb = cv2.aruco.CharucoBoard_create(board['squares_x'], board['squares_y'],
-                                     board['square_m'], board['marker_m'], dictionary)
-    if not board.get('legacy_pattern', True):
-        raise ValueError('OpenCV 4.5 supports legacy ChArUco layout only')
-    k, d = np.array(capture['k']).reshape(3, 3), np.array(capture['d'])
-    corners, ids, _ = cv2.aruco.detectMarkers(image, dictionary)
-    if ids is None:
-        raise ValueError('No board markers')
-    _, cc, ci = cv2.aruco.interpolateCornersCharuco(corners, ids, image, cb, cameraMatrix=k, distCoeffs=d)
-    if ci is None or len(ci) < 8:
-        raise ValueError('Too few board corners')
-    points = cb.chessboardCorners[ci.flatten()]
+    k, d = np.array(capture['k'], float).reshape(3, 3), np.array(capture['d'], float)
+    cc, ci, points = _charuco_corners(board, image, k, d)
     ok, rv, tv = cv2.solvePnP(points, cc, k, d, flags=cv2.SOLVEPNP_ITERATIVE)
     if not ok or tv[2, 0] <= 0:
         raise ValueError('Board pose invalid')
@@ -77,15 +102,36 @@ def quality(board, d):
         raise ValueError('Board reprojection error too high')
 
 
-def candidates(board, capture, detection, eye):
-    origin = matrix(capture['robot']); world = origin @ eye @ matrix(detection['target'])
+def _robot_transform(robot, mode):
+    # The measured robot pose is always base <- link6. In the fixed-camera
+    # setup it is the board that travels with link6, so swap the robot frames.
+    if mode == 'eye_in_hand':
+        return robot
+    if mode == 'eye_to_hand':
+        return np.linalg.inv(robot)
+    raise ValueError(f'Unknown hand-eye mode: {mode}')
+
+
+def board_reference(robot, eye, target, mode='eye_in_hand'):
+    """Return the constant base <- board (wrist) or link6 <- board (external)."""
+    return _robot_transform(robot, mode) @ eye @ target
+
+
+def predict_target(robot, eye, reference, mode='eye_in_hand'):
+    """Predict optical <- board for a candidate base <- link6 robot pose."""
+    return np.linalg.inv(_robot_transform(robot, mode) @ eye) @ reference
+
+
+def candidates(board, capture, detection, eye, mode='eye_in_hand'):
+    origin = matrix(capture['robot'])
+    reference = board_reference(origin, eye, matrix(detection['target']), mode)
     pool = []
     for axis in itertools.product((-1., 0., 1.), repeat=3):
         if not any(axis): continue
         for degrees in (10, 16, 22, 28):
             rv = np.array(axis)*math.radians(degrees)/np.linalg.norm(axis)
             pose = origin @ transform(cv2.Rodrigues(rv)[0], [0, 0, 0])
-            m = margin(board, capture, np.linalg.inv(pose @ eye) @ world)
+            m = margin(board, capture, predict_target(pose, eye, reference, mode))
             if m >= .05: pool.append(dict(robot=pose.flatten().tolist(), margin=m))
     chosen = [origin]; ordered = []
     while pool:
@@ -99,9 +145,10 @@ def candidates(board, capture, detection, eye):
     return ordered
 
 
-def fit(samples):
+def fit(samples, mode='eye_in_hand'):
+    """Fit link6 <- optical (wrist) or base <- optical (external)."""
     if len(samples) < 8: raise ValueError('At least eight training poses required')
-    a = [matrix(s['capture']['robot']) for s in samples]
+    a = [_robot_transform(matrix(s['capture']['robot']), mode) for s in samples]
     b = [matrix(s['detection']['target']) for s in samples]
     # Reject nearly single-axis excitation before trusting the solver.
     rv = np.array([cv2.Rodrigues(a[0][:3, :3].T @ p[:3, :3])[0].ravel() for p in a[1:]])
@@ -112,27 +159,33 @@ def fit(samples):
     return matrix(transform(r, t))
 
 
-def evaluate(samples, eye, reference):
-    world = [matrix(s['capture']['robot']) @ eye @ matrix(s['detection']['target']) for s in samples]
-    translation = [float(np.linalg.norm(p[:3, 3]-reference[:3, 3])) for p in world]
-    rotation = [math.degrees(angle(p, reference)) for p in world]
+def _references(samples, eye, mode):
+    return [board_reference(matrix(s['capture']['robot']), eye, matrix(s['detection']['target']), mode)
+            for s in samples]
+
+
+def evaluate(samples, eye, reference, mode='eye_in_hand'):
+    poses = _references(samples, eye, mode)
+    translation = [float(np.linalg.norm(p[:3, 3]-reference[:3, 3])) for p in poses]
+    rotation = [math.degrees(angle(p, reference)) for p in poses]
     return dict(translation_max_m=max(translation), rotation_max_deg=max(rotation),
                 translation_rms_m=float(np.sqrt(np.mean(np.square(translation)))),
                 rotation_rms_deg=float(np.sqrt(np.mean(np.square(rotation)))),
                 translation_m=translation, rotation_deg=rotation)
 
 
-def solve(samples):
+def solve(samples, mode='eye_in_hand'):
     training = [s for s in samples if s['role'] == 'training']
     validation = [s for s in samples if s['role'] == 'validation']
     if len(validation) < 3: raise ValueError('Independent validation missing')
-    eye = fit(training)
-    worlds = [matrix(s['capture']['robot']) @ eye @ matrix(s['detection']['target']) for s in training]
-    u, _, vt = np.linalg.svd(sum(p[:3, :3] for p in worlds))
+    eye = fit(training, mode)
+    poses = _references(training, eye, mode)
+    u, _, vt = np.linalg.svd(sum(p[:3, :3] for p in poses))
     rotation = u @ np.diag([1, 1, np.linalg.det(u @ vt)]) @ vt
-    reference = transform(rotation, np.mean([p[:3, 3] for p in worlds], axis=0))
-    result = dict(transform=eye.flatten().tolist(), reference=reference.flatten().tolist(),
-                  training=evaluate(training, eye, reference), validation=evaluate(validation, eye, reference))
+    reference = transform(rotation, np.mean([p[:3, 3] for p in poses], axis=0))
+    result = dict(mode=mode, transform=eye.flatten().tolist(), reference=reference.flatten().tolist(),
+                  training=evaluate(training, eye, reference, mode),
+                  validation=evaluate(validation, eye, reference, mode))
     result['validated'] = all(result[k]['translation_max_m'] <= .005 and result[k]['rotation_max_deg'] <= 2 for k in ('training', 'validation'))
     return result
 
@@ -179,33 +232,84 @@ class ArmModel:
         return result
 
 
-def joint_candidates(model, start, board, capture, detection, eye):
-    origin=model.fk(start); measured=matrix(capture['robot'])
-    if np.linalg.norm(origin[:3,3]-measured[:3,3])>.002 or angle(origin, measured)>math.radians(.5):
+def _visible_radius(board, capture, target):
+    """Estimate free space around the observed board in camera coordinates."""
+    # Without an external extrinsic we know the maximum displacement, not its
+    # direction. Project all eight corners of the displacement box including
+    # distortion. As with a known mount, visibility is rechecked after capture.
+    low, high = 0., .20
+    offsets = np.array(list(itertools.product((-1., 1.), repeat=3)))
+    for _ in range(12):
+        distance = (low + high) / 2
+        if all(margin(board, capture, transform(np.eye(3), xyz) @ target) >= .05
+               for xyz in offsets * distance):
+            low = distance
+        else:
+            high = distance
+    return low
+
+
+def joint_candidates(model, start, board, capture, detection, eye, mode='eye_in_hand',
+                     *, board_reach_m=None):
+    origin = model.fk(start)
+    measured = matrix(capture['robot'])
+    if (np.linalg.norm(origin[:3, 3] - measured[:3, 3]) > .002 or
+            angle(origin, measured) > math.radians(.5)):
         raise ValueError('URDF forward kinematics does not match acquisition-time TF')
-    world=measured@eye@matrix(detection['target']); rng=np.random.default_rng(104)
-    pool=[]
+    target = matrix(detection['target'])
+    bootstrap = eye is None
+    if bootstrap:
+        if mode != 'eye_to_hand' or board_reach_m is None:
+            raise ValueError('Only a fixed camera with a measured board reach can start without a seed')
+        diagonal = math.hypot(board['squares_x'], board['squares_y']) * board['square_m']
+        if not math.isfinite(board_reach_m) or board_reach_m < diagonal / 2:
+            raise ValueError('Invalid bound on distance from link6 to farthest board corner')
+        budget = _visible_radius(board, capture, target)
+    else:
+        reference = board_reference(measured, eye, target, mode)
+
+    rng = np.random.default_rng(104)
+    pool = []
+    bounds = [.04, .04, .04, .16, .16, .16] if bootstrap else [.12, .12, .12, .35, .35, .35]
     for _ in range(3000):
-        delta=rng.uniform(-1,1,6)*[.12,.12,.12,.35,.35,.35]
-        q=np.array(start)+delta
-        if np.any(q<np.array(model.lower)+.01) or np.any(q>np.array(model.upper)-.01): continue
-        pose=model.fk(q)
-        if np.linalg.norm(pose[:3,3]-origin[:3,3])>.045 or angle(pose,origin)>math.radians(30): continue
-        m=margin(board,capture,np.linalg.inv(pose@eye)@world)
-        if m>=.05: pool.append(dict(joints=q.tolist(),robot=pose.flatten().tolist(),margin=m))
-    ordered=[]
-    rotations=np.array([matrix(c['robot'])[:3,:3] for c in pool])
-    if len(pool)<30: raise ValueError('Insufficient whole-board candidates')
+        q = np.array(start) + rng.uniform(-1, 1, 6) * bounds
+        if np.any(q < np.array(model.lower) + .01) or np.any(q > np.array(model.upper) - .01):
+            continue
+        pose = model.fk(q)
+        shift = np.linalg.norm(pose[:3, 3] - origin[:3, 3])
+        theta = angle(pose, origin)
+        if bootstrap:
+            # For any point rigidly mounted within radius r of link6,
+            # displacement is bounded by |dt| + 2 r sin(theta/2).
+            bound = float(shift + 2 * board_reach_m * math.sin(theta / 2))
+            if shift <= .020 and theta <= math.radians(12) and bound <= budget:
+                pool.append(dict(joints=q.tolist(), robot=pose.flatten().tolist(),
+                                 displacement_bound_m=bound, view_budget_m=budget))
+        elif shift <= .045 and theta <= math.radians(30):
+            m = margin(board, capture, predict_target(pose, eye, reference, mode))
+            if m >= .05:
+                pool.append(dict(joints=q.tolist(), robot=pose.flatten().tolist(), margin=m))
+
+    required = 10 if bootstrap else 30
+    if len(pool) < required:
+        raise ValueError('Insufficient whole-board candidates. Check start, reach and image margins')
+    rotations = np.array([matrix(c['robot'])[:3, :3] for c in pool])
+
     def distances(rotation):
-        return np.arccos(np.clip((np.einsum('nij,ij->n',rotations,rotation)-1)/2,-1,1))
-    minimum=distances(origin[:3,:3]); margins=np.array([c['margin'] for c in pool]); available=np.ones(len(pool),bool)
-    while np.any(available) and len(ordered)<80:
-        scores=np.where(available & (minimum>=math.radians(6)),minimum+.1*margins,-1)
-        index=int(np.argmax(scores))
-        if scores[index]<0: break
-        ordered.append(pool[index]);available[index]=False
-        minimum=np.minimum(minimum,distances(rotations[index]))
-    if len(ordered)<30: raise ValueError(f'Only {len(ordered)} visible diverse joint poses; need 30')
+        return np.arccos(np.clip((np.einsum('nij,ij->n', rotations, rotation) - 1) / 2, -1, 1))
+
+    minimum = distances(origin[:3, :3])
+    margins = np.array([c.get('margin', 0.) for c in pool])
+    ordered = []
+    while len(ordered) < 80:
+        scores = np.where(minimum >= math.radians(6), minimum + .1 * margins, -1)
+        index = int(np.argmax(scores))
+        if scores[index] < 0:
+            break
+        ordered.append(pool[index])
+        minimum = np.minimum(minimum, distances(rotations[index]))
+    if len(ordered) < required:
+        raise ValueError(f'Only {len(ordered)} visible diverse joint poses; need {required}')
     return ordered
 
 

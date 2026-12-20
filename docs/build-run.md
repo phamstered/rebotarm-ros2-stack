@@ -111,6 +111,8 @@ ros2 topic hz /cameras/external/d435i/color/preview
 
 **外参边界**　D435i 只发布以 `d435i_link` 为根的相机内部变换。眼在手外标定前不发布 `base_link → d435i_link`，也不连接到 `camera_link` 或 `link6`。共用 `/tf_static` 时两台相机的子帧名称各自独立。标定完成前可以读取图像和内参，不能直接将它的点云用于基座坐标下的定位。
 
+**眼在手外自动标定**　固定 D435i，将 ChArUco 板刚性安装在 link6 上。按 [ROS 2 独立标定步骤](https://github.com/phamstered/rebotarm-ros2-stack/blob/main/scripts/handeye/README.md) 核对标定板参数、最远板角距离和 joint4 活动区间。先用 `ros2 run rebotarm_calibration run.py --preflight` 配合配置、URDF 和输出目录执行只读检查。现场确认后，单独启动六轴 POS_VEL 发送进程和采集客户端。首次标定可从当前停稳姿态估计初值，直接使用原始 RGB 和图像时刻 TF，在 30 个姿态中留出 6 个独立复验。检查 HTML 报告中的 `base_link ← d435i_link` 机身变换。结果不会自动写入生产 TF。该流程没有碰撞规划，必须核对整段运动和附加标定板的空间。
+
 以下检查应在每个数据话题上看到唯一的对应发布者。对齐深度的 `frame_id` 应与表中的光学帧一致。
 
 ```bash
