@@ -14,8 +14,12 @@ def status_error(status, drive, mask, speed, phase):
         return 'invalid positive motor speed cap'
     if status.protocol_version < 4 or not status.boot_id or not status.control_epoch:
         return 'protocol 4 and valid firmware identity required'
-    if status.fault_code or status.switching or status.operation_state == 1:
-        return 'firmware fault or pending configuration'
+    if status.fault_code:
+        reason = {8: 'CAN_TX', 11: 'COMMAND_LOSS_LATCHED'}.get(status.fault_code, 'firmware fault')
+        return (f'fault_code={status.fault_code} reason={reason} firmware_seq={status.last_command_sequence} '
+                f'epoch={status.control_epoch} boot={status.boot_id}')
+    if status.switching or status.operation_state == 1:
+        return 'pending drive configuration'
     if phase in ('disabled', 'preflight'):
         if status.mode != 3 or status.enabled_joint_mask or not status.disabled_verified or status.lease_id:
             return 'fresh global DISABLE proof without a lease required'
@@ -127,6 +131,12 @@ def runtime_reply(reply, requested_at, now):
         return None
 
 
+def guard_failure(progress):
+    current = progress['error'] or 'insufficient progressing feedback'
+    first = progress.get('first_fault')
+    return f'first {first}, latest {current}' if first and first != current else current
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=['preflight', 'ready', 'disabled', 'stationary'])
@@ -163,10 +173,14 @@ def main():
             return
         if identity != progress['identity']:
             progress.update(stamp=0, count=0, sequence=None, identity=identity)
+            progress.pop('first_fault', None)
         if stamp <= progress['stamp']:
             return  # Replays cannot establish advancing source evidence.
         progress['stamp'] = stamp
         error = status_error(status, args.drive, args.mask, args.speed, args.phase)
+        if status.fault_code and status.protocol_version >= 4 and status.boot_id and status.control_epoch:
+            # A watchdog latch can follow a CAN failure after command publication stops.
+            progress.setdefault('first_fault', error)
         if error is None and args.phase in ('ready', 'stationary'):
             now = time.monotonic()
             if now - runtime['at'] >= .5 or not runtime_matches(runtime['value'], status, args.drive, args.mask, args.speed, args.phase):
@@ -241,7 +255,7 @@ def main():
                     pending = client.call_async(Trigger.Request())
             rclpy.spin_once(node, timeout_sec=.02)
         if progress['count'] < 3:
-            raise RuntimeError(progress['error'] or 'insufficient progressing feedback')
+            raise SystemExit(f'Drive check failed: {args.drive} phase={args.phase} {guard_failure(progress)}')
         print(f'Drive verified: {args.drive} mask={args.mask} phase={args.phase} sequence={progress["sequence"]}')
     finally:
         node.destroy_node()

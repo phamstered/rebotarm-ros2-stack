@@ -163,6 +163,20 @@ boot/epoch/source/lease 的 V2 TRACK 消息持续更新位置，到位后继续�
 `configured_joint_mask`，它们描述配置，不替代固件实时读回。完整桌面切换流程和现场验证
 仍需与配套上位机版本联调，不能仅凭底层测试通过认定已安装或可现场使用。
 
+### MIT 启动与日志
+
+先查硬件插件首次记录的 `Motion inhibited: drive=MIT`。例如
+`fault_code=8 reason=CAN_TX stage=MotorControlStatus` 表示固件报告 CAN 发送失败，
+插件收到该状态后停止发布运动指令。后续若出现 `fault_code=11 reason=COMMAND_LOSS_LATCHED`，
+可能是停发后触发的指令丢失锁存。仅凭这两个码无法确定故障关节或 CAN 发送失败的具体原因。
+`error_code` 是操作错误码，不能按同一数值的 `fault_code` 解读。
+
+日志使用准入判断时的同一份状态。有效反馈包含固件已受理序号、启动身份、配置代次、
+所有者、租约以及使能和验证掩码。反馈过期时仅报告原因、检查阶段、接收年龄
+`age_ms` 和超时门限，不引用旧帧的故障码。无有效时间时 `age_ms=-1`。
+只读启动检查 `trajectory_drive_guard.py` 未通过时以单行报告失败阶段和原因，
+同一身份下先后观察到不同故障时保留首次故障和最后状态。插件不会自动 DISABLE 或续跑轨迹。
+
 ### POS_VEL 启动与日志
 
 受管 POS_VEL launch 先将 `Stm32H723ArmSystem` 保持在 inactive。辅助进程核对本次启动的 Manager PID、节点唯一性和硬件状态，在 12 秒内看到两次递增的 inactive 写循环计数后才请求一次激活。此时执行原有准入、CONFIGURE、ACQUIRE，避免启动实时线程的耗时占用首帧窗口。生命周期激活服务等待上限为 15 秒，结果不明时不重发。激活后由正常写循环发送实测位置保持帧（V2 TRACK），不单独开发布线程。

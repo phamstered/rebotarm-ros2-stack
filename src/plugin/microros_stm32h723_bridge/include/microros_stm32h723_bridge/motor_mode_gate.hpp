@@ -93,26 +93,51 @@ public:
     return reboot;
   }
 
+  // Legacy MIT checks only its required joints. Managed MIT must additionally
+  // match the activation identity, with all seven drives verified as MIT.
+  const char * mit_rejection(
+    uint32_t required_mask, bool require_v2, Clock::time_point now,
+    std::chrono::milliseconds timeout, bool managed = false, uint64_t boot = 0,
+    uint32_t epoch = 0) const
+  {
+    if (!observed_ && !managed && !require_v2) {return nullptr;}
+    if (!valid_) {return "invalid or missing MotorControlStatus";}
+    if (now < received_at_ || now - received_at_ >= timeout) {return "stale MotorControlStatus";}
+    if (snapshot_.fault_code == 8) {return "CAN_TX";}
+    if (snapshot_.fault_code == 11) {return "COMMAND_LOSS_LATCHED";}
+    if (snapshot_.fault_code) {return "firmware fault";}
+    if (snapshot_.error_code) {return "firmware operation error";}
+    if (snapshot_.switching || snapshot_.operation_state == 1) {return "drive switching";}
+    if (snapshot_.owner_source_id) {return "unexpected owner_source_id";}
+    if (snapshot_.lease_id) {return "unexpected lease_id";}
+    if (!required_mask || (required_mask & ~0x7fU)) {return "invalid joint mask";}
+    if (managed) {
+      if (snapshot_.protocol_version < 4) {return "protocol 4 required";}
+      if (snapshot_.boot_id != boot) {return "boot_id changed";}
+      if (snapshot_.control_epoch != epoch) {return "control_epoch changed";}
+      if (snapshot_.enabled_joint_mask & ~required_mask) {return "unexpected enabled joint";}
+    }
+    const auto verify = managed ? 0x7fU : required_mask;
+    if ((snapshot_.verified_joint_mask & verify) != verify) {return "unverified joint";}
+    for (std::size_t index = 0; index < snapshot_.control_modes.size(); ++index) {
+      if ((verify & (1U << index)) && snapshot_.control_modes[index] != 1) {
+        return "drive mode mismatch";
+      }
+    }
+    return nullptr;
+  }
+
   bool allows_mit(
     uint32_t required_mask, bool require_v2, Clock::time_point now,
     std::chrono::milliseconds timeout) const
   {
-    if (!observed_) {return !require_v2;}
-    if (!valid_ || now < received_at_ || now - received_at_ >= timeout ||
-      snapshot_.switching || snapshot_.operation_state == 1 ||
-      snapshot_.owner_source_id != 0 || snapshot_.lease_id != 0 ||
-      snapshot_.fault_code != 0 || snapshot_.error_code != 0 ||
-      required_mask == 0 || (required_mask & ~0x7fU) != 0 ||
-      (snapshot_.verified_joint_mask & required_mask) != required_mask)
-    {
-      return false;
-    }
-    for (std::size_t index = 0; index < snapshot_.control_modes.size(); ++index) {
-      if ((required_mask & (1U << index)) && snapshot_.control_modes[index] != 1) {
-        return false;
-      }
-    }
-    return true;
+    return !mit_rejection(required_mask, require_v2, now, timeout);
+  }
+
+  int64_t age_ms(Clock::time_point now) const
+  {
+    if (!valid_ || now < received_at_) {return -1;}
+    return std::chrono::duration_cast<std::chrono::milliseconds>(now - received_at_).count();
   }
 
   // Readback only; it neither acquires permission nor refreshes the lease.

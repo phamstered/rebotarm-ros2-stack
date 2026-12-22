@@ -78,13 +78,13 @@ private:
   void joint_state_callback(const sensor_msgs::msg::JointState::SharedPtr message);
   void status_callback(const msg::HardwareStatus::SharedPtr message);
   void motor_control_callback(const msg::MotorControlStatus::SharedPtr message);
-  bool motor_control_ready();
+  bool motor_control_ready(const char * inhibit_stage = nullptr);
   bool activate_managed_drive();
   bool measured_hold_targets(const TrajectoryDrive::Values & measured,
     TrajectoryDrive::Values & targets, std::string & error);
-  bool drive_ready_locked();
+  bool drive_ready_locked(const char * inhibit_stage = nullptr);
   long acquire_elapsed_ms() const;
-  void inhibit_drive_locked(const char * stage);
+  void inhibit_drive_locked(const char * stage, const char * reason, MotorModeGate::Clock::time_point now);
   bool publish_pos_vel(const std::array<double, kJointCount> & targets);
   void inhibit_motion(const char * reason);
   void request_safe_stop(

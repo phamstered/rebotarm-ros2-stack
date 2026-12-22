@@ -204,6 +204,9 @@ After explicit supported shutdown and fresh DISABLE proof, use
 or `--profile=trajectory_pos_vel --pos-vel-speed=0.2` with the same support/cleanup flags.
 These select `trajectory_mit.launch.py` (JTC + gravity) and `trajectory_pos_vel.launch.py`
 (JTC without active effort), respectively. Conflicting drive/gravity arguments are rejected.
+For MIT, inspect the first `Motion inhibited: drive=MIT` entry. It identifies
+the failing check and distinguishes a CAN transmit fault from a later
+[command-loss latch](docs/motor-control-v2.md#mit-启动与日志).
 For POS_VEL, launch keeps the hardware inactive until the new manager's write
 loop advances. It activates the hardware once and waits for a firmware ACK of
 the measured-position hold stream before starting the joint state broadcaster

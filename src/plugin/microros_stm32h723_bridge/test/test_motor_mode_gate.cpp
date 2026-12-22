@@ -111,6 +111,47 @@ static void check_protocol(uint8_t version)
   assert(!stop.confirms_disable(10, 12, now, 1s));
 }
 
+static void check_mit_diagnostics()
+{
+  const auto now = MotorModeGate::Clock::now();
+  MotorModeGate gate;
+  assert(gate.age_ms(now) == -1);
+  assert(gate.mit_rejection(0x41, false, now, 1s, true, 12, 4));
+  MotorModeGate::Snapshot status;
+  status.protocol_version = 4;
+  status.boot_id = 12;
+  status.control_epoch = 4;
+  status.source_stamp = 100;
+  status.verified_joint_mask = 0x7f;
+  status.control_modes.fill(1);
+  auto check = [&](MotorModeGate::Snapshot sample, const char * expected) {
+      sample.source_stamp = ++status.source_stamp;
+      gate.observe(sample, now);
+      const auto * reason = gate.mit_rejection(0x41, true, now, 1s, true, 12, 4);
+      if (expected) {assert(reason && std::string(reason) == expected);}
+      else {assert(!reason);}
+    };
+  check(status, nullptr);
+  auto changed = status; changed.protocol_version = 3; check(changed, "protocol 4 required");
+  changed = status; changed.enabled_joint_mask = 2; check(changed, "unexpected enabled joint");
+  changed = status; changed.verified_joint_mask = 0x41; check(changed, "unverified joint");
+  assert(gate.allows_mit(0x41, true, now, 1s));  // Legacy partial mask.
+  changed = status; changed.control_modes[2] = 2; check(changed, "drive mode mismatch");
+  changed = status; changed.owner_source_id = 1; check(changed, "unexpected owner_source_id");
+  changed = status; changed.lease_id = 5; check(changed, "unexpected lease_id");
+  changed = status; changed.switching = true; check(changed, "drive switching");
+  changed = status; changed.error_code = 8; check(changed, "firmware operation error");
+  changed.fault_code = 8; check(changed, "CAN_TX");
+  gate.observe(status, now + 900ms);  // Same stamp cannot erase the fault or renew its age.
+  assert(gate.age_ms(now + 950ms) == 950);
+  assert(std::string(gate.mit_rejection(0x41, true, now + 950ms, 1s)) == "CAN_TX");
+  assert(std::string(gate.mit_rejection(0x41, true, now + 1s, 1s)) == "stale MotorControlStatus");
+  changed.fault_code = 11; check(changed, "COMMAND_LOSS_LATCHED");
+  changed.fault_code = 99; check(changed, "firmware fault");
+  changed = status; changed.control_epoch++; check(changed, "control_epoch changed");
+  changed = status; changed.boot_id++; check(changed, "boot_id changed");
+}
+
 static void check_pos_vel_diagnostics()
 {
   const auto now = MotorModeGate::Clock::now();
@@ -145,6 +186,7 @@ static void check_pos_vel_diagnostics()
 
 int main()
 {
+  check_mit_diagnostics();
   check_pos_vel_diagnostics();
   check_protocol(2);
   check_protocol(3);
