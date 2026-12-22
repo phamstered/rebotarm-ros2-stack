@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Drain one already-disabled managed trajectory profile before its owner stops launch."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+
+PACKAGE = 'microros_stm32h723_bridge'
+PLUGIN = '/microros_stm32h723_hardware'
+MANAGER = '/controller_manager'
+PROFILES = {'trajectory_mit.launch.py': 'MIT', 'trajectory_pos_vel.launch.py': 'POS_VEL'}
+JTC = 'joint_trajectory_controller/JointTrajectoryController'
+CONTROLLERS = {
+    'arm_trajectory_controller': JTC,
+    'gripper_trajectory_controller': JTC,
+    'gravity_compensation_controller': PACKAGE + '/GravityCompensationController',
+    'arm_teleop_controller': 'position_controllers/JointGroupPositionController',
+    'joint4_calibration_controller': PACKAGE + '/Joint4CalibrationController',
+    'vla_position_controller': PACKAGE + '/VlaPositionController',
+    'joint_state_broadcaster': 'joint_state_broadcaster/JointStateBroadcaster',
+}
+
+
+def manager_identity(pid, proc=Path('/proc')):
+    """Bind a PID to an installed manager and its profile launch, including start times."""
+    manager = proc / str(pid)
+    if pid <= 1 or os.readlink(manager / 'exe') != '/opt/ros/humble/lib/controller_manager/ros2_control_node':
+        raise RuntimeError(f'not a local Humble controller manager PID {pid}')
+
+    def identify(path):
+        env = (path / 'environ').read_bytes().split(b'\0')
+        domains = [v.split(b'=', 1)[1] for v in env if v.startswith(b'ROS_DOMAIN_ID=')]
+        if (path.stat().st_uid != os.geteuid() or
+                (domains or [b'0']) != [os.environ.get('ROS_DOMAIN_ID', '0').encode()]):
+            raise RuntimeError(f'unexpected UID or ROS domain for PID {path.name}')
+        # /proc/PID/stat fields 4 (PPID) and 22 (starttime) follow a parenthesized comm.
+        fields = (path / 'stat').read_text().rsplit(')', 1)[1].split()
+        return int(fields[1]), int(fields[19])
+
+    parent_pid, start = identify(manager)
+    parent = proc / str(parent_pid)
+    _, parent_start = identify(parent)
+    command = (parent / 'cmdline').read_text().split('\0')
+    if command[0] == '/usr/bin/python3':
+        command = command[1:]
+    if (command[:3] != ['/opt/ros/humble/bin/ros2', 'launch', PACKAGE] or
+            len(command) < 4 or command[3] not in PROFILES):
+        raise RuntimeError(f'PID {pid} has no managed trajectory profile parent')
+    return PROFILES[command[3]], start, parent_pid, parent_start
+
+
+class DisabledProof:
+    """One uninterrupted, explicitly acknowledged stop across all controller changes."""
+
+    def __init__(self):
+        self.identity = None
+        self.sequence = None
+        self.stamps = {}
+        self.received = {}
+        self.counts = {'hardware': 0, 'motor': 0}
+        self.error = None
+
+    def receive(self, topic, status):
+        if self.error:
+            return
+        now = time.monotonic()
+        stamp = status.header.stamp
+        ns = stamp.sec * 10**9 + stamp.nanosec
+        sequence = status.last_command_sequence
+        if (status.mode != 3 or status.fault_code or not sequence or
+                self.sequence not in (None, sequence)):
+            self.error = (f'{topic} lost DISABLE: mode={status.mode} fault={status.fault_code} '
+                          f'sequence={sequence} expected={self.sequence}')
+        elif not 0 <= stamp.nanosec < 10**9 or ns <= self.stamps.get(topic, 0):
+            self.error = f'{topic} source timestamp invalid or not advancing'
+        elif not -50_000_000 <= time.time_ns() - ns < 500_000_000:
+            self.error = f'{topic} source timestamp stale or ahead of ROS host'
+        elif now - self.received.get(topic, now) > .5:
+            self.error = f'{topic} feedback interrupted'
+        elif topic == 'motor':
+            identity = (str(status.boot_id), status.control_epoch)
+            if (status.protocol_version < 4 or not status.boot_id or not status.control_epoch or
+                    self.identity not in (None, identity) or not status.disabled_verified or
+                    status.enabled_joint_mask or status.lease_id or status.switching or
+                    status.operation_state == 1):
+                self.error = (f'invalid global DISABLE proof: boot/epoch={identity} '
+                              f'expected={self.identity} verified={status.disabled_verified} '
+                              f'enabled={status.enabled_joint_mask} lease={status.lease_id} '
+                              f'switching={status.switching} operation={status.operation_state}')
+            self.identity = identity
+        self.sequence = sequence
+        self.stamps[topic] = ns
+        self.received[topic] = now
+        self.counts[topic] += 1
+
+    def check(self):
+        if self.error:
+            raise RuntimeError(self.error)
+        for topic, count in self.counts.items():
+            if (count < 3 or time.monotonic() - self.received[topic] >= .5 or
+                    not -50_000_000 <= time.time_ns() - self.stamps[topic] < 500_000_000):
+                raise RuntimeError(f'missing stable fresh DISABLE feedback on {topic}')
+
+
+def check_graph(names, *, discovering=False):
+    complete = True
+    for expected in (MANAGER, PLUGIN):
+        matches = [ns for name, ns in names if name == expected[1:]]
+        if not matches and discovering:
+            complete = False
+        elif matches != ['/']:
+            raise RuntimeError(f'ambiguous or missing {expected}: namespaces={matches}')
+    return complete
+
+
+def reset_inhibited(runtime, identity):
+    """A reboot invalidates a bound session. An epoch change alone never qualifies."""
+    boot = runtime.get('boot_id')
+    epoch = runtime.get('control_epoch')
+    return (isinstance(boot, str) and 0 < len(boot) <= 20 and boot.isascii() and
+            boot.isdecimal() and boot[0] != '0' and int(boot) < 2**64 and
+            type(epoch) is int and 0 < epoch < 2**32 and boot != identity[0] and
+            runtime.get('motion_inhibited') is True and runtime.get('ready') is False)
+
+
+def check_snapshot(pid, drive, identity, runtime, components, controllers, *, recover_reset=False):
+    if (runtime.get('schema_version') != 1 or runtime.get('managed') is not True or
+            runtime.get('manager_pid') != pid or runtime.get('drive_mode') != drive or
+            runtime.get('joint_mask') not in (63, 127)):
+        raise RuntimeError(f'unexpected managed drive for PID {pid} profile {drive}')
+    if (len(components) != 1 or components[0].name != 'Stm32H723ArmSystem' or
+            components[0].type != 'system' or components[0].class_type != PACKAGE + '/MicroRosSystem' or
+            components[0].state.id not in (2, 3) or
+            runtime.get('active') is not (components[0].state.id == 3)):
+        raise RuntimeError('unexpected hardware component or lifecycle state')
+    firmware = (runtime.get('boot_id'), runtime.get('control_epoch'))
+    # Activation may have failed before the hardware plugin bound a firmware session.
+    unbound = firmware == ('0', 0) and not runtime['active']
+    if firmware != identity and not unbound and not (recover_reset and reset_inhibited(runtime, identity)):
+        raise RuntimeError(f'plugin firmware {firmware} differs from DISABLE proof {identity}')
+    allowed_active = {'joint_state_broadcaster', 'arm_trajectory_controller', 'gripper_trajectory_controller'}
+    if drive == 'MIT':
+        allowed_active.add('gravity_compensation_controller')
+    states = {}
+    for entry in controllers:
+        name = entry.name
+        if (name in states or name not in CONTROLLERS or entry.type != CONTROLLERS[name] or
+                entry.state not in ('active', 'inactive', 'unconfigured') or
+                (name == 'gripper_trajectory_controller' and runtime['joint_mask'] != 127) or
+                (entry.state == 'active' and (name not in allowed_active or not runtime['active']))):
+            raise RuntimeError(f'unexpected controller {name} type={entry.type} state={entry.state}')
+        states[name] = entry.state
+    return (firmware, runtime['active'], runtime['joint_mask']), states
+
+
+def drain(peer):
+    """Each postcondition also serves as the precondition for the next call."""
+    session, states = peer.snapshot()
+    order = [name for name in CONTROLLERS if name in states]
+    active = [name for name in order if states[name] == 'active']
+
+    def confirm():
+        observed, actual = peer.snapshot()
+        if observed != session or actual != states:
+            raise RuntimeError(f'changed session or unexpected controllers: expected={states} got={actual}')
+
+    if active:
+        peer.deactivate(active)
+        states.update(dict.fromkeys(active, 'inactive'))
+        confirm()
+    for name in order:
+        peer.unload(name)
+        del states[name]
+        confirm()
+    return order
+
+
+class RosPeer:
+    def __init__(self, node, pid, process, *, recover_reset=False):
+        import rclpy
+        from controller_manager_msgs.srv import (
+            ListControllers, ListHardwareComponents, SwitchController, UnloadController)
+        from microros_stm32h723_bridge.msg import HardwareStatus, MotorControlStatus
+        from rclpy.qos import QoSProfile, ReliabilityPolicy
+        from std_srvs.srv import Trigger
+
+        self.ros = rclpy
+        self.node = node
+        self.pid = pid
+        self.process = process
+        self.recover_reset = recover_reset
+        self.proof = DisabledProof()
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        node.create_subscription(HardwareStatus, '/stm32/status',
+                                 lambda msg: self.proof.receive('hardware', msg), qos)
+        node.create_subscription(MotorControlStatus, '/stm32/motor_control_status',
+                                 lambda msg: self.proof.receive('motor', msg), qos)
+        self.status = node.create_client(Trigger, PLUGIN + '/trajectory_drive_status')
+        self.components = node.create_client(ListHardwareComponents, MANAGER + '/list_hardware_components')
+        self.controllers = node.create_client(ListControllers, MANAGER + '/list_controllers')
+        self.switch = node.create_client(SwitchController, MANAGER + '/switch_controller')
+        self.remove = node.create_client(UnloadController, MANAGER + '/unload_controller')
+        deadline = time.monotonic() + 4.
+        for client in (self.status, self.components, self.controllers, self.switch, self.remove):
+            if not client.wait_for_service(timeout_sec=max(0., deadline - time.monotonic())):
+                raise RuntimeError(f'{client.srv_name} unavailable')
+
+        # DDS service discovery can lead the node graph. Only wait before
+        # the first snapshot. Ambiguity or a subsequent disappearance fails.
+        while not check_graph(node.get_node_names_and_namespaces(), discovering=True):
+            if time.monotonic() >= deadline or not rclpy.ok() or self.proof.error:
+                raise RuntimeError(self.proof.error or 'managed nodes not discovered')
+            rclpy.spin_once(node, timeout_sec=.03)
+
+    def call(self, client, request=None):
+        if not self.ros.ok():
+            raise RuntimeError('ROS context closed')
+        future = client.call_async(request if request is not None else client.srv_type.Request())
+        self.ros.spin_until_future_complete(self.node, future, timeout_sec=3.)
+        if not future.done() or future.cancelled() or future.exception():
+            raise RuntimeError(f'{client.srv_name} result unknown, do not retry')
+        return future.result()
+
+    def guard(self):
+        if manager_identity(self.pid) != self.process:
+            raise RuntimeError('manager PID or launch changed')
+        check_graph(self.node.get_node_names_and_namespaces())
+        self.proof.check()
+
+    def snapshot(self):
+        # Require a new pair after each service mutation, independent of earlier samples.
+        required = {topic: max(3, n + 1) for topic, n in self.proof.counts.items()}
+        deadline = time.monotonic() + 2.
+        while any(self.proof.counts[k] < n for k, n in required.items()):
+            if self.proof.error or time.monotonic() >= deadline or not self.ros.ok():
+                raise RuntimeError(self.proof.error or 'no new paired DISABLE feedback')
+            self.ros.spin_once(self.node, timeout_sec=.05)
+        self.guard()
+        components = self.call(self.components).component
+        controllers = self.call(self.controllers).controller
+        # Check the old plugin's inhibition last, including after every unload.
+        reply = self.call(self.status)
+        if not reply.success:
+            raise RuntimeError(f'trajectory_drive_status failed: {reply.message}')
+        self.guard()
+        return check_snapshot(self.pid, self.process[0], self.proof.identity,
+                              json.loads(reply.message), components, controllers,
+                              recover_reset=self.recover_reset)
+
+    def deactivate(self, names):
+        request = self.switch.srv_type.Request()
+        request.strictness = request.STRICT
+        request.deactivate_controllers = names
+        request.timeout.sec = 2
+        self.guard()
+        if not self.call(self.switch, request).ok:
+            raise RuntimeError(f'STRICT deactivation failed for {names}')
+
+    def unload(self, name):
+        self.guard()
+        if not self.call(self.remove, self.remove.srv_type.Request(name=name)).ok:
+            raise RuntimeError(f'unload failed for {name}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--manager-pid', type=int, required=True)
+    parser.add_argument('--recover-reset', action='store_true',
+                        help='Only for supported-arm force exit after an MCU reboot')
+    args = parser.parse_args()
+    pid = args.manager_pid
+    try:
+        process = manager_identity(pid)
+        import rclpy
+        rclpy.init(args=[])
+        node = rclpy.create_node('trajectory_shutdown')
+        try:
+            unloaded = drain(RosPeer(node, pid, process, recover_reset=args.recover_reset))
+            print(f'Trajectory drained: manager_pid={pid} drive={process[0]} '
+                  f'unloaded={",".join(unloaded) or "none"}', flush=True)
+        finally:
+            node.destroy_node()
+            rclpy.try_shutdown()
+    except Exception as exc:
+        print(f'Trajectory drain failed for PID {pid}: {exc}. Preserve manager, no automatic retry.',
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

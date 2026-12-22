@@ -1,0 +1,300 @@
+"""Managed trajectory shutdown with a fake ROS graph, clock and service transport."""
+from concurrent.futures import Future
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace as Obj
+
+import pytest
+
+
+path = Path(__file__).parents[1] / 'scripts' / 'trajectory_shutdown.py'
+spec = importlib.util.spec_from_file_location('shutdown', path)
+shutdown = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(shutdown)
+
+
+def test_local_profile_and_process_generation(tmp_path, monkeypatch):
+    monkeypatch.setenv('ROS_DOMAIN_ID', '128')
+    for pid, parent in [(123, 456), (456, 1)]:
+        process = tmp_path / str(pid)
+        process.mkdir()
+        (process / 'environ').write_bytes(b'FOO=bar\0ROS_DOMAIN_ID=128\0')
+        (process / 'stat').write_text(f'{pid} (ros2 node) S {parent} ' + '0 ' * 17 + '77 0')
+    manager, launch = tmp_path / '123', tmp_path / '456'
+    (manager / 'exe').symlink_to('/opt/ros/humble/lib/controller_manager/ros2_control_node')
+    command = '/usr/bin/python3\0/opt/ros/humble/bin/ros2\0launch\0microros_stm32h723_bridge\0'
+    (launch / 'cmdline').write_text(command + 'trajectory_mit.launch.py\0enable_gripper:=true\0')
+    first = shutdown.manager_identity(123, tmp_path)
+    assert first == ('MIT', 77, 456, 77)
+    (manager / 'stat').write_text((manager / 'stat').read_text().replace('77', '80'))
+    assert shutdown.manager_identity(123, tmp_path) != first
+
+    (launch / 'cmdline').write_text(command + 'stm32h723_arm.launch.py\0')
+    with pytest.raises(RuntimeError, match='profile'):
+        shutdown.manager_identity(123, tmp_path)
+    (launch / 'cmdline').write_text(command + 'trajectory_pos_vel.launch.py\0')
+    assert shutdown.manager_identity(123, tmp_path)[0] == 'POS_VEL'
+    (launch / 'environ').write_bytes(b'ROS_DOMAIN_ID=127\0')
+    with pytest.raises(RuntimeError, match='domain'):
+        shutdown.manager_identity(123, tmp_path)
+    (manager / 'exe').unlink()
+    (manager / 'exe').symlink_to('/tmp/ros2_control_node')
+    with pytest.raises(RuntimeError, match='Humble'):
+        shutdown.manager_identity(123, tmp_path)
+
+
+class Graph:
+    def __init__(self, monkeypatch, drive='MIT'):
+        self.nodes = [('controller_manager', '/'), ('microros_stm32h723_hardware', '/')]
+        self.process = (drive, 123, 456, 78)
+        monkeypatch.setattr(shutdown, 'manager_identity', lambda pid: self.process)
+        self.now = 123.
+        monkeypatch.setattr(shutdown, 'time', Obj(monotonic=lambda: self.now,
+                                                  time_ns=lambda: int(self.now * 1e9)))
+        self.status = dict(mode=3, fault_code=0, last_command_sequence=1421, disabled_verified=True,
+                           protocol_version=4, boot_id=84, control_epoch=12, enabled_joint_mask=0,
+                           lease_id=0, switching=False, operation_state=2)
+        self.runtime = dict(schema_version=1, manager_pid=99, drive_mode=drive, managed=True,
+                            joint_mask=127, active=True, boot_id='84', control_epoch=12)
+        self.component = Obj(name='Stm32H723ArmSystem', type='system', state=Obj(id=3),
+                             class_type='microros_stm32h723_bridge/MicroRosSystem')
+        self.controllers = {
+            name: Obj(name=name, type=kind, state='active' if (
+                kind == shutdown.JTC or name == 'joint_state_broadcaster' or
+                (drive == 'MIT' and name == 'gravity_compensation_controller')) else 'inactive')
+            for name, kind in shutdown.CONTROLLERS.items()}
+        self.writes = []
+        self.after_write = lambda: None
+        self.stamp_offset_ns = 0
+        self.peer = peer = shutdown.RosPeer.__new__(shutdown.RosPeer)
+        peer.proof = shutdown.DisabledProof()
+        peer.node = Obj(get_node_names_and_namespaces=lambda: self.nodes)
+        peer.ros = Obj(ok=lambda: True, spin_once=self.tick, spin_until_future_complete=lambda *a, **kw: None)
+        peer.pid = 99
+        peer.process = self.process
+        peer.recover_reset = False
+        for name in ('status', 'components', 'controllers', 'switch', 'remove'):
+            setattr(peer, name, Obj(srv_name=name, srv_type=Obj(Request=self.request),
+                                    call_async=lambda req, method=name: self.call(method, req)))
+
+    @staticmethod
+    def request(**kwargs):
+        return Obj(STRICT=2, timeout=Obj(), activate_controllers=[], **kwargs)
+
+    def tick(self, node, timeout_sec):
+        self.now += .05
+        sec, ns = divmod(int(self.now * 1e9) + self.stamp_offset_ns, 10**9)
+        status = Obj(header=Obj(stamp=Obj(sec=sec, nanosec=ns)), **self.status)
+        self.peer.proof.receive('motor', status)
+        self.peer.proof.receive('hardware', status)
+
+    def call(self, method, request):
+        future = Future()
+        if method == 'status':
+            reply = Obj(success=True, message=json.dumps(self.runtime))
+        elif method == 'components':
+            reply = Obj(component=[self.component])
+        elif method == 'controllers':
+            reply = Obj(controller=list(self.controllers.values()))
+        else:
+            self.writes.append((method, request))
+            if method == 'switch':
+                assert request.strictness == 2 and not request.activate_controllers
+                assert request.timeout.sec == 2
+                for name in request.deactivate_controllers:
+                    assert self.controllers[name].state == 'active'
+                    self.controllers[name].state = 'inactive'
+            else:
+                assert method == 'remove' and self.controllers[request.name].state != 'active'
+                del self.controllers[request.name]
+            result = self.after_write()
+            if result == 'timeout':
+                return future  # Mutation may have succeeded despite the lost response.
+            reply = Obj(ok=result != 'rejected')
+        future.set_result(reply)
+        return future
+
+
+@pytest.mark.parametrize('drive', ['MIT', 'POS_VEL'])
+def test_strict_switch_then_confirm_each_unload(monkeypatch, drive):
+    graph = Graph(monkeypatch, drive)
+    expected = {name for name, c in graph.controllers.items() if c.state == 'active'}
+    assert shutdown.drain(graph.peer) == list(shutdown.CONTROLLERS)
+    assert [call for call, req in graph.writes] == ['switch'] + ['remove'] * 7
+    assert set(graph.writes[0][1].deactivate_controllers) == expected
+    assert graph.writes[-1][1].name == 'joint_state_broadcaster'
+    assert not graph.controllers
+    assert graph.peer.proof.counts == {'hardware': 11, 'motor': 11}
+    assert shutdown.drain(graph.peer) == []
+    assert len(graph.writes) == 8
+
+
+def test_failed_activation_with_partial_preload(monkeypatch):
+    graph = Graph(monkeypatch)
+    graph.runtime.update(active=False, boot_id='0', control_epoch=0)
+    graph.component.state.id = 2
+    graph.controllers = {n: c for n, c in graph.controllers.items() if n == 'arm_trajectory_controller'}
+    with pytest.raises(RuntimeError, match='unexpected controller'):
+        shutdown.drain(graph.peer)
+    graph.controllers['arm_trajectory_controller'].state = 'unconfigured'
+    assert shutdown.drain(graph.peer) == ['arm_trajectory_controller']
+    assert [method for method, _ in graph.writes] == ['remove']
+
+
+@pytest.mark.parametrize('bad', [
+    {'fault_code': 11}, {'mode': 2}, {'disabled_verified': False}, {'enabled_joint_mask': 1},
+    {'lease_id': 1}, {'switching': True}, {'operation_state': 1}, {'protocol_version': 3},
+    {'boot_id': 0}, {'control_epoch': 0}, {'last_command_sequence': 0},
+])
+def test_invalid_initial_disable_never_mutates(monkeypatch, bad):
+    graph = Graph(monkeypatch)
+    graph.status.update(bad)
+    with pytest.raises(RuntimeError, match='DISABLE'):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+
+
+@pytest.mark.parametrize('change', [
+    lambda g: g.nodes.append(('controller_manager', '/')),
+    lambda g: g.nodes.append(('controller_manager', '/other')),
+    lambda g: g.nodes.pop(),
+    lambda g: g.runtime.update(manager_pid=100),
+    lambda g: g.runtime.update(managed=False),
+    lambda g: g.runtime.update(boot_id='87'),
+    lambda g: g.runtime.update(control_epoch=11),
+    lambda g: g.runtime.update(drive_mode='MIT'),
+    lambda g: g.runtime.update(joint_mask=63),
+    lambda g: setattr(g.component, 'name', 'bench'),
+    lambda g: setattr(g.component, 'class_type', 'bench/System'),
+    lambda g: setattr(g.controllers['arm_trajectory_controller'], 'type', 'other/Controller'),
+    lambda g: setattr(g.controllers['arm_teleop_controller'], 'state', 'active'),
+    lambda g: setattr(g.controllers['gravity_compensation_controller'], 'state', 'active'),
+    lambda g: g.controllers.update(bench=Obj(name='test_jtc', type=shutdown.JTC, state='active')),
+])
+def test_wrong_target_never_mutates(monkeypatch, change):
+    graph = Graph(monkeypatch, 'POS_VEL')
+    change(graph)
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+
+
+@pytest.mark.parametrize('change', [
+    lambda g: g.status.update(last_command_sequence=1422),
+    lambda g: g.status.update(boot_id=85),
+    lambda g: g.status.update(fault_code=11),
+    lambda g: g.status.update(disabled_verified=False),
+    lambda g: setattr(g, 'stamp_offset_ns', -50_000_000),
+    lambda g: setattr(g, 'stamp_offset_ns', 60_000_000),
+    lambda g: setattr(g, 'now', g.now + .51),
+    lambda g: g.runtime.update(active=False),
+    lambda g: setattr(g, 'process', ('MIT', 321, 456, 78)),
+    lambda g: setattr(g.controllers['arm_trajectory_controller'], 'state', 'active'),
+    lambda g: 'timeout',
+    lambda g: 'rejected',
+])
+def test_change_or_unknown_result_stops_after_switch(monkeypatch, change):
+    graph = Graph(monkeypatch)
+    graph.after_write = lambda: change(graph)
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert [method for method, _ in graph.writes] == ['switch']
+
+
+@pytest.mark.parametrize('result', ['timeout', 'rejected', 'reappeared', 'stale'])
+def test_unload_failure_never_replayed(monkeypatch, result):
+    graph = Graph(monkeypatch)
+    item = graph.controllers['arm_trajectory_controller']
+
+    def disrupt():
+        if len(graph.writes) == 2:
+            if result == 'reappeared':
+                graph.controllers[item.name] = item
+            if result == 'stale':
+                graph.stamp_offset_ns = -500_000_000
+            return result
+
+    graph.after_write = disrupt
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert [method for method, _ in graph.writes] == ['switch', 'remove']
+
+
+@pytest.mark.parametrize('missing', ['hardware', 'motor'])
+def test_missing_second_stream_cannot_prove_shutdown(monkeypatch, missing):
+    graph = Graph(monkeypatch)
+    proof = graph.peer.proof
+    receive = proof.receive
+    proof.receive = lambda topic, msg: None if topic == missing else receive(topic, msg)
+    with pytest.raises(RuntimeError, match='paired DISABLE'):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+
+
+def test_final_unload_must_be_verified_with_fresh_feedback(monkeypatch):
+    graph = Graph(monkeypatch)
+    graph.controllers = {'arm_teleop_controller': graph.controllers['arm_teleop_controller']}
+    graph.after_write = lambda: graph.status.update(disabled_verified=False)
+    with pytest.raises(RuntimeError, match='DISABLE'):
+        shutdown.drain(graph.peer)
+    assert not graph.controllers
+    assert [method for method, _ in graph.writes] == ['remove']
+
+
+def test_first_discovery_only_waits_for_missing_nodes():
+    manager = ('controller_manager', '/')
+    plugin = ('microros_stm32h723_hardware', '/')
+    assert not shutdown.check_graph([plugin], discovering=True)
+    assert shutdown.check_graph([manager, plugin], discovering=True)
+    with pytest.raises(RuntimeError):
+        shutdown.check_graph([plugin])
+    with pytest.raises(RuntimeError):
+        shutdown.check_graph([manager, manager], discovering=True)
+
+
+@pytest.mark.parametrize('drive', ['MIT', 'POS_VEL'])
+def test_reset_requires_explicit_recovery_even_when_inhibited(monkeypatch, drive):
+    graph = Graph(monkeypatch, drive)
+    graph.runtime.update(boot_id='83', motion_inhibited=True, ready=False)
+    with pytest.raises(RuntimeError, match='differs from DISABLE'):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+    graph.peer.recover_reset = True
+    assert shutdown.drain(graph.peer) == list(shutdown.CONTROLLERS)
+    assert not graph.controllers
+
+
+@pytest.mark.parametrize('bad', [
+    {'boot_id': '84', 'control_epoch': 11}, {'boot_id': '0'}, {'boot_id': '084'},
+    {'boot_id': None}, {'boot_id': str(2**64)}, {'control_epoch': 0},
+    {'motion_inhibited': False}, {'motion_inhibited': None}, {'ready': True},
+    {'ready': None}, {'manager_pid': 100},
+])
+def test_recover_reset_not_a_general_identity_override(monkeypatch, bad):
+    graph = Graph(monkeypatch)
+    graph.peer.recover_reset = True
+    graph.runtime.update(boot_id='83', motion_inhibited=True, ready=False)
+    graph.runtime.update(bad)
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+
+
+@pytest.mark.parametrize('change', [
+    lambda g: g.runtime.update(ready=True),
+    lambda g: g.runtime.update(motion_inhibited=False),
+    lambda g: g.runtime.update(boot_id='82'),
+    lambda g: g.status.update(boot_id=85),
+    lambda g: g.status.update(disabled_verified=False),
+    lambda g: g.status.update(last_command_sequence=0),
+    lambda g: setattr(g, 'process', ('MIT', 321, 456, 78)),
+])
+def test_reset_rechecks_both_identities_and_disable_before_next_unload(monkeypatch, change):
+    graph = Graph(monkeypatch)
+    graph.peer.recover_reset = True
+    graph.runtime.update(boot_id='83', motion_inhibited=True, ready=False)
+    graph.after_write = lambda: change(graph) if len(graph.writes) == 2 else None
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert [method for method, _ in graph.writes] == ['switch', 'remove']

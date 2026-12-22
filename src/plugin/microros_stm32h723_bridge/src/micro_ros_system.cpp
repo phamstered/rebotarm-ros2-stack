@@ -276,6 +276,16 @@ hardware_interface::return_type MicroRosSystem::prepare_command_mode_switch(
   const std::vector<std::string> & start_interfaces,
   const std::vector<std::string> & stop_interfaces)
 {
+  // A late group switch cannot claim command interfaces once a stop has
+  // started. Release-only switches remain valid, including after inhibition.
+  if (!start_interfaces.empty() && managed_drive_ &&
+    (!active_.load() || disable_requested_.load() || switch_hold_requested_.load() ||
+    safe_stop_requested_.load()))
+  {
+    RCLCPP_ERROR(node_->get_logger(),
+      "Controller activation refused: managed hardware inactive or stop already requested");
+    return hardware_interface::return_type::ERROR;
+  }
   if (!start_interfaces.empty() && (motion_inhibited_.load() || !motor_control_ready())) {
     RCLCPP_ERROR(node_->get_logger(),
       "Controller activation refused: drive=%s interface=%s reason=%s",
@@ -369,6 +379,10 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
   }
   {
     std::lock_guard<std::mutex> mode_lock(motor_control_mutex_);
+    if (managed_drive_ && !drive_boot_id_ && disable_requested_.load()) {
+      RCLCPP_ERROR(node_->get_logger(), "Activation cancelled during controller preload");
+      return hardware_interface::CallbackReturn::ERROR;
+    }
     bool expected = false;
     if (active_.load() || !activation_in_progress_.compare_exchange_strong(expected, true)) {
       return hardware_interface::CallbackReturn::ERROR;
@@ -452,6 +466,9 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
     disable_sequence_ = 0;
     managed_disable_sent_at_ = {};
     command_mode_.store(msg::JointCommand::MODE_HOLD);
+    if (managed_drive_ && !pos_vel_drive_) {
+      first_mit_ack_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    }
     active_.store(true);
   }
   RCLCPP_INFO(node_->get_logger(), "Resuming command sequence after %u", sequence_);
@@ -509,7 +526,7 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
 {
   if (!active_.load()) {
     // Humble calls write() for INACTIVE hardware. No command or lease here.
-    if (pos_vel_drive_) {inactive_write_cycles_.fetch_add(1, std::memory_order_relaxed);}
+    if (managed_drive_) {inactive_write_cycles_.fetch_add(1, std::memory_order_relaxed);}
     return hardware_interface::return_type::OK;
   }
 
@@ -692,6 +709,12 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
       masked.position = message.position; masked.velocity = message.velocity;
       masked.kp = message.kp; masked.kd = message.kd; masked.effort = message.effort;
       masked_mit_publisher_->publish(masked);
+      publish_timing_.record(MotorModeGate::Clock::now(), masked.sequence);
+      if (!first_hold_sequence_) {
+        first_hold_sequence_ = message.sequence;
+        RCLCPP_INFO(node_->get_logger(), "MIT first hold published: sequence=%u mask=0x%02x",
+          message.sequence, configured_joint_mask_);
+      }
     } else {
       command_publisher_->publish(message);
       if (managed_drive_ && message.mode == msg::JointCommand::MODE_DISABLE) {
@@ -773,6 +796,13 @@ bool MicroRosSystem::drive_ready_locked(const char * inhibit_stage)
       drive_lease_id_, drive_boot_id_, drive_epoch_, now, motor_control_status_timeout_) :
     motor_mode_gate_.mit_rejection(required_joint_mask_, require_motor_control_status_, now,
       motor_control_status_timeout_, managed_drive_, drive_boot_id_, drive_epoch_);
+  // MIT has no firmware lease to revoke on a missing first frame. Enforce
+  // the deadline on both write and feedback, even if the helper has exited.
+  if (!reason && managed_drive_ && !pos_vel_drive_ && active_.load() &&
+    !first_hold_ack_ && !disable_requested_.load() && now >= first_mit_ack_deadline_)
+  {
+    reason = "first MIT hold not acknowledged within 3000 ms";
+  }
   // Status queries and activation polling remain read-only.
   if (reason && inhibit_stage) {inhibit_drive_locked(inhibit_stage, reason, now);}
   return !reason;
@@ -838,8 +868,9 @@ bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & tar
   message.active_joint_mask = configured_joint_mask_;
   message.position = encoded.position; message.velocity_limit = encoded.velocity_limit;
   pos_vel_publisher_->publish(message);
-  if (!first_pos_vel_sequence_) {
-    first_pos_vel_sequence_ = message.sequence;
+  publish_timing_.record(MotorModeGate::Clock::now(), message.sequence);
+  if (!first_hold_sequence_) {
+    first_hold_sequence_ = message.sequence;
     RCLCPP_INFO(node_->get_logger(),
       "POS_VEL first hold published: sequence=%u mask=0x%02x acquire_request_to_send_ms=%ld",
       message.sequence, configured_joint_mask_, acquire_elapsed_ms());
@@ -886,8 +917,8 @@ void MicroRosSystem::motor_control_callback(const msg::MotorControlStatus::Share
     // A transient owner/mode/fault transition must not disappear between two
     // write cycles just because a later callback restores a valid snapshot.
     if (active_.load() && drive_ready_locked("MotorControlStatus") &&
-      pos_vel_drive_ && first_pos_vel_sequence_ &&
-      !first_pos_vel_ack_ && !motion_inhibited_.load() && !disable_requested_.load())
+      managed_drive_ && first_hold_sequence_ &&
+      !first_hold_ack_ && !motion_inhibited_.load() && !disable_requested_.load())
     {
       // Only the accepted snapshot (not a replayed message) can confirm the
       // seeded stream. Feedback may skip over the first sequence at 100 Hz.
@@ -895,14 +926,20 @@ void MicroRosSystem::motor_control_callback(const msg::MotorControlStatus::Share
       if (motor_mode_gate_.fresh_snapshot(
           current, std::chrono::steady_clock::now(), motor_control_status_timeout_) &&
         current.enabled_joint_mask == configured_joint_mask_ &&
-        current.mode == msg::JointCommandV2::MODE_TRACK &&
-        static_cast<int32_t>(current.last_command_sequence - first_pos_vel_sequence_) >= 0 &&
+        (pos_vel_drive_ ? current.mode == msg::JointCommandV2::MODE_TRACK :
+        (current.mode == msg::JointCommand::MODE_HOLD || current.mode == msg::JointCommand::MODE_TRACK)) &&
+        static_cast<int32_t>(current.last_command_sequence - first_hold_sequence_) >= 0 &&
         static_cast<int32_t>(sequence_ - current.last_command_sequence) >= 0)
       {
-        first_pos_vel_ack_ = true;
-        RCLCPP_INFO(node_->get_logger(),
-          "POS_VEL first hold acknowledged: first_seq=%u firmware_seq=%u acquire_request_to_ack_ms=%ld",
-          first_pos_vel_sequence_, current.last_command_sequence, acquire_elapsed_ms());
+        first_hold_ack_ = true;
+        if (pos_vel_drive_) {
+          RCLCPP_INFO(node_->get_logger(),
+            "POS_VEL first hold acknowledged: first_seq=%u firmware_seq=%u acquire_request_to_ack_ms=%ld",
+            first_hold_sequence_, current.last_command_sequence, acquire_elapsed_ms());
+        } else {
+          RCLCPP_INFO(node_->get_logger(), "MIT first hold acknowledged: first_seq=%u firmware_seq=%u",
+            first_hold_sequence_, current.last_command_sequence);
+        }
       }
     }
   }
@@ -924,6 +961,13 @@ void MicroRosSystem::inhibit_drive_locked(
   MotorModeGate::Snapshot current;
   const bool fresh = motor_mode_gate_.fresh_snapshot(current, now, motor_control_status_timeout_);
   std::ostringstream out;
+  const auto append_timing = [&]() {
+      const auto since = publish_timing_.last_seq ?
+        std::chrono::duration_cast<std::chrono::microseconds>(now - publish_timing_.last).count() : -1;
+      out << " last_publish_seq=" << publish_timing_.last_seq << " since_publish_us=" << since
+          << " max_publish_gap_us=" << publish_timing_.max_gap_us
+          << " gap_end_seq=" << publish_timing_.gap_end_seq;
+    };
   if (!pos_vel_drive_) {
     out << "drive=MIT";
     if (fresh) {out << " fault_code=" << current.fault_code;}
@@ -936,6 +980,7 @@ void MicroRosSystem::inhibit_drive_locked(
     } else {
       out << " timeout_ms=" << motor_control_status_timeout_.count();
     }
+    append_timing();
     inhibit_motion(out.str().c_str());
     return;
   }
@@ -955,9 +1000,9 @@ void MicroRosSystem::inhibit_drive_locked(
     return;
   }
   out << "drive=POS_VEL stage=" << stage << " reason=" << reason
-      << " phase=" << (!first_pos_vel_sequence_ ? "before_first_send" :
-      (first_pos_vel_ack_ ? "running" : "awaiting_first_ack"))
-      << " acquire_elapsed_ms=" << acquire_elapsed_ms() << " first_seq=" << first_pos_vel_sequence_
+      << " phase=" << (!first_hold_sequence_ ? "before_first_send" :
+      (first_hold_ack_ ? "running" : "awaiting_first_ack"))
+      << " acquire_elapsed_ms=" << acquire_elapsed_ms() << " first_seq=" << first_hold_sequence_
       << " expected_lease=" << drive_lease_id_ << " expected_epoch=" << drive_epoch_
       << " expected_mask=" << configured_joint_mask_;
   if (fresh) {
@@ -967,6 +1012,7 @@ void MicroRosSystem::inhibit_drive_locked(
         << " fault=" << current.fault_code << " error=" << current.error_code
         << " rejected_seq=" << current.rejected_sequence << " reject_code=" << current.reject_code;
   }
+  append_timing();
   inhibit_motion(out.str().c_str());
 }
 
@@ -1017,7 +1063,11 @@ void MicroRosSystem::report_trajectory_drive(
     << ",\"active\":" << active_.load() << ",\"ready\":" << ready
     << ",\"manager_pid\":" << ::getpid()
     << ",\"inactive_write_cycles\":" << inactive_write_cycles_.load(std::memory_order_relaxed)
-    << ",\"first_pos_vel_ack\":" << first_pos_vel_ack_
+    << ",\"last_publish_seq\":" << publish_timing_.last_seq
+    << ",\"max_publish_gap_us\":" << publish_timing_.max_gap_us
+    << ",\"gap_end_seq\":" << publish_timing_.gap_end_seq
+    << ",\"first_pos_vel_ack\":" << (pos_vel_drive_ && first_hold_ack_)
+    << ",\"first_mit_ack\":" << (!pos_vel_drive_ && first_hold_ack_)
     << ",\"motion_inhibited\":" << motion_inhibited_.load()
     << ",\"hold_for_switch\":" << switch_hold_requested_.load()
     << ",\"joint_mask\":" << configured_joint_mask_
@@ -1074,15 +1124,21 @@ void MicroRosSystem::request_disable(
   const std::shared_ptr<std_srvs::srv::Trigger::Request>,
   std::shared_ptr<std_srvs::srv::Trigger::Response> response)
 {
-  if (!active_.load() && !activation_in_progress_.load()) {
-    response->success = false;
-    response->message = "hardware is not active";
-    return;
-  }
   // Explicit release of outputs for an on-site supported arm. This does not
   // clear firmware faults or relax the safe-return zero-position criteria.
   {
     std::lock_guard<std::mutex> lock(motor_control_mutex_);
+    if (!active_.load() && !activation_in_progress_.load()) {
+      response->success = false;
+      response->message = "hardware is not active";
+      if (managed_drive_ && !drive_boot_id_) {
+        // No admitted identity yet. Cancel a pending startup under the same
+        // lock as on_activate, without publishing into an unrelated session.
+        disable_requested_.store(true);
+        response->message = "managed startup cancelled; inactive hardware sent no DISABLE; verify outputs";
+      }
+      return;
+    }
     disable_requested_.store(true);
     if (!active_.load()) {
       // Activation has no write loop yet. This explicit user request also

@@ -23,6 +23,16 @@ class Manager:
         self.inhibit = False
         self.ack = True
         self.duplicate = False
+        self.drive = 'POS_VEL'
+        self.mask = 63
+        self.controllers = {}
+        self.switches = []
+        self.refused = ''
+        self.hold_for_switch = False
+        self.stalled_after_load = False
+        self.polluted = False
+        self.unexpected_lease = False
+        self.partial_switch = False
 
     def create_client(self, service, _name):
         return service
@@ -40,10 +50,40 @@ class Manager:
     def call(self, node, client, request, deadline):
         if self.now >= deadline:
             raise RuntimeError('deadline')
+        if client is activation.ListControllers:
+            return SimpleNamespace(controller=[
+                SimpleNamespace(name=name, state=state,
+                                claimed_interfaces=['joint1/position'] if self.polluted else [])
+                for name, state in self.controllers.items()])
+        if client is activation.LoadController:
+            assert not self.requests
+            assert request.name not in self.controllers
+            self.controllers[request.name] = 'unconfigured'
+            return SimpleNamespace(ok=self.refused != 'load')
+        if client is activation.ConfigureController:
+            assert not self.requests
+            assert self.controllers[request.name] == 'unconfigured'
+            self.controllers[request.name] = 'inactive'
+            return SimpleNamespace(ok=self.refused != 'configure')
+        if client is activation.SwitchController:
+            assert len(self.requests) == 1 and self.ack and not self.inhibit
+            assert request.strictness == client.Request.STRICT
+            assert not request.activate_asap and not request.deactivate_controllers
+            assert request.timeout.sec == 3
+            self.switches.append(set(request.activate_controllers))
+            if self.refused == 'switch_timeout':
+                raise RuntimeError('result unknown')
+            if self.refused == 'switch':
+                return SimpleNamespace(ok=False)
+            for name in request.activate_controllers:
+                if not (self.partial_switch and name == 'arm_trajectory_controller'):
+                    self.controllers[name] = 'active'
+            return SimpleNamespace(ok=True)
         if client is activation.ListHardwareComponents:
             state = SimpleNamespace(id=2 if self.inactive else 3)
             return SimpleNamespace(component=[SimpleNamespace(name=activation.HARDWARE, state=state)])
         if client is activation.SetHardwareComponentState:
+            assert self.controllers and set(self.controllers.values()) == {'inactive'}
             self.requests.append(self.now)
             assert request.target_state.id == 3
             return SimpleNamespace(ok=self.accept, state=request.target_state)
@@ -52,10 +92,15 @@ class Manager:
         # Deliberately simulate a 700 ms stall before write() starts, longer
         # than the old firmware's entire 500 ms acquisition window.
         writes = int(max(0., self.now - .7) * 100) if self.rt_running else 0
+        if self.stalled_after_load and self.controllers:
+            writes = 17
+        lease = int(active and ((self.drive == 'POS_VEL') != self.unexpected_lease))
         return SimpleNamespace(success=True, message=json.dumps(dict(
-            manager_pid=self.pid, managed=True, drive_mode='POS_VEL', motion_inhibited=self.inhibit,
-            active=active, ready=active, inactive_write_cycles=writes, lease_id=int(active),
-            hold_for_switch=False, first_pos_vel_ack=active and self.ack)))
+            manager_pid=self.pid, managed=True, drive_mode=self.drive, motion_inhibited=self.inhibit,
+            active=active, ready=active, inactive_write_cycles=writes, lease_id=lease, joint_mask=self.mask,
+            hold_for_switch=self.hold_for_switch,
+            first_pos_vel_ack=active and self.ack and self.drive == 'POS_VEL',
+            first_mit_ack=active and self.ack and self.drive == 'MIT')))
 
 
 @pytest.fixture
@@ -74,9 +119,72 @@ def test_stalled_startup_does_not_consume_lease(manager):
 @pytest.mark.parametrize('field, value, requests', [
     ('pid', 17, 0), ('inactive', False, 0), ('rt_running', False, 0),
     ('inhibit', True, 0), ('duplicate', True, 0), ('accept', False, 1), ('ack', False, 1),
+    ('mask', 127, 0), ('stalled_after_load', True, 0), ('polluted', True, 0),
+    ('refused', 'load', 0), ('refused', 'configure', 0),
+    ('hold_for_switch', True, 1), ('unexpected_lease', True, 1),
 ])
 def test_unconfirmed_transition_never_retries(manager, field, value, requests):
     setattr(manager, field, value)
     with pytest.raises(RuntimeError):
         activation.activate(manager, 42)
     assert len(manager.requests) == requests
+    assert not manager.switches
+    if field in ('duplicate', 'pid', 'mask', 'inhibit'):
+        assert not manager.controllers
+
+
+@pytest.mark.parametrize('drive,gravity', [('MIT', True), ('MIT', False), ('POS_VEL', False)])
+@pytest.mark.parametrize('gripper', [True, False])
+def test_only_one_group_switch_after_ack(manager, drive, gravity, gripper):
+    manager.drive = drive
+    manager.mask = 127 if gripper else 63
+    activation.activate(manager, manager.pid, drive, gravity, gripper)
+    active = {'joint_state_broadcaster', 'arm_trajectory_controller'}
+    if gripper:
+        active.add('gripper_trajectory_controller')
+    if gravity:
+        active.add('gravity_compensation_controller')
+    assert manager.switches == [active]
+    inactive = {'arm_teleop_controller', 'joint4_calibration_controller', 'vla_position_controller'}
+    if not gravity:
+        inactive.add('gravity_compensation_controller')
+    assert {name for name, state in manager.controllers.items() if state == 'inactive'} == inactive
+
+
+def test_pos_vel_never_preloads_invalid_profile(manager):
+    with pytest.raises(ValueError):
+        activation.activate(manager, manager.pid, 'POS_VEL', gravity=True)
+    assert not manager.controllers and not manager.requests
+
+
+@pytest.mark.parametrize('field', ['ack', 'unexpected_lease'])
+def test_mit_requires_first_ack_and_released_lease(manager, field):
+    manager.drive = 'MIT'
+    setattr(manager, field, field != 'ack')
+    reason = 'first MIT hold not acknowledged' if field == 'ack' else 'drive no longer ready'
+    with pytest.raises(RuntimeError, match=reason):
+        activation.activate(manager, manager.pid, 'MIT', gravity=True)
+    assert len(manager.requests) == 1 and not manager.switches
+
+
+@pytest.mark.parametrize('field,value', [
+    ('refused', 'switch'), ('refused', 'switch_timeout'), ('partial_switch', True),
+])
+def test_failed_switch_never_retries_or_reports_success(manager, field, value):
+    setattr(manager, field, value)
+    with pytest.raises(RuntimeError):
+        activation.activate(manager, manager.pid)
+    assert len(manager.requests) == len(manager.switches) == 1
+
+
+def test_lagging_graph_may_only_be_waited_for_before_mutation(manager):
+    real = manager.get_node_names_and_namespaces
+    manager.get_node_names_and_namespaces = lambda: real() if manager.now >= .06 else []
+    activation.require_unique_session(manager, .15)
+    assert manager.now >= .06 and not manager.requests
+    manager.get_node_names_and_namespaces = lambda: []
+    with pytest.raises(RuntimeError):
+        activation.require_unique_session(manager)
+    with pytest.raises(RuntimeError):
+        activation.require_unique_session(manager, .15)
+    assert not manager.requests

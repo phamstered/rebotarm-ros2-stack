@@ -354,6 +354,24 @@ restart_ros2_daemon() {
     sleep 1
 }
 
+TRAJECTORY_TOOLS="$WORKSPACE_DIR/install/microros_stm32h723_bridge/lib/microros_stm32h723_bridge"
+read_manager() {
+    local operation="$1" service="$2"
+    if [[ "$TRAJECTORY_DRIVE" != legacy && "$CONTROLLER_MANAGER" == /controller_manager ]]; then
+        timeout 5 python3 "$TRAJECTORY_TOOLS/trajectory_session.py" "$operation"
+    else
+        timeout 10 ros2 control "$service" --controller-manager "$CONTROLLER_MANAGER"
+    fi
+}
+
+read_hardware() {
+    if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
+        timeout 5 python3 "$TRAJECTORY_TOOLS/trajectory_session.py" hardware
+    else
+        timeout 5 ros2 topic echo /stm32/status microros_stm32h723_bridge/msg/HardwareStatus --once --no-daemon
+    fi
+}
+
 check_topic_once() {
     local topic="$1"
     local timeout_seconds="$2"
@@ -507,7 +525,7 @@ safe_stop_ros2_control() {
     local status_sample=""
     local stop_deadline=0
     local status_mode=""
-    local status_fault="" pid domain group found=false
+    local status_fault="" pid domain group found=false owned_manager=""
 
     for pid in $(pgrep -f '^/opt/ros/humble/lib/[c]ontroller_manager/ros2_control_node( |$)'); do
         domain=$(arm_controller_domain "$pid") || return 1
@@ -516,6 +534,8 @@ safe_stop_ros2_control() {
             group=$(ps -p "$pid" -o pgid= | tr -d ' ') || return 1
             [[ "$group" == "$CONTROLLER_PID" ]] || continue
         fi
+        [[ -z "$owned_manager" ]] || return 1
+        owned_manager="$pid"
         found=true
     done
     [[ "$found" == true ]] || return 0
@@ -525,6 +545,10 @@ safe_stop_ros2_control() {
         # startup failure/signal is not permission to remove motor torque.
         if timeout 10 ros2 run microros_stm32h723_bridge trajectory_drive_guard.py disabled \
             --drive "$TRAJECTORY_DRIVE" --mask "$REQUIRED_ACTIVE_JOINT_MASK" --speed "$POS_VEL_SPEED"; then
+            if [[ -n "${TRAJECTORY_PROFILE:-}" ]]; then
+                timeout 30 python3 "$TRAJECTORY_TOOLS/trajectory_shutdown.py" --manager-pid "$owned_manager" || return 1
+                [[ "$(ps -p "$owned_manager" -o pgid= | tr -d ' ')" == "$CONTROLLER_PID" ]] || return 1
+            fi
             return 0
         fi
         response=$(timeout 8 ros2 service call /microros_stm32h723_hardware/hold std_srvs/srv/Trigger '{}' 2>&1 || true)
@@ -723,13 +747,17 @@ fi
 
 stage "Micro-ROS Agent and STM32 endpoint"
 check_micro_ros_agent
-check_topic_once /stm32/status "$STM32_STATE_TIMEOUT"
-stm32_status_sample="$LAST_TOPIC_SAMPLE"
+if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
+    stm32_status_sample=$(read_hardware) || exit 1
+else
+    check_topic_once /stm32/status "$STM32_STATE_TIMEOUT"
+    stm32_status_sample="$LAST_TOPIC_SAMPLE"
+fi
 check_stm32_status "$stm32_status_sample" true
 check_topic_once /stm32/joint_states "$STM32_STATE_TIMEOUT"
 pass "/stm32/joint_states is publishing."
 if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
-    timeout 10 ros2 run microros_stm32h723_bridge trajectory_drive_guard.py preflight \
+    timeout 12 python3 "$TRAJECTORY_TOOLS/trajectory_session.py" preflight \
         --drive "$TRAJECTORY_DRIVE" --mask "$REQUIRED_ACTIVE_JOINT_MASK" --speed "$POS_VEL_SPEED"
 fi
 
@@ -822,8 +850,7 @@ controller_deadline=$((SECONDS + CONTROLLER_START_TIMEOUT))
 controller_list=""
 while (( SECONDS < controller_deadline )); do
     if controller_list="$(
-            timeout 5 ros2 control list_controllers \
-                --controller-manager "$CONTROLLER_MANAGER" 2>&1
+            read_manager controllers list_controllers 2>&1
         )" && \
         controller_has_state joint_state_broadcaster active "$controller_list" && \
         { [[ "$POSITION_CONTROLLER" == "none" || "$POSITION_CONTROLLER" == "teaching" ]] || \
@@ -835,7 +862,15 @@ while (( SECONDS < controller_deadline )); do
         gripper_controller_matches "$controller_list"; then
         break
     fi
-    sleep 1
+    if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
+        if ! kill -0 "$CONTROLLER_PID" 2>/dev/null; then
+            echo "ERROR: $TRAJECTORY_DRIVE launch exited before all controllers became active." >&2
+            exit 1
+        fi
+        sleep .25
+    else
+        sleep 1
+    fi
 done
 controller_list="$(strip_ansi <<<"$controller_list")"
 if ! controller_has_state joint_state_broadcaster active "$controller_list" || \
@@ -857,8 +892,7 @@ pass "Controllers match position=$POSITION_CONTROLLER, gravity=$ENABLE_GRAVITY_C
 stage "MicroRosSystem HardwareInterface"
 echo "Checking ros2_control hardware lifecycle."
 hardware_components="$(
-    timeout 10 ros2 control list_hardware_components \
-        --controller-manager "$CONTROLLER_MANAGER" 2>&1 | strip_ansi || true
+    read_manager components list_hardware_components 2>&1 | strip_ansi || true
 )"
 if ! grep -Eq 'label=active' <<<"$hardware_components"; then
     if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
@@ -888,12 +922,10 @@ if ! grep -Eq 'label=active' <<<"$hardware_components"; then
 fi
 
 hardware_components="$(
-    timeout 10 ros2 control list_hardware_components \
-        --controller-manager "$CONTROLLER_MANAGER" 2>&1 | strip_ansi || true
+    read_manager components list_hardware_components 2>&1 | strip_ansi || true
 )"
 hardware_interfaces="$(
-    timeout 10 ros2 control list_hardware_interfaces \
-        --controller-manager "$CONTROLLER_MANAGER" 2>&1 | strip_ansi || true
+    read_manager interfaces list_hardware_interfaces 2>&1 | strip_ansi || true
 )"
 interfaces_valid="true"
 for joint_index in {1..6}; do
@@ -1001,7 +1033,7 @@ ack_deadline=$((SECONDS + STM32_STATE_TIMEOUT))
 last_command_sequence="0"
 while (( SECONDS < ack_deadline )); do
     stm32_status_sample="$(
-        timeout 5 ros2 topic echo /stm32/status microros_stm32h723_bridge/msg/HardwareStatus --once --no-daemon 2>/dev/null || true
+        read_hardware 2>/dev/null || true
     )"
     last_command_sequence="$(
         awk '/^last_command_sequence:/ {print $2; exit}' <<<"$stm32_status_sample"
@@ -1019,7 +1051,7 @@ check_stm32_status "$stm32_status_sample"
 pass "STM32 acknowledged command sequence $last_command_sequence."
 
 if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
-    timeout 10 ros2 run microros_stm32h723_bridge trajectory_drive_guard.py ready \
+    timeout 12 python3 "$TRAJECTORY_TOOLS/trajectory_session.py" ready \
         --drive "$TRAJECTORY_DRIVE" --mask "$REQUIRED_ACTIVE_JOINT_MASK" --speed "$POS_VEL_SPEED"
 fi
 

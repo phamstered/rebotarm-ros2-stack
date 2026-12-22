@@ -207,10 +207,13 @@ These select `trajectory_mit.launch.py` (JTC + gravity) and `trajectory_pos_vel.
 For MIT, inspect the first `Motion inhibited: drive=MIT` entry. It identifies
 the failing check and distinguishes a CAN transmit fault from a later
 [command-loss latch](docs/motor-control-v2.md#mit-启动与日志).
-For POS_VEL, launch keeps the hardware inactive until the new manager's write
-loop advances. It activates the hardware once and waits for a firmware ACK of
-the measured-position hold stream before starting the joint state broadcaster
-and trajectory controllers. If this fails, inspect the first `Motion inhibited`
+Both profiles [preload inactive controllers](docs/trajectory-scheduling.md),
+verify the write loop, activate hardware once, wait for measured-position hold
+acknowledgement and switch the selected controllers together. The Jetson
+[read-only observer](docs/trajectory-session.md) reuses ROS subscriptions and
+clients. Explicit [POS_VEL home](docs/trajectory-home.md) uses the six-axis JTC.
+MIT retains RETURN. Both profiles require fresh output-off evidence before
+[controller teardown](docs/trajectory-shutdown.md). If this fails, inspect the first `Motion inhibited`
 or `Drive activation refused` event in the [startup diagnostics](docs/motor-control-v2.md#pos-vel-启动与日志).
 An unconfirmed transition is never retried automatically.
 The arm JTC accepts a final position error of 0.1 rad per joint for managed MIT

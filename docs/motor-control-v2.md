@@ -165,6 +165,10 @@ boot/epoch/source/lease 的 V2 TRACK 消息持续更新位置，到位后继续�
 
 ### MIT 启动与日志
 
+受管 MIT 与 POS_VEL 共用[未激活预加载流程](./trajectory-scheduling)。MIT 完成 CONFIGURE 和 RELEASE 后，插件发送带掩码的保持目标。驱动无所有者、无租约且通过准入检查，固件回报所选关节均已使能，HOLD 或 TRACK 序列号在本次发送区间内，才允许严格切换。MIT 预设将重力补偿与所需 JTC 同批激活。
+
+受管 MIT 没有 POS_VEL 的固件租约。硬件插件从进入 active 时开始计时，3 秒内未收到有效回执时，即使输出关闭反馈仍然新鲜，也会锁存禁止继续发布。写循环和反馈回调都会核验该期限。故障日志包含 `first MIT hold not acknowledged within 3000 ms`。后续回执不能恢复命令。此时须确认真实输出状态，仍可显式请求 DISABLE。
+
 先查硬件插件首次记录的 `Motion inhibited: drive=MIT`。例如
 `fault_code=8 reason=CAN_TX stage=MotorControlStatus` 表示固件报告 CAN 发送失败，
 插件收到该状态后停止发布运动指令。后续若出现 `fault_code=11 reason=COMMAND_LOSS_LATCHED`，
@@ -179,16 +183,18 @@ boot/epoch/source/lease 的 V2 TRACK 消息持续更新位置，到位后继续�
 
 ### POS_VEL 启动与日志
 
-受管 POS_VEL launch 先将 `Stm32H723ArmSystem` 保持在 inactive。辅助进程核对本次启动的 Manager PID、节点唯一性和硬件状态，在 12 秒内看到两次递增的 inactive 写循环计数后才请求一次激活。此时执行原有准入、CONFIGURE、ACQUIRE，避免启动实时线程的耗时占用首帧窗口。生命周期激活服务等待上限为 15 秒，结果不明时不重发。激活后由正常写循环发送实测位置保持帧（V2 TRACK），不单独开发布线程。
+受管 POS_VEL launch 先将 `Stm32H723ArmSystem` 保持在 inactive。辅助进程核对本次启动的 Manager PID、节点唯一性、关节掩码和硬件状态，在 12 秒内完成控制器预加载并观测到 inactive 写循环计数递增后才请求一次激活。此时执行原有准入、CONFIGURE、ACQUIRE，避免启动实时线程的耗时占用首帧窗口。生命周期激活服务等待上限为 15 秒，结果不明时不重发。激活后由正常写循环发送实测位置保持帧（V2 TRACK），不单独开发布线程。
 
-激活服务成功后最多等待 3 秒。插件需收到本次身份、驱动模式、使能掩码匹配且序列号落在已发送区间的 TRACK 反馈。反馈可能跨过第一帧。确认后才启动关节状态广播器和手臂、夹爪 JTC。等待上限不延长固件租约。失败时不自动重发激活、重取租约或关闭输出，仍需核验实际状态。受管 MIT 维持原有启动顺序和重力补偿。
+激活服务成功后最多等待 3 秒。插件需收到本次身份、驱动模式、使能掩码匹配且序列号落在已发送区间的 TRACK 反馈。反馈可能跨过第一帧。确认后才在同一进程中严格激活关节状态广播器、手臂 JTC 和已配置的夹爪 JTC，并读回控制器集合。等待上限不延长固件租约。失败时不自动重发激活、重取租约或关闭输出，仍需核验实际状态。
 
 | 首条相关日志 | 含义 |
 | --- | --- |
+| `POS_VEL controllers preloaded` | 所有控制器均为 inactive，尚未申请租约 |
 | `POS_VEL RT loop ready` | PID 和未激活写循环已核实 |
 | `Drive activation refused` | 参看 drive、stage、elapsed_ms 与 reason，区分预检、配置和租约操作 |
 | `Drive POS_VEL verified` | 驱动和租约已读回，保持帧仍待确认 |
 | `POS_VEL first hold published` / `acknowledged` | 从 Jetson 发出 ACQUIRE 请求到首次发布、到首次有效反馈的毫秒数，包含传输和调度耗时 |
+| `POS_VEL controllers active` | 严格切换成功，已核对控制器和驱动读回 |
 | `Motion inhibited` | 看 reason 与 phase。before_first_send 表示尚未发送，awaiting_first_ack 表示已发未确认，running 表示运行中。核对预期和实收租约、epoch、掩码、固件序列号与拒绝码。反馈过期时不引用旧值 |
 | `POS_VEL explicit DISABLE received` | 主动关闭后匹配的停机序列已读回，租约按预期撤销。仍需完整关闭证明才能退出 |
 
@@ -205,7 +211,7 @@ TRACK 与原正速度上限。服务受理不等于已静止，必须核验连�
 
 `~/trajectory_drive_status`（`std_srvs/Trigger`）返回 JSON 运行证据：schema_version、
 managed、drive_mode、active、ready、motion_inhibited、hold_for_switch、joint_mask、
-motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。另有 manager_pid（进程号）、inactive_write_cycles（未激活写循环累计次数）和 first_pos_vel_ack（当前生命周期的保持帧已获确认）。boot_id 和 source_id 使用字符串。
+motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。另有 manager_pid（进程号）、inactive_write_cycles（未激活写循环累计次数）、first_pos_vel_ack 与 first_mit_ack（对应驱动在当前生命周期的保持帧已获确认）。boot_id 和 source_id 使用字符串。
 服务 `success=true` 只表示查询完成，`ready` 和固件的相同身份/实际模式仍须同时核验。
 首次激活在同一有界超时内等待 JointState、HardwareStatus、MotorControlStatus，
 不会因 DDS 订阅匹配先后不同而立即误报；缺失/过期反馈不会取得租约或使能。

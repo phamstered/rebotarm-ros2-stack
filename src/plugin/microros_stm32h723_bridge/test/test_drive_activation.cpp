@@ -58,6 +58,22 @@ struct MicroRosSystemTestAccess
     s.command_velocity_.fill(10);  // Old JTC references must no longer be used.
     s.velocity_claimed_mask_.store(0x41);
   }
+  static void expire_mit_ack(MicroRosSystem & s)
+  {
+    std::lock_guard<std::mutex> lock(s.motor_control_mutex_);
+    ASSERT_FALSE(s.first_hold_ack_);
+    ASSERT_EQ(s.first_hold_sequence_, 41U);
+    ASSERT_GT(s.first_mit_ack_deadline_, std::chrono::steady_clock::now());
+    s.first_mit_ack_deadline_ = std::chrono::steady_clock::now();
+  }
+  static void check_late_ack(MicroRosSystem & s)
+  {
+    std::lock_guard<std::mutex> lock(s.motor_control_mutex_);
+    EXPECT_TRUE(s.motion_inhibited_.load());
+    EXPECT_FALSE(s.first_hold_ack_);
+    EXPECT_FALSE(s.disable_requested_.load());
+    EXPECT_EQ(s.sequence_, 41U);
+  }
   static bool cancelled(MicroRosSystem & s)
   {
     auto result = std::make_shared<std_srvs::srv::Trigger::Response>();
@@ -161,6 +177,12 @@ public:
           if (fault_ == Fault::WrongMode) {status.control_modes[0] = 0;}
           if (fault_ == Fault::Reboot) {status.boot_id++;}
         }
+        if (late_mit_ack.load()) {
+          status.last_command_sequence = 41;
+          status.enabled_joint_mask = 0x41;
+          status.mode = msg::JointCommand::MODE_HOLD;
+          status.disabled_verified = false;
+        }
         status.header.stamp = node->now();
         if (!(fault_ == Fault::MissingReadback && requests.load() > 0)) {status_pub->publish(status);}
         msg::HardwareStatus hw;
@@ -180,6 +202,7 @@ public:
   ~Peer() {MicroRosSystemTestAccess::stop(system);}
   MicroRosSystem system;
   std::atomic<unsigned> requests{0}, frames{0}, stops{0};
+  std::atomic<bool> late_mit_ack{false};
 private:
   Fault fault_;
   std::shared_ptr<rclcpp::Node> node;
@@ -275,6 +298,41 @@ TEST(DriveActivation, MitDoesNotChangeUnselectedPosVelAxes)
   Peer peer(false, Fault::OtherAxisPosVel);
   EXPECT_EQ(peer.system.on_activate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::ERROR);
   EXPECT_EQ(peer.requests.load(), 0U);
+}
+
+TEST(DriveActivation, UnconfirmedMitStartupLatchesAndCannotResumeOnLateAck)
+{
+  Peer peer(false);
+  ASSERT_EQ(peer.system.on_activate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::SUCCESS);
+  auto write = [&peer]() {
+      return peer.system.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.01));
+    };
+  ASSERT_EQ(write(), hardware_interface::return_type::OK);
+  MicroRosSystemTestAccess::expire_mit_ack(peer.system);
+  peer.late_mit_ack.store(true);
+  ASSERT_EQ(write(), hardware_interface::return_type::OK);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  ASSERT_EQ(write(), hardware_interface::return_type::OK);
+  MicroRosSystemTestAccess::check_late_ack(peer.system);
+  EXPECT_EQ(peer.frames.load(), 1U);
+  EXPECT_EQ(peer.stops.load(), 0U);
+  ASSERT_TRUE(MicroRosSystemTestAccess::cancelled(peer.system));
+  ASSERT_EQ(write(), hardware_interface::return_type::OK);
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  EXPECT_GT(peer.stops.load(), 0U);
+}
+
+TEST(DriveActivation, ExplicitDisableBeforeActivationCancelsOnlyThePendingStartup)
+{
+  for (const bool pos_vel : {true, false}) {
+    Peer peer(pos_vel);
+    EXPECT_FALSE(MicroRosSystemTestAccess::cancelled(peer.system));
+    EXPECT_EQ(peer.system.on_activate(rclcpp_lifecycle::State()), hardware_interface::CallbackReturn::ERROR);
+    EXPECT_FALSE(MicroRosSystemTestAccess::active(peer.system));
+    EXPECT_EQ(peer.requests.load(), 0U);
+    EXPECT_EQ(peer.frames.load(), 0U);
+    EXPECT_EQ(peer.stops.load(), 0U);
+  }
 }
 
 TEST(DriveActivation, ExplicitDisableCancelsPendingConfiguration)

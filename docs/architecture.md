@@ -65,7 +65,7 @@ ros2_control 控制器层（controller_manager）
 | `…/Joint4CalibrationController` | `ControllerInterface` | 多姿态回归（gravity_scale / 偏置 / camera_link 等效质量）；与重力控制器 **互斥** |
 | `…/VlaPositionController` | `ControllerInterface` | 订阅 `/vla/joint_chunk`，只写 joint1–6 position；与 teleop / trajectory **互斥** |
 
-受管 POS_VEL 的硬件激活由 `activate_pos_vel.py` 编排。它在本次 Manager 进程的硬件处于 inactive 且写循环推进后请求一次激活。插件沿用同一控制循环发布实测位置保持帧。只有固件确认接收后，launch 才启动 joint_state_broadcaster 与轨迹控制器。辅助进程只调用生命周期服务和查询状态，不发布电机命令。详见 [启动与日志](./motor-control-v2#pos-vel-启动与日志)。
+受管 MIT 和 POS_VEL 共用 `activate_pos_vel.py` 编排。它核验本次启动的 Manager 和未激活硬件，串行加载控制器到 inactive，确认写循环推进后请求一次硬件激活。插件沿用同一控制循环发布实测位置保持帧。待固件收帧确认后，辅助进程用一次严格切换激活关节状态广播器和所需 JTC，MIT 预设同时激活重力补偿。辅助进程只调用服务，不发布电机命令。详见 [启动调度](./trajectory-scheduling) 和 [启动与日志](./motor-control-v2#pos-vel-启动与日志)。
 
 `stm32h723_arm.launch.py` 用 launch 参数组合位置控制器与重力/标定。两个只读转发节点保留 `stm32_state_republisher.py` 进程入口及各自的反馈时钟。`_stm32_feedback` 扩展通过 rclcpp 单线程执行器收发消息，复用关节排序和输出缓冲区，逐帧由 Python `FeedbackClock` 判定源时间。动态 TF 不直接订阅 `/stm32/joint_states`：`robot_feedback_republisher` 先做时间戳准入，再发布未降频的 `/robot_feedback/joint_states`，以及按单调时钟限到 **20 Hz** 的 `/robot_feedback/tf_joint_states`。`robot_state_publisher` 把 `/joint_states` 重映射到后者，并设置 `ignore_timestamp=true`（只绕过 RSP 自己的旧 epoch 节流，不绕过 republisher 的准入）。ros2_control 的 `/joint_states` 在硬件 unconfigured 时可能停在最后一次位置，不能用于相机点云的实时 TF。准入规则与 `~/time_sync_status` 见 [数据采集质量](./data-collection)。
 

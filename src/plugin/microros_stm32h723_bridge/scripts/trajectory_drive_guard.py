@@ -150,19 +150,29 @@ def main():
     if not 0 < args.mask <= 127 or not math.isfinite(args.timeout) or not 0 < args.timeout <= 30:
         parser.error('invalid mask or timeout')
     import rclpy
+    rclpy.init()
+    node = rclpy.create_node('trajectory_drive_guard')
+    try:
+        print(verify(args, node))
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def verify(args, node, *, monitor=None):
+    """Use new evidence for each check, even on a shared observer node."""
+    import rclpy
     from std_srvs.srv import Trigger
     from sensor_msgs.msg import JointState
-    from rclpy.node import Node
     from rclpy.qos import QoSProfile, ReliabilityPolicy
     from microros_stm32h723_bridge.msg import MotorControlStatus, JointCommandV2, JointCommandMasked
-    rclpy.init()
-    node = Node('trajectory_drive_guard')
     qos = QoSProfile(depth=20, reliability=ReliabilityPolicy.BEST_EFFORT)
+    subscribe = monitor.subscribe if monitor else node.create_subscription
     commands = deque(maxlen=100)
     joint_samples = deque(maxlen=100)
     joint_stamp = [0]
     runtime = {'value': None, 'at': 0.}
-    client = node.create_client(Trigger, args.hardware_node + '/trajectory_drive_status')
+    client = monitor.runtime_client if monitor else node.create_client(Trigger, args.hardware_node + '/trajectory_drive_status')
     progress = {'stamp': 0, 'identity': None, 'sequence': None, 'count': 0, 'error': 'no fresh status'}
 
     def receive(status):
@@ -201,11 +211,11 @@ def main():
         progress['count'] = 0 if error else progress['count'] + 1
         progress['error'] = error
 
-    node.create_subscription(MotorControlStatus, args.prefix + '/motor_control_status', receive, qos)
+    subscribe(MotorControlStatus, args.prefix + '/motor_control_status', receive, qos)
     if args.phase in ('ready', 'stationary'):
         kind = JointCommandV2 if args.drive == 'POS_VEL' else JointCommandMasked
         suffix = '_v2' if args.drive == 'POS_VEL' else '_masked'
-        node.create_subscription(kind, args.prefix + '/joint_commands' + suffix,
+        subscribe(kind, args.prefix + '/joint_commands' + suffix,
                                  lambda message: commands.append((time.monotonic(), message)), qos)
     if args.phase == 'stationary':
         def receive_joints(message):
@@ -230,7 +240,7 @@ def main():
             joint_samples.append((now, positions, velocities))
             while joint_samples and now - joint_samples[0][0] > .5:
                 joint_samples.popleft()
-        node.create_subscription(JointState, args.prefix + '/joint_states', receive_joints, qos)
+        subscribe(JointState, args.prefix + '/joint_states', receive_joints, qos)
     deadline = time.monotonic() + args.timeout
     pending = None
     requested_at = 0.
@@ -256,10 +266,10 @@ def main():
             rclpy.spin_once(node, timeout_sec=.02)
         if progress['count'] < 3:
             raise SystemExit(f'Drive check failed: {args.drive} phase={args.phase} {guard_failure(progress)}')
-        print(f'Drive verified: {args.drive} mask={args.mask} phase={args.phase} sequence={progress["sequence"]}')
+        return (f'Drive verified: {args.drive} mask={args.mask} phase={args.phase} sequence={progress["sequence"]}')
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        if pending is not None:
+            client.remove_pending_request(pending)
 
 
 if __name__ == '__main__':
