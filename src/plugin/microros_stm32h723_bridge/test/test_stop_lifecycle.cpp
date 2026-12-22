@@ -166,6 +166,26 @@ struct MicroRosSystemTestAccess
       std::chrono::milliseconds(101);
   }
   static uint32_t sequence(const MicroRosSystem & system) {return system.sequence_;}
+  static void check_publish_timing(MicroRosSystem & system)
+  {
+    using namespace std::chrono;
+    const auto now = steady_clock::now();
+    auto & timing = system.publish_timing_;
+    timing.record(now, std::numeric_limits<uint32_t>::max());
+    EXPECT_EQ(timing.max_gap_us, 0);
+    timing.record(now + microseconds(45678), 1);
+    timing.record(now + microseconds(55678), 2);
+    EXPECT_EQ(timing.max_gap_us, 45678);
+    EXPECT_EQ(timing.gap_end_seq, 1U);
+    EXPECT_EQ(timing.last_seq, 2U);
+    auto response = std::make_shared<std_srvs::srv::Trigger::Response>();
+    system.report_trajectory_drive(std::make_shared<std_srvs::srv::Trigger::Request>(), response);
+    EXPECT_NE(response->message.find("\"max_publish_gap_us\":45678,"), std::string::npos);
+    timing = {};
+    timing.record(now + seconds(100), 101);
+    EXPECT_EQ(timing.max_gap_us, 0);
+    EXPECT_EQ(timing.gap_end_seq, 0U);
+  }
   static void near_wrap(MicroRosSystem & system)
   {
     system.sequence_ = std::numeric_limits<uint32_t>::max() - 1;
@@ -228,6 +248,12 @@ struct MicroRosSystemTestAccess
 
   static std::shared_ptr<rclcpp::Node> node(MicroRosSystem & system) {return system.node_;}
 };
+
+TEST(MotorModeAdmission, PublishTimingIsSessionScopedAndSurvivesSequenceWrap)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::check_publish_timing(system);
+}
 
 TEST(MotorModeAdmission, PosVelRejectsControllerClaimsAndPreservesFirmwareOwner)
 {

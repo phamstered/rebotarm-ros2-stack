@@ -199,6 +199,7 @@ bool MicroRosSystem::activate_managed_drive()
     drive_epoch_ = admitted.control_epoch;
     drive_lease_id_ = admitted.lease_id;
     acquire_requested_at_ = acquire_requested;
+    publish_timing_ = {};
     first_hold_sequence_ = 0;
     first_hold_ack_ = false;
   }

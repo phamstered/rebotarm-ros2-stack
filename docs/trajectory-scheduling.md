@@ -30,3 +30,9 @@ ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=227 python3 src/plugin/microros_stm32h723_bri
 ```
 
 `startup_gap` 为模拟接收端从首帧到控制器确认且至少收到 30 帧期间的最大相邻帧间隔，测试要求低于 100 ms。`max_gap` 单独记录轨迹执行后的稳态间隔。两项都包含模拟接收端调度时间，不能代替真实 STM32 端测量。
+
+### 区分发布间隔和接收间隔
+
+`trajectory_drive_status` 为每次受管激活记录最近一次成功发布的 `last_publish_seq`、本次会话最大发布间隔 `max_publish_gap_us` 及该间隔结束时的 `gap_end_seq`。不足两帧时间隔和对应序号为 0。使用单调时钟，在 MIT masked 或 POS_VEL 发布调用返回后计时，不统计显式 DISABLE。写循环不打印逐帧日志。驱动准入丢失的首条错误还打印距最近发布的 `since_publish_us`，尚未发出首帧时为 −1。
+
+对比错误中的固件序号和接收日志时，需要核对 boot、epoch 及序号区间。插件调用返回只能证明执行到发布端，无法证明 DDS、Agent、串口或 CAN 已送达。若同时出现模拟端定时器停顿，应单独定位接收线程调度。统计数据不参与运动许可判定，不改变看门狗。

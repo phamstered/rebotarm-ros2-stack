@@ -140,6 +140,7 @@ def main():
                 check_arm_constraints(peer, drive)
                 runtime = json.loads(peer.trigger('trajectory_drive_status'))
                 assert runtime['ready'] and runtime['drive_mode'] == drive and not runtime['motion_inhibited']
+                assert runtime['last_publish_seq'] and runtime['gap_end_seq'] and runtime['max_publish_gap_us'] > 0
                 action = ActionClient(peer.node, FollowJointTrajectory,
                                       '/arm_trajectory_controller/follow_joint_trajectory')
                 assert action.wait_for_server(timeout_sec=10)

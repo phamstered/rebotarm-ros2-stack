@@ -197,6 +197,28 @@ private:
   std::atomic<uint64_t> inactive_write_cycles_{0};
   std::chrono::steady_clock::time_point acquire_requested_at_{};
   std::chrono::steady_clock::time_point first_mit_ack_deadline_{};
+  // Successful managed command publications only. Keep this allocation-free
+  // and protected by the existing motor_control_mutex_, never a second lock.
+  struct PublishTiming
+  {
+    MotorModeGate::Clock::time_point last{};
+    int64_t max_gap_us{0};
+    uint32_t gap_end_seq{0};
+    uint32_t last_seq{0};
+
+    void record(MotorModeGate::Clock::time_point now, uint32_t seq)
+    {
+      if (last_seq) {
+        const auto gap = std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
+        if (gap > max_gap_us) {
+          max_gap_us = gap;
+          gap_end_seq = seq;
+        }
+      }
+      last = now;
+      last_seq = seq;
+    }
+  } publish_timing_;
   uint32_t first_hold_sequence_{0};
   bool first_hold_ack_{false};
   static constexpr double kDefaultZeroTolerance = 0.05;

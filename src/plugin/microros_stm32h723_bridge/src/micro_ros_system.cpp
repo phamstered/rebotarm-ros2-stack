@@ -709,6 +709,7 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
       masked.position = message.position; masked.velocity = message.velocity;
       masked.kp = message.kp; masked.kd = message.kd; masked.effort = message.effort;
       masked_mit_publisher_->publish(masked);
+      publish_timing_.record(MotorModeGate::Clock::now(), masked.sequence);
       if (!first_hold_sequence_) {
         first_hold_sequence_ = message.sequence;
         RCLCPP_INFO(node_->get_logger(), "MIT first hold published: sequence=%u mask=0x%02x",
@@ -867,6 +868,7 @@ bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & tar
   message.active_joint_mask = configured_joint_mask_;
   message.position = encoded.position; message.velocity_limit = encoded.velocity_limit;
   pos_vel_publisher_->publish(message);
+  publish_timing_.record(MotorModeGate::Clock::now(), message.sequence);
   if (!first_hold_sequence_) {
     first_hold_sequence_ = message.sequence;
     RCLCPP_INFO(node_->get_logger(),
@@ -959,6 +961,13 @@ void MicroRosSystem::inhibit_drive_locked(
   MotorModeGate::Snapshot current;
   const bool fresh = motor_mode_gate_.fresh_snapshot(current, now, motor_control_status_timeout_);
   std::ostringstream out;
+  const auto append_timing = [&]() {
+      const auto since = publish_timing_.last_seq ?
+        std::chrono::duration_cast<std::chrono::microseconds>(now - publish_timing_.last).count() : -1;
+      out << " last_publish_seq=" << publish_timing_.last_seq << " since_publish_us=" << since
+          << " max_publish_gap_us=" << publish_timing_.max_gap_us
+          << " gap_end_seq=" << publish_timing_.gap_end_seq;
+    };
   if (!pos_vel_drive_) {
     out << "drive=MIT";
     if (fresh) {out << " fault_code=" << current.fault_code;}
@@ -971,6 +980,7 @@ void MicroRosSystem::inhibit_drive_locked(
     } else {
       out << " timeout_ms=" << motor_control_status_timeout_.count();
     }
+    append_timing();
     inhibit_motion(out.str().c_str());
     return;
   }
@@ -1002,6 +1012,7 @@ void MicroRosSystem::inhibit_drive_locked(
         << " fault=" << current.fault_code << " error=" << current.error_code
         << " rejected_seq=" << current.rejected_sequence << " reject_code=" << current.reject_code;
   }
+  append_timing();
   inhibit_motion(out.str().c_str());
 }
 
@@ -1052,6 +1063,9 @@ void MicroRosSystem::report_trajectory_drive(
     << ",\"active\":" << active_.load() << ",\"ready\":" << ready
     << ",\"manager_pid\":" << ::getpid()
     << ",\"inactive_write_cycles\":" << inactive_write_cycles_.load(std::memory_order_relaxed)
+    << ",\"last_publish_seq\":" << publish_timing_.last_seq
+    << ",\"max_publish_gap_us\":" << publish_timing_.max_gap_us
+    << ",\"gap_end_seq\":" << publish_timing_.gap_end_seq
     << ",\"first_pos_vel_ack\":" << (pos_vel_drive_ && first_hold_ack_)
     << ",\"first_mit_ack\":" << (!pos_vel_drive_ && first_hold_ack_)
     << ",\"motion_inhibited\":" << motion_inhibited_.load()
