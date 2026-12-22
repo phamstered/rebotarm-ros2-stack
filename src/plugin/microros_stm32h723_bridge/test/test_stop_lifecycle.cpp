@@ -174,7 +174,7 @@ struct MicroRosSystemTestAccess
   static void drive_status(
     MicroRosSystem & system, uint8_t drive, uint64_t owner = 0,
     uint64_t boot = 123, uint32_t sequence = 0,
-    uint8_t mode = 0, bool disabled_verified = false)
+    uint8_t mode = 0, bool disabled_verified = false, uint16_t fault = 0)
   {
     auto status = std::make_shared<msg::MotorControlStatus>();
     status->protocol_version = 2;
@@ -182,6 +182,7 @@ struct MicroRosSystemTestAccess
     status->last_command_sequence = sequence;
     status->mode = mode;
     status->disabled_verified = disabled_verified;
+    status->fault_code = fault;
     status->control_epoch = 1;
     status->header.stamp = system.node_->now();
     status->verified_joint_mask = 0x7f;
@@ -240,6 +241,19 @@ TEST(MotorModeAdmission, PosVelRejectsControllerClaimsAndPreservesFirmwareOwner)
   MicroRosSystemTestAccess::assert_inhibited(system);
   MicroRosSystemTestAccess::drive_status(system, 1);
   MicroRosSystemTestAccess::write(system);  // Restored MIT cannot resume stale goals.
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 0U);
+}
+
+TEST(MotorModeAdmission, MitCanTxFaultInhibitsBeforeWatchdogAndSurvivesLaterFeedback)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::prepare(system);
+  MicroRosSystemTestAccess::drive_status(system, 1, 0, 123, 42, 0, false, 8);
+  MicroRosSystemTestAccess::assert_inhibited(system);
+  MicroRosSystemTestAccess::drive_status(system, 1, 0, 123, 42, 0, false, 11);
+  MicroRosSystemTestAccess::drive_status(system, 1);
+  MicroRosSystemTestAccess::write(system);
   MicroRosSystemTestAccess::assert_inhibited(system);
   EXPECT_EQ(MicroRosSystemTestAccess::sequence(system), 0U);
 }

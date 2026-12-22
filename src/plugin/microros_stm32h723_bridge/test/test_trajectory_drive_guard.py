@@ -75,6 +75,22 @@ def test_mit_ready_requires_no_v2_owner_and_all_axes_verified_mit():
     assert guard.status_error(s, 'MIT', 65, .2, 'ready')
 
 
+def test_guard_reports_first_fault_before_a_watchdog_latch():
+    s = status()
+    s.switching = True
+    s.fault_code = 8
+    first = guard.status_error(s, 'MIT', 65, .2, 'ready')
+    assert first == 'fault_code=8 reason=CAN_TX firmware_seq=12 epoch=3 boot=20'
+    s.fault_code = 11
+    latest = guard.status_error(s, 'MIT', 65, .2, 'ready')
+    assert latest.startswith('fault_code=11 reason=COMMAND_LOSS_LATCHED')
+    assert guard.guard_failure({'first_fault': first, 'error': latest}) == f'first {first}, latest {latest}'
+    assert guard.guard_failure({'first_fault': first, 'error': first}) == first
+    assert guard.guard_failure({'error': None}) == 'insufficient progressing feedback'
+    s.fault_code = 67
+    assert guard.status_error(s, 'POS_VEL', 65, .2, 'preflight').startswith('fault_code=67 reason=firmware fault')
+
+
 def test_command_must_match_firmware_identity_speed_mask_and_acknowledgement():
     s, c = status(), command()
     assert guard.command_matches(c, s, 'POS_VEL', 65, .2)

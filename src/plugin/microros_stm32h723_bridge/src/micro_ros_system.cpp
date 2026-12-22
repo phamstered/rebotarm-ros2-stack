@@ -397,8 +397,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
       }))
   {
     std::lock_guard<std::mutex> mode_lock(motor_control_mutex_);
-    const bool ready = drive_ready_locked();
-    if (pos_vel_drive_ && !ready) {inhibit_drive_locked("activation_wait");}
+    const bool ready = drive_ready_locked(pos_vel_drive_ ? "activation_wait" : nullptr);
     RCLCPP_ERROR(node_->get_logger(),
       "Drive activation timeout: drive=%s stage=activation_wait fresh_state=%d required_joints=%d drive_ready=%d",
       pos_vel_drive_ ? "POS_VEL" : "MIT",
@@ -443,8 +442,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
   {
     std::lock_guard<std::mutex> mode_lock(motor_control_mutex_);
     if (disable_requested_.load()) {return hardware_interface::CallbackReturn::ERROR;}
-    if (!drive_ready_locked()) {
-      inhibit_drive_locked("activation_final_check");
+    if (!drive_ready_locked("activation_final_check")) {
       return hardware_interface::CallbackReturn::ERROR;
     }
     safe_stop_requested_.store(false);
@@ -515,13 +513,9 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     return hardware_interface::return_type::OK;
   }
 
-  if (!motor_control_ready()) {
-    // Never overwrite firmware-local HOLD or another source with a global
-    // DISABLE. Wrong-mode HOLD would also be unauthorized; cease publication
-    // and let the firmware watchdog / physical protections handle the output.
-    std::lock_guard<std::mutex> lock(motor_control_mutex_);
-    inhibit_drive_locked("write");
-  }
+  // Latch admission loss under the same lock as the check. Never overwrite
+  // firmware-local HOLD or another source with an automatic global DISABLE.
+  motor_control_ready("write");
   const bool explicit_disable = disable_requested_.load() || disable_sequence_ != 0;
   if (managed_drive_ && explicit_disable && disable_sequence_ != 0) {
     std::lock_guard<std::mutex> lock(motor_control_mutex_);
@@ -674,9 +668,8 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     // service waits are allowed here. Firmware still validates delivered frames.
     std::lock_guard<std::mutex> lock(motor_control_mutex_);
     if (message.mode != msg::JointCommand::MODE_DISABLE &&
-      (motion_inhibited_.load() || !drive_ready_locked()))
+      (motion_inhibited_.load() || !drive_ready_locked("publish")))
     {
-      inhibit_motion("MIT admission changed before publication");
       return hardware_interface::return_type::OK;
     }
     if (rebooted || static_cast<int32_t>(accepted_sequence - sequence_) > 0) {
@@ -763,30 +756,26 @@ void MicroRosSystem::status_callback(const msg::HardwareStatus::SharedPtr messag
   feedback_cv_.notify_all();
 }
 
-bool MicroRosSystem::motor_control_ready()
+bool MicroRosSystem::motor_control_ready(const char * inhibit_stage)
 {
   std::lock_guard<std::mutex> lock(motor_control_mutex_);
   if (motor_control_subscription_ && motor_control_subscription_->get_publisher_count() > 0) {
     motor_mode_gate_.discovered();
   }
-  return drive_ready_locked();
+  return drive_ready_locked(inhibit_stage);
 }
 
-bool MicroRosSystem::drive_ready_locked()
+bool MicroRosSystem::drive_ready_locked(const char * inhibit_stage)
 {
   const auto now = std::chrono::steady_clock::now();
-  if (pos_vel_drive_) {
-    return motor_mode_gate_.allows_pos_vel(required_joint_mask_, drive_source_id_,
-      drive_lease_id_, drive_boot_id_, drive_epoch_, now, motor_control_status_timeout_);
-  }
-  MotorModeGate::Snapshot status;
-  if (managed_drive_ && (!motor_mode_gate_.fresh_snapshot(status, now, motor_control_status_timeout_) ||
-    status.protocol_version < 4 || status.boot_id != drive_boot_id_ ||
-    status.control_epoch != drive_epoch_ || (status.enabled_joint_mask & ~configured_joint_mask_))) {
-    return false;
-  }
-  return motor_mode_gate_.allows_mit(managed_drive_ ? 0x7fU : required_joint_mask_, require_motor_control_status_,
-    now, motor_control_status_timeout_);
+  const auto * reason = pos_vel_drive_ ?
+    motor_mode_gate_.pos_vel_rejection(required_joint_mask_, drive_source_id_,
+      drive_lease_id_, drive_boot_id_, drive_epoch_, now, motor_control_status_timeout_) :
+    motor_mode_gate_.mit_rejection(required_joint_mask_, require_motor_control_status_, now,
+      motor_control_status_timeout_, managed_drive_, drive_boot_id_, drive_epoch_);
+  // Status queries and activation polling remain read-only.
+  if (reason && inhibit_stage) {inhibit_drive_locked(inhibit_stage, reason, now);}
+  return !reason;
 }
 
 bool MicroRosSystem::measured_hold_targets(const TrajectoryDrive::Values & measured,
@@ -812,10 +801,10 @@ bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & tar
   // Leave the loop running to send the requested stop on the next cycle.
   if (disable_requested_.load()) {return true;}
   MotorModeGate::Snapshot status;
-  if (motion_inhibited_.load() || !drive_ready_locked() ||
-    !motor_mode_gate_.fresh_snapshot(status, std::chrono::steady_clock::now(), motor_control_status_timeout_))
-  {
-    inhibit_drive_locked("publish");
+  if (motion_inhibited_.load() || !drive_ready_locked("publish")) {return false;}
+  const auto now = std::chrono::steady_clock::now();
+  if (!motor_mode_gate_.fresh_snapshot(status, now, motor_control_status_timeout_)) {
+    inhibit_drive_locked("publish", "stale MotorControlStatus", now);
     return false;
   }
   TrajectoryDrive::Values caps{}, velocities{};
@@ -896,9 +885,8 @@ void MicroRosSystem::motor_control_callback(const msg::MotorControlStatus::Share
     }
     // A transient owner/mode/fault transition must not disappear between two
     // write cycles just because a later callback restores a valid snapshot.
-    if (active_.load() && !drive_ready_locked()) {
-      inhibit_drive_locked("MotorControlStatus");
-    } else if (active_.load() && pos_vel_drive_ && first_pos_vel_sequence_ &&
+    if (active_.load() && drive_ready_locked("MotorControlStatus") &&
+      pos_vel_drive_ && first_pos_vel_sequence_ &&
       !first_pos_vel_ack_ && !motion_inhibited_.load() && !disable_requested_.load())
     {
       // Only the accepted snapshot (not a replayed message) can confirm the
@@ -929,16 +917,28 @@ long MicroRosSystem::acquire_elapsed_ms() const
     std::chrono::steady_clock::now() - acquire_requested_at_).count());
 }
 
-void MicroRosSystem::inhibit_drive_locked(const char * stage)
+void MicroRosSystem::inhibit_drive_locked(
+  const char * stage, const char * reason, MotorModeGate::Clock::time_point now)
 {
   if (motion_inhibited_.load()) {return;}
-  if (!pos_vel_drive_) {
-    inhibit_motion("MIT drive admission lost; check status freshness, owner and verified modes");
-    return;
-  }
-  const auto now = std::chrono::steady_clock::now();
   MotorModeGate::Snapshot current;
   const bool fresh = motor_mode_gate_.fresh_snapshot(current, now, motor_control_status_timeout_);
+  std::ostringstream out;
+  if (!pos_vel_drive_) {
+    out << "drive=MIT";
+    if (fresh) {out << " fault_code=" << current.fault_code;}
+    out << " reason=" << reason << " stage=" << stage << " age_ms=" << motor_mode_gate_.age_ms(now);
+    if (fresh) {
+      out << " firmware_seq=" << current.last_command_sequence << " epoch=" << current.control_epoch
+          << " boot=" << current.boot_id << " owner=" << current.owner_source_id
+          << " lease=" << current.lease_id << " enabled=" << current.enabled_joint_mask
+          << " verified=" << current.verified_joint_mask << " error_code=" << current.error_code;
+    } else {
+      out << " timeout_ms=" << motor_control_status_timeout_.count();
+    }
+    inhibit_motion(out.str().c_str());
+    return;
+  }
   if (disable_requested_.load() && disable_sequence_ && fresh &&
     current.boot_id == drive_boot_id_ && current.control_epoch == drive_epoch_ &&
     !current.fault_code && !current.error_code && !current.lease_id &&
@@ -954,10 +954,7 @@ void MicroRosSystem::inhibit_drive_locked(const char * stage)
       current.last_command_sequence, current.disabled_verified ? "true" : "false");
     return;
   }
-  const auto reason = motor_mode_gate_.pos_vel_rejection(required_joint_mask_, drive_source_id_,
-    drive_lease_id_, drive_boot_id_, drive_epoch_, now, motor_control_status_timeout_);
-  std::ostringstream out;
-  out << "drive=POS_VEL stage=" << stage << " reason=" << (reason ? reason : "admission changed")
+  out << "drive=POS_VEL stage=" << stage << " reason=" << reason
       << " phase=" << (!first_pos_vel_sequence_ ? "before_first_send" :
       (first_pos_vel_ack_ ? "running" : "awaiting_first_ack"))
       << " acquire_elapsed_ms=" << acquire_elapsed_ms() << " first_seq=" << first_pos_vel_sequence_
