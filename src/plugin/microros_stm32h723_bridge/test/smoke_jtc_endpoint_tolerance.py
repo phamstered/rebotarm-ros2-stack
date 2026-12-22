@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise deployed endpoint criteria in real JTC, with no physical hardware."""
+from collections import deque
 import copy
+import gc
 from pathlib import Path
 import subprocess
 import tempfile
@@ -28,9 +30,14 @@ def main():
                 # Endpoint criteria are independent per drive, not a cross-mode
                 # handover test. Do not carry teardown DDS samples/sequence state
                 # from the previous simulated firmware session into this one.
+                # Release the preceding fixture before starting the simulated
+                # 100 ms firmware watchdog. Only the most recent state is used
+                # here. Keep errors and explicit stops for the entire session.
+                gc.collect()
                 peer = Peer()
                 def reset_feedback():
                     assert not peer.model.enabled_joint_mask
+                    peer.frames = deque(maxlen=100)
                     peer.feedback_position_override = None
                     peer.feedback_velocity_override = None
                     peer.model.position[0] = -.2
@@ -59,7 +66,7 @@ def main():
                         action = ActionClient(peer.node, FollowJointTrajectory,
                                               f'/{controller}/follow_joint_trajectory')
                         assert action.wait_for_server(timeout_sec=10)
-                        states = []
+                        states = deque(maxlen=1)
                         subscription = peer.node.create_subscription(
                             JointTrajectoryControllerState, f'/{controller}/controller_state',
                             states.append, 10)

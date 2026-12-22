@@ -3,7 +3,7 @@ from pathlib import Path
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
-from launch.event_handlers import OnProcessExit, OnProcessStart
+from launch.event_handlers import OnProcessStart
 from launch.conditions import IfCondition
 from launch.substitutions import (
     Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution,
@@ -123,8 +123,7 @@ def generate_launch_description():
         ]), value_type=str)
     }
 
-    # Do not broadcast the zero-initialized joint state before hardware activation.
-    start_after_activation = [
+    legacy_active_spawners = [
         Node(
             package='controller_manager',
             executable='spawner',
@@ -159,9 +158,9 @@ def generate_launch_description():
 
     def normal_manager(context):
         base = Path(controllers_file.perform(context))
-        pos_vel = LaunchConfiguration('trajectory_drive_mode').perform(context) == 'POS_VEL'
+        drive = LaunchConfiguration('trajectory_drive_mode').perform(context)
         settings = {'use_sim_time': use_sim_time}
-        if pos_vel:
+        if drive != 'legacy':
             settings['hardware_components_initial_state'] = {'inactive': ['Stm32H723ArmSystem']}
         manager = Node(
             package='controller_manager',
@@ -173,27 +172,24 @@ def generate_launch_description():
             ],
             output='screen',
         )
-        if not pos_vel:
-            return [manager, *start_after_activation]
+        if drive == 'legacy':
+            return [manager, *legacy_active_spawners]
 
+        # Load and configure before taking a lease. After the first hold ACK
+        # the same process performs a single STRICT group switch, no spawners.
         def after_start(event, context):
-            activation = Node(
-                package='microros_stm32h723_bridge', executable='activate_pos_vel.py',
-                arguments=[str(event.pid)], output='screen')
-
-            def after_activation(result, context):
-                if result.returncode == 0 and not context.is_shutdown:
-                    return start_after_activation
+            if context.is_shutdown:
                 return []
-
-            return [
-                RegisterEventHandler(OnProcessExit(target_action=activation, on_exit=after_activation)),
-                activation,
-            ]
+            gravity = (enable_gravity_controller.perform(context).lower() == 'true'
+                       and enable_joint4_calibration.perform(context).lower() != 'true')
+            return [Node(
+                package='microros_stm32h723_bridge', executable='activate_pos_vel.py',
+                arguments=[str(event.pid), drive, str(gravity).lower(),
+                           enable_gripper.perform(context).lower()], output='screen')]
 
         return [RegisterEventHandler(OnProcessStart(target_action=manager, on_start=after_start)), manager]
 
-    return LaunchDescription([
+    actions = [
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('trajectory_profile', default_value='custom',
                               choices=['custom', 'trajectory_mit', 'trajectory_pos_vel']),
@@ -302,6 +298,8 @@ def generate_launch_description():
             }],
             output='screen',
         ),
+    ]
+    legacy_spawners = [
         Node(
             package='controller_manager',
             executable='spawner',
@@ -392,4 +390,10 @@ def generate_launch_description():
             output='screen',
             condition=normal_control,
         ),
-    ])
+    ]
+
+    def extra_spawners(context):
+        return legacy_spawners if LaunchConfiguration('trajectory_drive_mode').perform(context) == 'legacy' else []
+
+    actions.append(OpaqueFunction(function=extra_spawners))
+    return LaunchDescription(actions)

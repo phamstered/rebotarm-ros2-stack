@@ -153,6 +153,9 @@ install(PROGRAMS
   scripts/single_motor_smoke_test.py
   scripts/activate_pos_vel.py
   scripts/trajectory_drive_guard.py
+  scripts/trajectory_home.py
+  scripts/trajectory_session.py
+  scripts/trajectory_shutdown.py
   scripts/verify_jtc_joint1_joint7.py
   scripts/stm32_state_republisher.py
   DESTINATION lib/${PROJECT_NAME}
@@ -189,6 +192,9 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_teleop_checks test/test_teleop_checks.py)
   ament_add_pytest_test(test_activate_pos_vel test/test_activate_pos_vel.py)
   ament_add_pytest_test(test_trajectory_drive_guard test/test_trajectory_drive_guard.py)
+  ament_add_pytest_test(test_trajectory_home test/test_trajectory_home.py)
+  ament_add_pytest_test(test_trajectory_session test/test_trajectory_session.py)
+  ament_add_pytest_test(test_trajectory_shutdown test/test_trajectory_shutdown.py)
   ament_add_pytest_test(test_jtc_bench_finish test/test_jtc_bench_finish.py)
   add_test(NAME jtc_bench_installed_cli
     COMMAND ros2 run ${PROJECT_NAME} verify_jtc_joint1_joint7.py --help)

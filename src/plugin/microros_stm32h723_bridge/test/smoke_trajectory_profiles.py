@@ -116,19 +116,27 @@ def main():
                     response = fixture.result(client.call_async(ListControllers.Request()), 4)
                     return {c.name for c in response.controller if c.state == 'active'} == expected
                 fixture.wait_until(ready, 35, profile + ' active controllers')
+                # Exercise the scheduling-sensitive startup window as well as steady state.
+                fixture.wait_until(lambda: f'{drive} controllers active:' in Path(log.name).read_text(),
+                                   5, 'strict controller switch readback')
+                events = Path(log.name).read_text()
+                markers = [f'{drive} controllers preloaded', f'{drive} RT loop ready',
+                           f'Drive {drive} verified', f'{drive} first hold published',
+                           f'{drive} first hold acknowledged',
+                           f'{drive} hold confirmed; starting trajectory controllers',
+                           f'{drive} controllers active:']
+                assert all(m in events for m in markers), markers
+                order = [events.index(m) for m in markers]
+                assert order == sorted(order), order
                 if drive == 'POS_VEL':
-                    # This must be a measured hold from the CM write loop, not an
-                    # early enable in on_activate or the previous JTC reference.
+                    # First measured hold from write(), not a previous JTC reference.
                     first = peer.frames[first_frame][2]
                     assert abs(first.position[0] + .05) < 1e-5
                     assert not any(first.position[1:3])
-                    events = Path(log.name).read_text()
-                    markers = ['POS_VEL RT loop ready', 'Drive POS_VEL verified',
-                               'POS_VEL first hold published', 'POS_VEL first hold acknowledged',
-                               'POS_VEL hold confirmed; starting trajectory controllers']
-                    assert all(m in events for m in markers), markers
-                    order = [events.index(m) for m in markers]
-                    assert order == sorted(order), order
+                fixture.wait_until(lambda: len(peer.frames) >= first_frame + 30, 3, 'startup frames')
+                times = [t for t, mode, _ in peer.frames[first_frame:] if mode == drive]
+                startup_gap = max(b - a for a, b in zip(times, times[1:]))
+                assert startup_gap < .1, (drive, 'startup gap', startup_gap)
                 check_arm_constraints(peer, drive)
                 runtime = json.loads(peer.trigger('trajectory_drive_status'))
                 assert runtime['ready'] and runtime['drive_mode'] == drive and not runtime['motion_inhibited']
@@ -159,7 +167,7 @@ def main():
                 assert not peer.errors, peer.errors[:5]
                 assert peer.model.fault_code == 0
                 print(f'PASS cycle={cycle+1} {profile}: active={sorted(expected)}, 2 real JTC goals, '
-                      f'{len(frames)} Hz max_gap={max(gaps)*1000:.1f}ms; no unintended DISABLE', flush=True)
+                      f'startup_gap={startup_gap*1000:.1f}ms {len(frames)} Hz max_gap={max(gaps)*1000:.1f}ms; no unintended DISABLE', flush=True)
                 if drive == 'MIT':
                     check_mit_hold(peer, frames[-1][1], 'hold' if cycle == 0 else 'hold_for_switch')
                 else:
@@ -171,6 +179,13 @@ def main():
                     fixture.wait_until(lambda: 'POS_VEL explicit DISABLE received' in Path(log.name).read_text(),
                                        3, 'explicit shutdown receipt')
                 action.destroy()
+                # Release interfaces only after explicit, independently verified output-off.
+                stops_after_disable = len(peer.stops)
+                subprocess.run(['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_shutdown.py',
+                                '--manager-pid', str(runtime['manager_pid'])], check=True, timeout=20)
+                assert not fixture.result(client.call_async(ListControllers.Request()), 4).controller
+                assert peer.model.disabled_verified and not peer.model.enabled_joint_mask
+                assert not peer.model.lease_id and len(peer.stops) == stops_after_disable
                 # Signal launch once; it forwards to its children. Signalling
                 # its entire group as well sends two SIGINTs to Python/RSP.
                 proc.send_signal(signal.SIGINT)
@@ -204,9 +219,15 @@ def main():
             state = json.loads(peer.trigger('trajectory_drive_status'))
             assert state['motion_inhibited'] and not state['ready'] and not state['first_pos_vel_ack']
             controllers = fixture.result(client.call_async(ListControllers.Request()), 4).controller
-            assert not any(c.name.endswith('_trajectory_controller') for c in controllers)
+            assert 'POS_VEL controllers preloaded' in events
+            assert 'starting trajectory controllers' not in events
+            assert {c.name for c in controllers} == {
+                'joint_state_broadcaster', 'arm_trajectory_controller', 'gripper_trajectory_controller',
+                'arm_teleop_controller', 'gravity_compensation_controller', 'joint4_calibration_controller',
+                'vla_position_controller'}
+            assert all(c.state == 'inactive' and not c.claimed_interfaces for c in controllers)
             assert not peer.model.enabled_joint_mask and not peer.model.lease_id and len(peer.stops) == stops
-            print('PASS dropped initial POS_VEL frames: lease revoked, no JTC, no automatic DISABLE', flush=True)
+            print('PASS dropped initial POS_VEL frames: lease revoked, all controllers inactive and unclaimed, no automatic DISABLE', flush=True)
             proc.send_signal(signal.SIGINT)
             proc.wait(timeout=20)
     except Exception:

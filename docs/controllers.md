@@ -70,7 +70,9 @@ STM32H723 固件（rebotarm-executor）
 
 ### 轨迹启动顺序
 
-受管 POS_VEL 启动时，先核对 Controller Manager 进程与写循环，再激活硬件。等待 STM32 确认实测位置保持帧期间，手臂与夹爪 JTC、关节状态广播器尚未启动。若日志出现 `POS_VEL startup stopped`，请查看此前的[驱动拒绝原因与租约记录](./motor-control-v2#pos-vel-启动与日志)。控制器缺失可能是启动被阻止的结果。受管 MIT 和 POS_VEL 的硬件激活结果不明时，启动脚本都不会自动重试激活。
+受管 POS_VEL 和 MIT 在硬件 inactive 时预加载控制器，再核对 Manager 和写循环、激活硬件。等待 STM32 确认实测位置保持帧期间，控制器保持 inactive。确认后一次严格切换，MIT 同时激活重力补偿。详细步骤见[启动调度](./trajectory-scheduling)和[只读检查](./trajectory-session)。若日志出现 `POS_VEL startup stopped`，请查看此前的[驱动拒绝原因与租约记录](./motor-control-v2#pos-vel-启动与日志)。控制器缺失可能是启动被阻止的结果。受管 MIT 和 POS_VEL 的硬件激活结果不明时，启动脚本都不会自动重试激活。
+
+用户确认回零后，MIT 使用固件 RETURN，[POS_VEL 使用六轴 JTC](./trajectory-home)。确认关闭后先[停用和卸载受管控制器](./trajectory-shutdown)，再退出 Manager。
 
 ### JTC 终点容差
 

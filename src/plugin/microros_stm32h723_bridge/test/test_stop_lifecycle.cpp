@@ -617,6 +617,24 @@ TEST(StopLifecycle, InactiveHardwareRejectsDisableRequest)
   MicroRosSystemTestAccess::reject_inactive_disable(system);
 }
 
+TEST(StopLifecycle, LateManagedGroupSwitchCannotClaimAfterHoldOrDisableButCanRelease)
+{
+  for (const bool disable : {true, false}) {
+    MicroRosSystem system;
+    MicroRosSystemTestAccess::prepare(system);
+    MicroRosSystemTestAccess::pos_vel(system);
+    const std::vector<std::string> interfaces{"joint1/position", "joint1/velocity"};
+    ASSERT_EQ(system.prepare_command_mode_switch(interfaces, {}), hardware_interface::return_type::OK);
+    if (disable) {
+      MicroRosSystemTestAccess::disable(system);
+    } else {
+      MicroRosSystemTestAccess::request_hold(system);
+    }
+    EXPECT_EQ(system.perform_command_mode_switch(interfaces, {}), hardware_interface::return_type::ERROR);
+    EXPECT_EQ(system.perform_command_mode_switch({}, interfaces), hardware_interface::return_type::OK);
+  }
+}
+
 TEST(StopLifecycle, ExplicitDisableZerosAllFieldsAndHandlesSequenceWrap)
 {
   MicroRosSystem system;
