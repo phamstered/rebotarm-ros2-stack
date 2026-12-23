@@ -20,6 +20,10 @@ def run_gate(tmp_path, subscribers):
         'ack_deadline=$((SECONDS + STM32_STATE_TIMEOUT))', 1)[0]
     (tmp_path / 'count').write_text('0')
     mock = '''
+        # Drop Bash's wall clock before simulating elapsed time. Otherwise
+        # crossing a second boundary advances both clocks in a single poll.
+        unset SECONDS
+        SECONDS=0
         RELAY_START_TIMEOUT=4
         timeout() { shift; "$@"; }
         sleep() { SECONDS=$((SECONDS + 1)); }
@@ -123,6 +127,8 @@ def test_safe_stop_ignores_foreign_managers_and_requires_fault_free_disable(
     source = SCRIPT.read_text()
     function = 'safe_stop_ros2_control() {' + source.split('safe_stop_ros2_control() {', 1)[1].split('stop_matching_processes() {', 1)[0]
     mocks = r'''
+        unset SECONDS
+        SECONDS=0
         ROS_DOMAIN_ID=0; CONTROLLER_PID=100
         pgrep() { echo 123; }
         arm_controller_domain() { [[ "$DOMAIN" != unreadable ]] || return 1; echo "$DOMAIN"; }
