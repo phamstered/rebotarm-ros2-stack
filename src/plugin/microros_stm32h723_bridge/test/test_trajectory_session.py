@@ -36,6 +36,52 @@ def test_key_is_per_transport_and_domain(monkeypatch):
     assert one != session.endpoint()
 
 
+def test_new_service_helper_invalidates_running_observer(tmp_path, monkeypatch):
+    monkeypatch.setattr(session, 'ROOT', tmp_path)
+    (tmp_path / 'trajectory_drive_guard.py').write_text('# unchanged')
+    helper = tmp_path / 'trajectory_services.py'
+    helper.write_text('# first')
+    old = session.endpoint()
+    helper.write_text('# second')
+    assert session.endpoint() != old
+
+
+@pytest.mark.parametrize('operation, attr, remaining, deadline, budget', [
+    ('controllers', 'controllers', 5., 14.5, 2.),
+    ('components', 'components', 3.5, 13., 2.),  # startup already used 1.5 s
+    ('interfaces', 'interfaces', 1., 10.5, 2.),
+    ('runtime', 'runtime_client', 12., 14.5, .5),
+])
+def test_service_read_shares_caller_deadline(monkeypatch, operation, attr, remaining, deadline, budget):
+    monkeypatch.syspath_prepend(str(path.parent))
+    import trajectory_services
+
+    watcher = session.Observer.__new__(session.Observer)
+    watcher.node, watcher.ros = Mock(), Mock()
+    watcher.callbacks, watcher.stamps, watcher.temporary = {}, {}, []
+    client = Mock()
+    setattr(watcher, attr, client)
+    read = Mock(return_value=Obj(component=[], controller=[], command_interfaces=[], success=True, message='{}'))
+    monkeypatch.setattr(trajectory_services, 'read_service', read)
+    monkeypatch.setattr(session, 'time', Obj(monotonic=lambda: 10.))
+    watcher.check(operation, 10. + remaining)
+    read.assert_called_once_with(watcher.ros, watcher.node, client, deadline, response_budget=budget)
+
+
+def test_query_rejects_late_and_mutating_reads_before_sending(monkeypatch):
+    monkeypatch.syspath_prepend(str(path.parent))
+    watcher = session.Observer.__new__(session.Observer)
+    watcher.node, watcher.ros = Mock(), Mock()
+    client = Mock(srv_name='/microros_stm32h723_hardware/trajectory_drive_status')
+    client.srv_type = type('Trigger', (), {'Request': Obj})
+    with pytest.raises(RuntimeError, match='deadline before discovery'):
+        watcher.query(client, session.time.monotonic() + .1, .5)
+    client.srv_name = '/microros_stm32h723_hardware/disable'
+    with pytest.raises(ValueError, match='approved status query'):
+        watcher.query(client, session.time.monotonic() + 5, .5)
+    client.call_async.assert_not_called()
+
+
 def test_socket_has_size_and_framing_limits(monkeypatch):
     if not hasattr(socket, 'SO_PEERCRED'):
         monkeypatch.setattr(session, 'peer_uid', lambda stream: os.getuid())

@@ -2,6 +2,7 @@
 """Exercise installed full-arm launch profiles with mock MCU only (isolated DDS)."""
 import json
 import os
+import re
 import signal
 from pathlib import Path
 import subprocess
@@ -106,6 +107,7 @@ def main():
                 if cycle == 1:
                     peer.model.first_frame_timeout = .5
                 first_frame = len(peer.frames)
+                started = time.monotonic()
                 proc = subprocess.Popen(args,
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 processes.append(proc)
@@ -119,8 +121,12 @@ def main():
                 # Exercise the scheduling-sensitive startup window as well as steady state.
                 fixture.wait_until(lambda: f'{drive} controllers active:' in Path(log.name).read_text(),
                                    5, 'strict controller switch readback')
+                launch_ms = (time.monotonic() - started) * 1000
                 events = Path(log.name).read_text()
-                markers = [f'{drive} controllers preloaded', f'{drive} RT loop ready',
+                snapshot = re.search(
+                    rf'{drive} manager_pid=(\d+) graph_ms=\d+ match_ms=\d+ snapshot_ms=\d+', events)
+                assert snapshot, 'no manager discovery timings'
+                markers = [snapshot.group(), f'{drive} controllers preloaded', f'{drive} RT loop ready',
                            f'Drive {drive} verified', f'{drive} first hold published',
                            f'{drive} first hold acknowledged',
                            f'{drive} hold confirmed; starting trajectory controllers',
@@ -139,6 +145,8 @@ def main():
                 assert startup_gap < .1, (drive, 'startup gap', startup_gap)
                 check_arm_constraints(peer, drive)
                 runtime = json.loads(peer.trigger('trajectory_drive_status'))
+                assert int(snapshot.group(1)) == runtime['manager_pid']
+                print(f'READY cycle={cycle+1} {snapshot.group()} launch_to_active_ms={launch_ms:.0f}', flush=True)
                 assert runtime['ready'] and runtime['drive_mode'] == drive and not runtime['motion_inhibited']
                 assert runtime['last_publish_seq'] and runtime['gap_end_seq'] and runtime['max_publish_gap_us'] > 0
                 action = ActionClient(peer.node, FollowJointTrajectory,

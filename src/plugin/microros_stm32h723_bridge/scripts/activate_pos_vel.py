@@ -15,34 +15,59 @@ from lifecycle_msgs.msg import State
 from rclpy.utilities import remove_ros_args
 from std_srvs.srv import Trigger
 
+from trajectory_services import READS, read_service, wait_service
+
 
 MANAGER = '/controller_manager'
 HARDWARE = 'Stm32H723ArmSystem'
 PLUGIN = '/microros_stm32h723_hardware'
 GRAVITY = 'gravity_compensation_controller'
+MUTATIONS = {
+    MANAGER + '/load_controller': LoadController,
+    MANAGER + '/configure_controller': ConfigureController,
+    MANAGER + '/set_hardware_component_state': SetHardwareComponentState,
+    MANAGER + '/switch_controller': SwitchController,
+}
 
 
 def call(node, client, request, deadline):
-    if not client.wait_for_service(timeout_sec=max(0., deadline - time.monotonic())):
-        raise RuntimeError(f'{client.srv_name} unavailable')
+    if client.srv_name in READS:
+        return read_service(rclpy, node, client, deadline, response_budget=2.,
+                            guard=lambda: require_unique_session(node),
+                            rematch=client.srv_type is ListHardwareComponents)
+
+    # All services matched before preloading. Do not wait for a replacement
+    # manager on a write path or replay a mutation with an unknown outcome.
+    if client.srv_name not in MUTATIONS or client.srv_type is not MUTATIONS[client.srv_name]:
+        raise ValueError(f'{client.srv_name} is not a startup service')
+    require_unique_session(node)
+    if not client.service_is_ready():
+        raise RuntimeError(f'{client.srv_name} service lost before mutation; no request sent')
     if not rclpy.ok() or time.monotonic() >= deadline:
         raise RuntimeError(f'{client.srv_name} deadline before request')
     future = client.call_async(request)
-    rclpy.spin_until_future_complete(node, future, timeout_sec=max(0., deadline - time.monotonic()))
-    if not future.done() or future.cancelled():
-        raise RuntimeError(f'{client.srv_name} result unknown, not retrying')
-    return future.result()
+    try:
+        rclpy.spin_until_future_complete(node, future, timeout_sec=max(0., deadline - time.monotonic()))
+        if (not future.done() or future.cancelled() or not rclpy.ok()
+                or time.monotonic() >= deadline):
+            raise RuntimeError(f'{client.srv_name} result unknown, not retrying')
+        return future.result()
+    finally:
+        client.remove_pending_request(future)
 
 
 def require_unique_session(node, discover_until=None):
     while True:
         names = node.get_node_names_and_namespaces()
-        counts = [names.count((name[1:], '/')) for name in (MANAGER, PLUGIN)]
-        if counts == [1, 1]:
+        matches = [[ns for name, ns in names if name == target[1:]] for target in (MANAGER, PLUGIN)]
+        if matches == [['/'], ['/']]:
             return
-        if max(counts) > 1 or discover_until is None or time.monotonic() >= discover_until:
-            raise RuntimeError('ambiguous or missing manager/hardware node')
-        time.sleep(.03)
+        if any(item and item != ['/'] for item in matches) or discover_until is None:
+            raise RuntimeError(f'ambiguous or missing manager/hardware node: {matches}')
+        left = discover_until - time.monotonic()
+        if left <= 0:
+            raise RuntimeError(f'manager/hardware discovery timeout: {matches}')
+        time.sleep(min(.01, left))
 
 
 def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False):
@@ -79,12 +104,12 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False):
             raise RuntimeError('motion inhibited; see first Motion inhibited event for lease and sequence')
         return snapshot
 
-    def require_inactive(deadline, discovering=False):
+    def require_inactive(deadline):
         available = call(node, components, ListHardwareComponents.Request(), deadline).component
         if [c.state.id for c in available if c.name == HARDWARE] != [State.PRIMARY_STATE_INACTIVE]:
             raise RuntimeError(f'{HARDWARE} must start inactive')
         sample = observe(deadline)
-        require_unique_session(node, deadline if discovering else None)
+        require_unique_session(node)
         if sample['active'] is not False:
             raise RuntimeError('hardware was already activated')
         return sample['inactive_write_cycles']
@@ -102,8 +127,20 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False):
     # No spawner processes, plugin loads or DDS client creation after admission.
     started = time.monotonic()
     deadline = started + 12.
-    require_inactive(deadline, discovering=True)
+    # Every client exists before the graph check. Let matching overlap discovery
+    # and verify the new plugin PID on both sides of the initial controller list.
+    require_unique_session(node, deadline)
+    discovered = time.monotonic()
+    for client in (status, components, controllers, load, configure, transition, switch):
+        wait_service(rclpy, client, deadline)
+    matched = time.monotonic()
+    require_inactive(deadline)
     check_controllers(deadline, [])
+    observe(deadline)
+    node.get_logger().info(
+        f'{drive} manager_pid={manager_pid} graph_ms={(discovered - started) * 1000:.0f} '
+        f'match_ms={(matched - discovered) * 1000:.0f} '
+        f'snapshot_ms={(time.monotonic() - matched) * 1000:.0f}')
     for name in preload:
         if not call(node, load, LoadController.Request(name=name), deadline).ok:
             raise RuntimeError(f'load refused: {name}')
