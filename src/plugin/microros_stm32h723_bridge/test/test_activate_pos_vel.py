@@ -1,6 +1,7 @@
 """No DDS or hardware. Model the launcher's lifecycle clients and elapsed time."""
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,7 +10,11 @@ import pytest
 spec = importlib.util.spec_from_file_location(
     'activation', Path(__file__).parents[1] / 'scripts' / 'activate_pos_vel.py')
 activation = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(activation)
+sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
+try:
+    spec.loader.exec_module(activation)
+finally:
+    sys.path.pop(0)
 
 
 class Manager:
@@ -107,6 +112,7 @@ class Manager:
 def manager(monkeypatch):
     m = Manager()
     monkeypatch.setattr(activation, 'time', SimpleNamespace(monotonic=lambda: m.now, sleep=m.sleep))
+    monkeypatch.setattr(activation, 'wait_service', lambda *args: None)
     monkeypatch.setattr(activation, 'call', m.call)
     return m
 
@@ -188,3 +194,59 @@ def test_lagging_graph_may_only_be_waited_for_before_mutation(manager):
     with pytest.raises(RuntimeError):
         activation.require_unique_session(manager, .15)
     assert not manager.requests
+
+
+def test_service_discovery_precedes_preload(manager, monkeypatch):
+    def missing(ros, client, deadline):
+        if client is activation.SwitchController:
+            raise RuntimeError('switch discovery timeout')
+    monkeypatch.setattr(activation, 'wait_service', missing)
+    with pytest.raises(RuntimeError, match='discovery timeout'):
+        activation.activate(manager, 42)
+    assert not manager.controllers and not manager.requests
+
+
+def test_ambiguous_graph_rejected_before_new_calls(manager):
+    manager.get_node_names_and_namespaces = lambda: [
+        ('controller_manager', '/'), ('microros_stm32h723_hardware', '/'),
+        ('controller_manager', '/unrelated')]
+    with pytest.raises(RuntimeError, match='ambiguous'):
+        activation.activate(manager, 42)
+    assert not manager.controllers and not manager.requests
+
+
+@pytest.mark.parametrize('endpoint', ['load_controller', 'configure_controller',
+                                      'set_hardware_component_state', 'switch_controller'])
+def test_mutation_timeout_detaches_future_without_replay(endpoint, monkeypatch):
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+
+    node = Manager()
+    future = Future()
+    name = activation.MANAGER + '/' + endpoint
+    client = Mock(srv_name=name, srv_type=activation.MUTATIONS[name])
+    client.call_async.return_value = future
+    request = object()
+    monkeypatch.setattr(activation, 'rclpy', Mock(ok=lambda: True))
+    with pytest.raises(RuntimeError, match='unknown, not retrying'):
+        activation.call(node, client, request, activation.time.monotonic() + 1)
+    client.call_async.assert_called_once_with(request)
+    client.remove_pending_request.assert_called_once_with(future)
+
+
+@pytest.mark.parametrize('reason', ['lost', 'remapped', 'wrong_type'])
+def test_never_wait_for_replacement_manager_before_write(reason):
+    from unittest.mock import Mock
+
+    name = activation.MANAGER + '/load_controller'
+    client = Mock(srv_name=name, srv_type=activation.LoadController)
+    if reason == 'remapped':
+        client.srv_name = activation.PLUGIN + '/disable'
+    elif reason == 'wrong_type':
+        client.srv_type = activation.Trigger
+    else:
+        client.service_is_ready.return_value = False
+    with pytest.raises((ValueError, RuntimeError), match='not a startup service|service lost'):
+        activation.call(Manager(), client, object(), activation.time.monotonic() + 1)
+    client.call_async.assert_not_called()
+    client.wait_for_service.assert_not_called()

@@ -182,6 +182,9 @@ def drain(peer):
 class RosPeer:
     def __init__(self, node, pid, process, *, recover_reset=False):
         import rclpy
+        # The desktop imports only the identity checks by absolute filename.
+        # Keep the ROS service dependencies local to this executable.
+        from trajectory_services import wait_service
         from controller_manager_msgs.srv import (
             ListControllers, ListHardwareComponents, SwitchController, UnloadController)
         from microros_stm32h723_bridge.msg import HardwareStatus, MotorControlStatus
@@ -206,8 +209,7 @@ class RosPeer:
         self.remove = node.create_client(UnloadController, MANAGER + '/unload_controller')
         deadline = time.monotonic() + 4.
         for client in (self.status, self.components, self.controllers, self.switch, self.remove):
-            if not client.wait_for_service(timeout_sec=max(0., deadline - time.monotonic())):
-                raise RuntimeError(f'{client.srv_name} unavailable')
+            wait_service(rclpy, client, deadline)
 
         # DDS service discovery can lead the node graph. Only wait before
         # the first snapshot. Ambiguity or a subsequent disappearance fails.
@@ -219,11 +221,20 @@ class RosPeer:
     def call(self, client, request=None):
         if not self.ros.ok():
             raise RuntimeError('ROS context closed')
-        future = client.call_async(request if request is not None else client.srv_type.Request())
-        self.ros.spin_until_future_complete(self.node, future, timeout_sec=3.)
-        if not future.done() or future.cancelled() or future.exception():
-            raise RuntimeError(f'{client.srv_name} result unknown, do not retry')
-        return future.result()
+        deadline = time.monotonic() + 3.
+        if request is None:
+            from trajectory_services import read_service
+            return read_service(self.ros, self.node, client, deadline, guard=self.guard)
+        future = client.call_async(request)
+        try:
+            self.ros.spin_until_future_complete(
+                self.node, future, timeout_sec=max(0., deadline - time.monotonic()))
+            if (not future.done() or future.cancelled() or future.exception()
+                    or not self.ros.ok() or time.monotonic() >= deadline):
+                raise RuntimeError(f'{client.srv_name} result unknown, do not retry')
+            return future.result()
+        finally:
+            client.remove_pending_request(future)
 
     def guard(self):
         if manager_identity(self.pid) != self.process:

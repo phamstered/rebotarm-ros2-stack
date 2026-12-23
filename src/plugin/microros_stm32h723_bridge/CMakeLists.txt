@@ -161,7 +161,7 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
 )
 
-install(FILES scripts/feedback_clock.py scripts/teaching_core.py scripts/motor_control_sim.py
+install(FILES scripts/trajectory_services.py scripts/feedback_clock.py scripts/teaching_core.py scripts/motor_control_sim.py
   DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
@@ -193,6 +193,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_activate_pos_vel test/test_activate_pos_vel.py)
   ament_add_pytest_test(test_trajectory_drive_guard test/test_trajectory_drive_guard.py)
   ament_add_pytest_test(test_trajectory_home test/test_trajectory_home.py)
+  ament_add_pytest_test(test_trajectory_services test/test_trajectory_services.py)
   ament_add_pytest_test(test_trajectory_session test/test_trajectory_session.py)
   ament_add_pytest_test(test_trajectory_shutdown test/test_trajectory_shutdown.py)
   ament_add_pytest_test(test_jtc_bench_finish test/test_jtc_bench_finish.py)

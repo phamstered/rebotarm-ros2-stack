@@ -20,6 +20,11 @@ READS = ('hardware', 'motor', 'runtime', 'controllers', 'components', 'interface
 ROOT = Path(__file__).resolve().parent
 MAX_BYTES = 16384
 IDLE = 180
+# The startup script wraps status queries in a five-second process timeout.
+# Reserve time for the Unix socket reply and CLI diagnostics, even on a cold
+# start. Bound direct queries too so they cannot monopolize the observer.
+QUERY_LIMIT = 4.5
+REPLY_RESERVE = .5
 
 
 def endpoint():
@@ -28,7 +33,7 @@ def endpoint():
     for name in ('ROS_DOMAIN_ID', 'ROS_LOCALHOST_ONLY', 'RMW_IMPLEMENTATION',
                  'FASTRTPS_DEFAULT_PROFILES_FILE', 'CYCLONEDDS_URI', 'ROS_DISCOVERY_SERVER'):
         digest.update(b'\0' + os.environ.get(name, '').encode())
-    for path in (Path(__file__), ROOT / 'trajectory_drive_guard.py'):
+    for path in (Path(__file__), ROOT / 'trajectory_drive_guard.py', ROOT / 'trajectory_services.py'):
         digest.update(path.read_bytes())
     directory = Path('/tmp') / f'rebotarm-observe-{os.getuid()}'
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -149,17 +154,13 @@ class Observer:
             self.temporary.append(self.node.create_subscription(kind, topic, callback, qos))
 
     def query(self, client, end, budget):
-        if not client.wait_for_service(timeout_sec=min(2., max(0., end - time.monotonic()))):
-            raise RuntimeError(f'{client.srv_name} unavailable')
-        until = min(time.monotonic() + budget, end)
-        future = client.call_async(client.srv_type.Request())
-        try:
-            self.ros.spin_until_future_complete(self.node, future, timeout_sec=max(0., until - time.monotonic()))
-            if not future.done() or time.monotonic() >= until:
-                raise RuntimeError(f'{client.srv_name} result expired')
-            return future.result()
-        finally:
-            client.remove_pending_request(future)
+        from trajectory_services import read_service
+
+        now = time.monotonic()
+        deadline = min(end - REPLY_RESERVE, now + QUERY_LIMIT)
+        if deadline <= now:
+            raise RuntimeError(f'{client.srv_name} observer deadline before discovery; no request sent')
+        return read_service(self.ros, self.node, client, deadline, response_budget=budget)
 
     def check(self, operation, end):
         validate(operation)

@@ -358,7 +358,12 @@ TRAJECTORY_TOOLS="$WORKSPACE_DIR/install/microros_stm32h723_bridge/lib/microros_
 read_manager() {
     local operation="$1" service="$2"
     if [[ "$TRAJECTORY_DRIVE" != legacy && "$CONTROLLER_MANAGER" == /controller_manager ]]; then
-        timeout 5 python3 "$TRAJECTORY_TOOLS/trajectory_session.py" "$operation"
+        local status
+        timeout 5 python3 "$TRAJECTORY_TOOLS/trajectory_session.py" "$operation" || {
+            status=$?
+            echo "ERROR: $CONTROLLER_MANAGER/$service observer failed (exit=$status)." >&2
+            return "$status"
+        }
     else
         timeout 10 ros2 control "$service" --controller-manager "$CONTROLLER_MANAGER"
     fi
@@ -864,6 +869,7 @@ while (( SECONDS < controller_deadline )); do
     fi
     if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
         if ! kill -0 "$CONTROLLER_PID" 2>/dev/null; then
+            echo "$controller_list" >&2
             echo "ERROR: $TRAJECTORY_DRIVE launch exited before all controllers became active." >&2
             exit 1
         fi
@@ -896,6 +902,7 @@ hardware_components="$(
 )"
 if ! grep -Eq 'label=active' <<<"$hardware_components"; then
     if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
+        echo "$hardware_components" >&2
         echo "ERROR: managed $TRAJECTORY_DRIVE hardware activation unconfirmed; no automatic reactivation." >&2
         exit 1
     fi

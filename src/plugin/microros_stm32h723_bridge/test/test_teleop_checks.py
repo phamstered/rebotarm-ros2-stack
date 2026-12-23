@@ -214,3 +214,22 @@ def test_profile_conflicts_fail_before_ros_or_hardware(profile, conflict):
                             capture_output=True, text=True)
     assert result.returncode == 2
     assert 'Starting STM32' not in result.stdout
+
+
+@pytest.mark.parametrize('status', [1, 124])
+def test_manager_query_reports_service_and_preserves_failure(status):
+    startup = SCRIPT.read_text()
+    function = 'read_manager() {' + startup.split('read_manager() {', 1)[1].split('read_hardware() {', 1)[0]
+    mocks = '''
+        TRAJECTORY_DRIVE=MIT
+        CONTROLLER_MANAGER=/controller_manager
+        timeout() { echo "read response timeout" >&2; return "$STATUS"; }
+    '''
+    result = subprocess.run(
+        ['bash', '-c', mocks + function + '\nread_manager components list_hardware_components'],
+        env=dict(os.environ, STATUS=str(status)), text=True, capture_output=True, timeout=5)
+    assert result.returncode == status
+    assert not result.stdout
+    assert 'read response timeout' in result.stderr
+    assert '/controller_manager/list_hardware_components' in result.stderr
+    assert f'exit={status}' in result.stderr

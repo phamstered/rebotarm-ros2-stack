@@ -14,6 +14,15 @@ shutdown = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shutdown)
 
 
+def test_desktop_can_load_ownership_checks_by_absolute_path():
+    import subprocess
+    import sys
+    # SSH preflight loads the file with no sibling modules on sys.path.
+    subprocess.run([sys.executable, '-I', '-c',
+                    'import runpy,sys; assert "manager_identity" in runpy.run_path(sys.argv[1])',
+                    str(path)], check=True, timeout=5)
+
+
 def test_local_profile_and_process_generation(tmp_path, monkeypatch):
     monkeypatch.setenv('ROS_DOMAIN_ID', '128')
     for pid, parent in [(123, 456), (456, 1)]:
@@ -52,6 +61,9 @@ class Graph:
         self.now = 123.
         monkeypatch.setattr(shutdown, 'time', Obj(monotonic=lambda: self.now,
                                                   time_ns=lambda: int(self.now * 1e9)))
+        monkeypatch.syspath_prepend(str(path.parent))
+        import trajectory_services
+        monkeypatch.setattr(trajectory_services, 'time', shutdown.time)
         self.status = dict(mode=3, fault_code=0, last_command_sequence=1421, disabled_verified=True,
                            protocol_version=4, boot_id=84, control_epoch=12, enabled_joint_mask=0,
                            lease_id=0, switching=False, operation_state=2)
@@ -74,8 +86,16 @@ class Graph:
         peer.pid = 99
         peer.process = self.process
         peer.recover_reset = False
-        for name in ('status', 'components', 'controllers', 'switch', 'remove'):
-            setattr(peer, name, Obj(srv_name=name, srv_type=Obj(Request=self.request),
+        services = {
+            'status': (shutdown.PLUGIN + '/trajectory_drive_status', 'Trigger'),
+            'components': (shutdown.MANAGER + '/list_hardware_components', 'ListHardwareComponents'),
+            'controllers': (shutdown.MANAGER + '/list_controllers', 'ListControllers'),
+            'switch': (shutdown.MANAGER + '/switch_controller', 'SwitchController'),
+            'remove': (shutdown.MANAGER + '/unload_controller', 'UnloadController'),
+        }
+        for name, (endpoint, cls) in services.items():
+            setattr(peer, name, Obj(srv_name=endpoint, srv_type=Obj(__name__=cls, Request=self.request),
+                                    service_is_ready=lambda: True, remove_pending_request=lambda _: None,
                                     call_async=lambda req, method=name: self.call(method, req)))
 
     @staticmethod
@@ -298,3 +318,21 @@ def test_reset_rechecks_both_identities_and_disable_before_next_unload(monkeypat
     with pytest.raises(RuntimeError):
         shutdown.drain(graph.peer)
     assert [method for method, _ in graph.writes] == ['switch', 'remove']
+
+
+def test_recheck_disappearing_manager_before_repeat_read(monkeypatch):
+    graph = Graph(monkeypatch)
+    peer = graph.peer
+    peer.node.get_logger = lambda: Obj(warning=lambda _: None)
+    calls = []
+
+    def stall(_):
+        calls.append(1)
+        graph.nodes.clear()
+        return Future()
+
+    peer.components.call_async = stall
+    with pytest.raises(RuntimeError, match='missing'):
+        shutdown.drain(peer)
+    assert calls == [1]
+    assert not graph.writes
