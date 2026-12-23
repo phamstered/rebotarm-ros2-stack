@@ -70,7 +70,7 @@ def require_unique_session(node, discover_until=None):
         time.sleep(min(.01, left))
 
 
-def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False):
+def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False, *, resident=None):
     if drive not in ('MIT', 'POS_VEL') or (gravity and drive != 'MIT'):
         raise ValueError('incompatible trajectory drive and gravity settings')
     selected = ['joint_state_broadcaster', 'arm_trajectory_controller']
@@ -83,13 +83,15 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False):
     if not gravity:
         preload.append(GRAVITY)
 
-    status = node.create_client(Trigger, PLUGIN + '/trajectory_drive_status')
-    components = node.create_client(ListHardwareComponents, MANAGER + '/list_hardware_components')
-    transition = node.create_client(SetHardwareComponentState, MANAGER + '/set_hardware_component_state')
-    controllers = node.create_client(ListControllers, MANAGER + '/list_controllers')
+    status = resident.status if resident else node.create_client(Trigger, PLUGIN + '/trajectory_drive_status')
+    components = resident.components if resident else node.create_client(
+        ListHardwareComponents, MANAGER + '/list_hardware_components')
+    transition = resident.transition if resident else node.create_client(
+        SetHardwareComponentState, MANAGER + '/set_hardware_component_state')
+    controllers = resident.controllers if resident else node.create_client(ListControllers, MANAGER + '/list_controllers')
     load = node.create_client(LoadController, MANAGER + '/load_controller')
     configure = node.create_client(ConfigureController, MANAGER + '/configure_controller')
-    switch = node.create_client(SwitchController, MANAGER + '/switch_controller')
+    switch = resident.switch if resident else node.create_client(SwitchController, MANAGER + '/switch_controller')
 
     def observe(deadline):
         reply = call(node, status, Trigger.Request(), deadline)
@@ -100,6 +102,8 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False):
             raise RuntimeError(f"unexpected session: expected PID {manager_pid}, "
                                f"observed PID {snapshot.get('manager_pid')} drive={snapshot.get('drive_mode')} "
                                f"mask={snapshot.get('joint_mask')}")
+        if resident:
+            resident.verify_runtime(snapshot)
         if snapshot.get('motion_inhibited') is not False:
             raise RuntimeError('motion inhibited; see first Motion inhibited event for lease and sequence')
         return snapshot
@@ -142,8 +146,14 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False):
         f'match_ms={(matched - discovered) * 1000:.0f} '
         f'snapshot_ms={(time.monotonic() - matched) * 1000:.0f}')
     for name in preload:
+        if resident:
+            resident.guard()
         if not call(node, load, LoadController.Request(name=name), deadline).ok:
             raise RuntimeError(f'load refused: {name}')
+        if resident:
+            if name == 'arm_trajectory_controller':
+                resident.set_tolerances(deadline)
+            resident.guard()
         if not call(node, configure, ConfigureController.Request(name=name), deadline).ok:
             raise RuntimeError(f'configuration refused: {name}')
     check_controllers(deadline, preload)
@@ -164,6 +174,8 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False):
     request.name = HARDWARE
     request.target_state.id = State.PRIMARY_STATE_ACTIVE
     request.target_state.label = 'active'
+    if resident:
+        resident.confirm_prepared(preload)
     result = call(node, transition, request, time.monotonic() + 15.)
     if not result.ok or result.state.id != State.PRIMARY_STATE_ACTIVE:
         raise RuntimeError(f'{HARDWARE} activation refused, state={result.state.label}')
@@ -192,6 +204,8 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False):
     request.activate_asap = False
     request.timeout.sec = 3
     deadline = time.monotonic() + 5.
+    if resident:
+        resident.confirm_identity()
     if not call(node, switch, request, deadline).ok:
         raise RuntimeError(f'strict switch refused: {selected}')
     check_controllers(deadline, preload, selected)

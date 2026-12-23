@@ -200,6 +200,8 @@ ros2 run microros_stm32h723_bridge single_motor_smoke_test.py \
 
 `start_arm_teleop.sh` selects the installed `joint_state_relay/config/fastdds_udp.xml` (source fallback before install) when no explicit `FASTRTPS_DEFAULT_PROFILES_FILE` or `FASTDDS_DEFAULT_PROFILES_FILE` exists. It uses UDPv4 for the processes it starts; it does not remove live `/dev/shm` files or change micro-ROS Agent systemd configuration. This avoids stale/deleted SHM lock files isolating an already-running desktop Bridge from newly started nodes. An explicitly supplied XML profile keeps precedence; UDP may have different camera bandwidth/CPU costs.
 
+For `--profile=trajectory_mit` and `--profile=trajectory_pos_vel`, the installed `microros_stm32h723_bridge/config/fastdds_trajectory.xml` takes precedence over the bundled default when present. This profile keeps UDPv4 and uses 350 ms participant announcements for the supervisor and launch processes. Explicit deployment profiles still win. Rebuild `microros_stm32h723_bridge` to install the trajectory profile.
+
 Rebuild `joint_state_relay` when updating this startup script:
 
 ```bash

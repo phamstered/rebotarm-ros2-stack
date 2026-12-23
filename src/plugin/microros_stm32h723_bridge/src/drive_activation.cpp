@@ -3,13 +3,102 @@
 #include <cmath>
 #include <limits>
 #include <random>
+#include <unistd.h>
 
 namespace microros_stm32h723_bridge
 {
 
+// Both status_mutex_ and motor_control_mutex_ are held. Keep the previous
+// activation identity until the next CONFIGURE and ACQUIRE/RELEASE succeed.
+bool MicroRosSystem::stopped_session_locked(
+  uint32_t sequence, MotorModeGate::Snapshot & current) const
+{
+  const auto now = MotorModeGate::Clock::now();
+  if (!managed_drive_ || active_.load() || activation_in_progress_.load() ||
+    !disable_requested_.load() || !disable_sequence_ || !sequence ||
+    session_fault_.load() || motor_boot_changed_ || !drive_boot_id_ || !drive_epoch_ ||
+    position_claimed_mask_.load() || velocity_claimed_mask_.load() || effort_claimed_mask_.load() ||
+    !status_received_ || !required_joints_active_.load() ||
+    now - status_received_at_ >= motor_control_status_timeout_ ||
+    status_.mode != msg::HardwareStatus::MODE_DISABLE || status_.fault_code ||
+    status_.last_command_sequence != sequence ||
+    !motor_mode_gate_.fresh_snapshot(current, now, motor_control_status_timeout_) ||
+    !motor_mode_gate_.confirms_disable(disable_sequence_, sequence_, now, motor_control_status_timeout_))
+  {
+    return false;
+  }
+  const auto ros_now = node_->now().nanoseconds();
+  const auto fresh = [ros_now](int64_t stamp) {
+      return stamp > 0 && ros_now - stamp >= -50000000 && ros_now - stamp < 500000000;
+    };
+  const auto & stamp = status_.header.stamp;
+  return stamp.nanosec < 1000000000U &&
+         fresh(static_cast<int64_t>(stamp.sec) * 1000000000LL + stamp.nanosec) &&
+         fresh(static_cast<int64_t>(current.source_stamp)) &&
+         current.protocol_version == 4 && current.boot_id == drive_boot_id_ &&
+         current.control_epoch == drive_epoch_ && current.last_command_sequence == sequence &&
+         !current.lease_id && !current.switching && current.operation_state == 2 &&
+         !current.fault_code && !current.error_code && !current.reject_code &&
+         current.owner_source_id == (drive_lease_id_ ? drive_source_id_ : 0) &&
+         (current.selected_joint_mask == configured_joint_mask_ ||
+         (!drive_lease_id_ && !current.selected_joint_mask));
+}
+
+void MicroRosSystem::prepare_trajectory_drive(
+  const std::shared_ptr<srv::PrepareTrajectoryDrive::Request> request,
+  std::shared_ptr<srv::PrepareTrajectoryDrive::Response> response)
+{
+  std::scoped_lock lock(status_mutex_, motor_control_mutex_);
+  response->success = false;
+  if (rearm_ != Rearm::Retired || request->manager_pid != static_cast<uint64_t>(::getpid()) ||
+    request->boot_id != drive_boot_id_ || request->control_epoch != drive_epoch_ ||
+    request->joint_mask != configured_joint_mask_ ||
+    request->current_drive != (pos_vel_drive_ ? "POS_VEL" : "MIT") ||
+    request->target_drive != (pos_vel_drive_ ? "MIT" : "POS_VEL"))
+  {
+    response->message = "expected one retired drive, matching manager/session/mask and opposite profile";
+    return;
+  }
+  MotorModeGate::Snapshot snapshot;
+  if (!stopped_session_locked(request->disable_sequence, snapshot)) {
+    response->message = "inactive, unclaimed hardware with matching fresh dual DISABLE proof required";
+    return;
+  }
+  const bool pos_vel = request->target_drive == "POS_VEL";
+  const double speed = request->velocity_limit;
+  if (!std::isfinite(speed) || speed <= 0) {
+    response->message = "invalid speed limit";
+    return;
+  }
+  for (std::size_t i = 0; i < kJointCount; ++i) {
+    const auto bit = 1U << i;
+    const bool selected = configured_joint_mask_ & bit;
+    if (!(snapshot.verified_joint_mask & bit) ||
+      snapshot.control_modes[i] != (selected && pos_vel_drive_ ? 2 : 1) ||
+      (selected && pos_vel && (!(snapshot.pos_vel_supported_mask & bit) ||
+      !std::isfinite(snapshot.velocity_limit_max[i]) || speed > snapshot.velocity_limit_max[i])))
+    {
+      response->message = "previous mode not verified or requested POS_VEL speed unsupported";
+      return;
+    }
+  }
+  // Never acquire a lease or publish here. The next explicit activation
+  // consumes this preparation and must seed all commands from fresh feedback.
+  pos_vel_drive_.store(pos_vel);
+  pos_vel_raw_speed_cap_ = speed;
+  prepared_sequence_ = request->disable_sequence;
+  preparation_deadline_ = MotorModeGate::Clock::now() + drive_activation_timeout_;
+  first_hold_ack_ = false;
+  first_hold_sequence_ = 0;
+  motion_inhibited_.store(false);  // Only the expected lease-release latch can remain.
+  rearm_ = Rearm::Prepared;
+  response->success = true;
+  response->message = "drive prepared, inactive until explicit hardware activation";
+}
+
 // Lifecycle thread only. The ROS executor keeps receiving status and explicit
 // disable requests; no feedback/mode mutex is held while waiting for a service.
-bool MicroRosSystem::activate_managed_drive()
+bool MicroRosSystem::activate_managed_drive(uint32_t previous_stop)
 {
   using Clock = std::chrono::steady_clock;
   using Status = MotorModeGate::Snapshot;
@@ -97,8 +186,25 @@ bool MicroRosSystem::activate_managed_drive()
         capability, encoded, error)) {return fail(error);}
     }
   }
+  const auto service_wait = Clock::now();
+  stage = "service_discovery";
   while (!cancelled() && !motor_control_client_->service_is_ready()) {paused();}
   if (cancelled()) {return fail("MotorControl service unavailable or activation cancelled");}
+  const auto matched = Clock::now();
+  if (previous_stop) {
+    Status current;
+    if (matched >= preparation_deadline_ || !snapshot(current) ||
+      current.boot_id != drive_boot_id_ || current.control_epoch != drive_epoch_ ||
+      current.last_command_sequence != previous_stop || initial.last_command_sequence != previous_stop ||
+      current.boot_id != initial.boot_id || current.control_epoch != initial.control_epoch ||
+      current.mode != msg::HardwareStatus::MODE_DISABLE || !current.disabled_verified ||
+      current.fault_code || current.error_code || current.reject_code || current.lease_id ||
+      current.enabled_joint_mask || current.switching || current.operation_state != 2 ||
+      current.owner_source_id != initial.owner_source_id || !feedback_ready())
+    {
+      return fail("prepared drive lost previous session identity, feedback or stop confirmation");
+    }
+  }
 
   uint64_t source;
   try {
@@ -121,16 +227,27 @@ bool MicroRosSystem::activate_managed_drive()
       request->disable_sequence = initial.last_command_sequence;
       stage = action == Request::CONFIGURE ? "CONFIGURE" :
         (action == Request::ACQUIRE ? "ACQUIRE" : "RELEASE");
+      // Serialize dispatch with an explicit cancellation. Drop the lock
+      // before waiting so the executor can process the reply and DISABLE.
+      std::unique_lock<std::mutex> dispatch(motor_control_mutex_);
+      if (cancelled()) {return fail("activation cancelled before MotorControl request");}
       if (action == Request::ACQUIRE) {acquire_requested = Clock::now();}
+      const auto sent = Clock::now();
       auto pending = motor_control_client_->async_send_request(request);
-      while (!cancelled() && pending.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
-        paused();
+      dispatch.unlock();
+      // Service responses complete this future independently of telemetry.
+      // Bound each wait for explicit cancellation and shutdown.
+      while (!cancelled()) {
+        const auto wait = std::min<Clock::duration>(
+          deadline - Clock::now(), std::chrono::milliseconds(5));
+        if (pending.wait_for(wait) == std::future_status::ready) {break;}
       }
       if (cancelled()) {
         motor_control_client_->remove_pending_request(pending);
         return fail("MotorControl response timed out or activation cancelled");
       }
       const auto response = pending.get();
+      const auto replied = Clock::now();
       if (!response->accepted || response->error_code || response->operation_id != operation ||
         response->control_epoch != before.control_epoch ||
         (action == Request::ACQUIRE ? response->lease_id == 0 : response->lease_id != 0)) {
@@ -174,6 +291,15 @@ bool MicroRosSystem::activate_managed_drive()
             }
           }
           after = next;
+          if (action == Request::CONFIGURE) {
+            const auto ms = [](auto d) {
+                return static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
+              };
+            RCLCPP_INFO(node_->get_logger(),
+              "Drive CONFIGURE: preflight_ms=%ld service_wait_ms=%ld response_ms=%ld readback_ms=%ld",
+              ms(service_wait - started), ms(matched - service_wait),
+              ms(replied - sent), ms(Clock::now() - replied));
+          }
           return true;
         }
         // A failure/cancel may end CONFIGURE without a usable new epoch.

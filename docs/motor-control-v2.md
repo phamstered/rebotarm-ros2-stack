@@ -205,13 +205,14 @@ boot/epoch/source/lease 的 V2 TRACK 消息持续更新位置，到位后继续�
 `~/hold_for_switch` 在有效控制会话中锁存当前实测位置，持续发布保持帧并维持租约；
 后续 JTC 目标和速度不再推进运动。MIT 使用 HOLD 与保持增益，POS_VEL 使用固定目标
 TRACK 与原正速度上限。服务受理不等于已静止，必须核验连续新鲜位置/速度反馈后，
-在现场已支撑的前提下显式 DISABLE，再销毁旧实例、配置并激活新模式。
+在现场已支撑的前提下显式 DISABLE，再卸载旧控制器、配置并激活新模式。
 恢复轨迹控制须建立新生命周期。MIT 下只冻结位置，激活的同步重力控制器仍逐周期更新力矩。
 切换过程中应持续接收新鲜反馈，避免长时间断流触发通信故障锁存。
 
 `~/trajectory_drive_status`（`std_srvs/Trigger`）返回 JSON 运行证据：schema_version、
 managed、drive_mode、active、ready、motion_inhibited、hold_for_switch、joint_mask、
 motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。另有 manager_pid（进程号）、inactive_write_cycles（未激活写循环累计次数）、first_pos_vel_ack 与 first_mit_ack（对应驱动在当前生命周期的保持帧已获确认）。boot_id 和 source_id 使用字符串。
+受管实例报告 `resident_switch=true`、原始 `launch_drive_mode` 及 `prepared`。驱动切换时以运行时 `drive_mode` 和 `motor_speed_limit` 为准。新增 ROS 本地服务 `~/prepare_trajectory_drive`（`microros_stm32h723_bridge/srv/PrepareTrajectoryDrive`）只在受管硬件上提供，绑定 PID、固件启动号、代次、显式关闭序号、轴组、原驱动、目标驱动与速度上限。它只准备一次硬件激活，详见[状态机](./trajectory-session)。STM32 的消息和 MotorControl 协议不变。
 服务 `success=true` 只表示查询完成，`ready` 和固件的相同身份/实际模式仍须同时核验。
 首次激活在同一有界超时内等待 JointState、HardwareStatus、MotorControlStatus，
 不会因 DDS 订阅匹配先后不同而立即误报；缺失/过期反馈不会取得租约或使能。
