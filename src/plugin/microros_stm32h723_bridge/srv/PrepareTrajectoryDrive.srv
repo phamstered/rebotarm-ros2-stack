@@ -1,0 +1,13 @@
+# Local ROS 2 hardware lifecycle only. Never sent to the STM32.
+# Bind the next activation to one confirmed stop of the preceding session.
+uint64 manager_pid
+uint64 boot_id
+uint32 control_epoch
+uint32 disable_sequence
+uint32 joint_mask
+string current_drive
+string target_drive
+float64 velocity_limit
+---
+bool success
+string message

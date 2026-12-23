@@ -171,7 +171,13 @@ struct MicroRosSystemTestAccess
     using namespace std::chrono;
     const auto now = steady_clock::now();
     auto & timing = system.publish_timing_;
+    timing.startup_until = now + milliseconds(200);
+    EXPECT_FALSE(timing.defer_startup(now));
     timing.record(now, std::numeric_limits<uint32_t>::max());
+    EXPECT_TRUE(timing.defer_startup(now));
+    EXPECT_TRUE(timing.defer_startup(now + microseconds(4999)));
+    EXPECT_FALSE(timing.defer_startup(now + milliseconds(5)));
+    EXPECT_FALSE(timing.defer_startup(now + milliseconds(10)));
     EXPECT_EQ(timing.max_gap_us, 0);
     timing.record(now + microseconds(45678), 1);
     timing.record(now + microseconds(55678), 2);
@@ -181,6 +187,8 @@ struct MicroRosSystemTestAccess
     auto response = std::make_shared<std_srvs::srv::Trigger::Response>();
     system.report_trajectory_drive(std::make_shared<std_srvs::srv::Trigger::Request>(), response);
     EXPECT_NE(response->message.find("\"max_publish_gap_us\":45678,"), std::string::npos);
+    timing.record(now + milliseconds(199), 3);
+    EXPECT_FALSE(timing.defer_startup(now + milliseconds(200)));
     timing = {};
     timing.record(now + seconds(100), 101);
     EXPECT_EQ(timing.max_gap_us, 0);

@@ -13,6 +13,8 @@
 
 3. 只有退出码为 0 且控制器列表已清空时，才进入后续退出步骤。调用方仍须重新核验旧启动进程、Manager 身份和固件关闭状态，再按原有流程停止自己拥有的启动进程并等待退出。成功输出中的 `unloaded=none` 表示检查时列表已空。
 
+[常驻 Manager 切换](./trajectory-session)只复用上述排空步骤，随后让硬件进入 inactive，保留进程。原始 launch 用于核验进程归属。受管插件声明支持常驻切换时，必须另核对启动预设、当前驱动与准备状态，按当前驱动校验活动控制器，整个卸载过程驱动不得变更。没有常驻能力字段的旧插件仍要求实际驱动与 launch 相同。
+
 ## 核验和失败处理
 
 - 仅接收本用户、同一 ROS 域、由本包的 `trajectory_mit.launch.py` 或 `trajectory_pos_vel.launch.py` 直接启动的 Humble Manager。核对父子进程启动时间、唯一的根命名空间 Manager 和硬件节点、`Stm32H723ArmSystem` 及 `MicroRosSystem` 插件、运行时 PID、驱动类型和轴掩码。旧的通用 launch、外部 Manager、bench、遥操作和拖动示教不使用该入口。

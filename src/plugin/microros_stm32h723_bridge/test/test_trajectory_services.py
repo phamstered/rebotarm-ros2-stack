@@ -131,3 +131,120 @@ def test_rematch_only_failed_reader_and_dispose_it(setup, available):
     client.remove_pending_request.assert_called_once_with(first)
     node.create_client.assert_called_once_with(client.srv_type, client.srv_name)
     node.destroy_client.assert_called_once_with(retry)
+
+
+def test_slow_reader_matches_in_parallel_with_first_reply(setup):
+    clock, ros, node, client = setup
+    retry = Mock(srv_type=client.srv_type, srv_name=client.srv_name)
+    first = Future()
+    second = Future()
+    client.call_async.side_effect = lambda req: first
+    retry.call_async.return_value = second
+    retry.service_is_ready.return_value = True  # request writer can precede the reader
+    calls = []
+
+    def prepare(*args):
+        assert not first.done()
+        client.remove_pending_request.assert_not_called()
+        calls.append(('match', clock.t))
+        return retry
+
+    def spin(node, future, timeout_sec):
+        if future is first:
+            retry.call_async.assert_not_called()
+            clock.t += timeout_sec
+        else:
+            client.remove_pending_request.assert_called_once_with(first)
+            calls.append(('retry', clock.t))
+            # The server cannot send a reply until 300 ms after creation.
+            if clock.t - calls[0][1] >= .3:
+                future.set_result('matched')
+
+    node.create_client.side_effect = prepare
+    ros.spin_until_future_complete.side_effect = spin
+    guard = Mock()
+    assert svc.read_service(ros, node, client, 1., rematch=True, guard=guard) == 'matched'
+    assert calls == [('match', pytest.approx(.08)), ('retry', pytest.approx(.43))]
+    assert guard.call_count == 2
+    retry.call_async.assert_called_once()
+    retry.remove_pending_request.assert_called_once_with(second)
+    node.destroy_client.assert_called_once_with(retry)
+    assert 'response_ms=' in node.get_logger().info.call_args.args[0]
+
+
+@pytest.mark.parametrize('delay', [.002, .15])
+def test_first_reply_uses_no_second_request(setup, delay):
+    clock, ros, node, client = setup
+    retry = node.create_client.return_value
+    retry.srv_type, retry.srv_name = client.srv_type, client.srv_name
+
+    def spin(node, future, timeout_sec):
+        clock.t = min(.03 + delay, clock.t + timeout_sec)
+        if clock.t >= .03 + delay:
+            future.set_result('original')
+
+    ros.spin_until_future_complete.side_effect = spin
+    assert svc.read_service(ros, node, client, 1., rematch=True) == 'original'
+    assert clock.t == pytest.approx(.03 + delay)
+    client.call_async.assert_called_once()
+    client.remove_pending_request.assert_called_once()
+    retry.call_async.assert_not_called()
+    if delay < .05:
+        node.create_client.assert_not_called()
+        node.destroy_client.assert_not_called()
+    else:
+        node.create_client.assert_called_once()
+        node.destroy_client.assert_called_once_with(retry)
+
+
+@pytest.mark.parametrize('problem', ['guard', 'wrong_service', 'wrong_type', 'expired', 'cancelled'])
+def test_warmed_reader_never_outlives_guard_or_deadline(setup, problem):
+    clock, ros, node, client = setup
+    retry = Mock(srv_type=client.srv_type, srv_name=client.srv_name)
+    retry.service_is_ready.return_value = True
+    guard = Mock()
+    if problem == 'guard':
+        guard.side_effect = [None, RuntimeError('changed identity')]
+    elif problem == 'wrong_service':
+        retry.srv_name = '/controller_manager/switch_controller'
+    elif problem == 'wrong_type':
+        retry.srv_type = SimpleNamespace(__name__='SwitchController')
+
+    def prepare(*args):
+        if problem == 'expired':
+            clock.t = 1.
+        return retry
+
+    def spin(node, future, timeout_sec):
+        clock.t += timeout_sec
+        if problem == 'cancelled' and clock.t > .1:
+            future.cancel()
+
+    node.create_client.side_effect = prepare
+    ros.spin_until_future_complete.side_effect = spin
+    with pytest.raises(RuntimeError):
+        svc.read_service(ros, node, client, 1., rematch=True, guard=guard)
+    retry.call_async.assert_not_called()
+    node.destroy_client.assert_called_once_with(retry)
+    client.remove_pending_request.assert_called_once()
+
+
+@pytest.mark.parametrize('deadline,budget,limit,warm', [
+    (.3, 2., .3, False), (3., .4, .43, False), (1., 2., 1., True), (3., 2., 2.03, True)])
+def test_standby_reader_shares_one_budget(setup, deadline, budget, limit, warm):
+    clock, ros, node, client = setup
+    retry = node.create_client.return_value
+    retry.srv_type, retry.srv_name = client.srv_type, client.srv_name
+    retry.service_is_ready.return_value = True
+    retry.call_async.return_value = Future()
+
+    def spin(node, future, timeout_sec):
+        clock.t += timeout_sec
+
+    ros.spin_until_future_complete.side_effect = spin
+    with pytest.raises(RuntimeError, match='response timeout'):
+        svc.read_service(ros, node, client, deadline, rematch=True, response_budget=budget)
+    assert clock.t == pytest.approx(limit)
+    assert node.create_client.call_count == node.destroy_client.call_count == int(warm)
+    assert retry.call_async.call_count == retry.remove_pending_request.call_count == int(warm)
+    client.remove_pending_request.assert_called_once()

@@ -132,7 +132,8 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
       throw std::runtime_error("trajectory_drive_mode must be legacy, MIT or POS_VEL");
     }
     managed_drive_ = trajectory_drive != "legacy";
-    pos_vel_drive_ = trajectory_drive == "POS_VEL";
+    launch_pos_vel_ = trajectory_drive == "POS_VEL";
+    pos_vel_drive_.store(launch_pos_vel_);
     if (managed_drive_) {require_motor_control_status_ = true;}
     const double drive_timeout = parameter_or(info_, "drive_activation_timeout_ms", 10000.0);
     if (!std::isfinite(drive_timeout) || drive_timeout < 100 || drive_timeout > 30000) {
@@ -215,6 +216,11 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
     trajectory_drive_service_ = node_->create_service<std_srvs::srv::Trigger>(
       "~/trajectory_drive_status",
       std::bind(&MicroRosSystem::report_trajectory_drive, this, std::placeholders::_1, std::placeholders::_2));
+    if (managed_drive_) {
+      prepare_drive_service_ = node_->create_service<srv::PrepareTrajectoryDrive>(
+        "~/prepare_trajectory_drive",
+        std::bind(&MicroRosSystem::prepare_trajectory_drive, this, std::placeholders::_1, std::placeholders::_2));
+    }
     switch_hold_service_ = node_->create_service<std_srvs::srv::Trigger>(
       "~/hold_for_switch",
       std::bind(&MicroRosSystem::request_switch_hold, this, std::placeholders::_1, std::placeholders::_2));
@@ -343,11 +349,15 @@ hardware_interface::return_type MicroRosSystem::perform_command_mode_switch(
   }
   auto positions = position_claimed_mask_.load();
   auto velocities = velocity_claimed_mask_.load();
+  auto efforts = effort_claimed_mask_.load();
   for (const auto & key : stop_interfaces) {
     for (std::size_t i = 0; i < joint_names_.size(); ++i) {
       const auto index = configured_protocol_indices_[i];
       if (key == joint_names_[i] + "/position") {positions &= ~(1U << index);}
-      if (key == joint_names_[i] + "/effort") {command_effort_[index] = 0.0;}
+      if (key == joint_names_[i] + "/effort") {
+        efforts &= ~(1U << index);
+        command_effort_[index] = 0.0;
+      }
       if (key == joint_names_[i] + "/velocity") {
         velocities &= ~(1U << index);
         command_velocity_[index] = 0.0;
@@ -358,7 +368,10 @@ hardware_interface::return_type MicroRosSystem::perform_command_mode_switch(
     for (std::size_t i = 0; i < joint_names_.size(); ++i) {
       const auto index = configured_protocol_indices_[i];
       if (key == joint_names_[i] + "/position") {positions |= 1U << index;}
-      if (key == joint_names_[i] + "/effort") {command_effort_[index] = 0.0;}
+      if (key == joint_names_[i] + "/effort") {
+        efforts |= 1U << index;
+        command_effort_[index] = 0.0;
+      }
       if (key == joint_names_[i] + "/velocity") {
         command_velocity_[index] = 0.0;
         velocities |= 1U << index;
@@ -367,26 +380,41 @@ hardware_interface::return_type MicroRosSystem::perform_command_mode_switch(
   }
   position_claimed_mask_.store(positions);
   velocity_claimed_mask_.store(velocities);
+  effort_claimed_mask_.store(efforts);
   return hardware_interface::return_type::OK;
 }
 
 hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_lifecycle::State &)
 {
+  uint32_t previous_stop = 0;
   if (active_.load() && motion_inhibited_.load()) {
     RCLCPP_ERROR(node_->get_logger(),
       "Motion inhibited; explicitly verify DISABLE and deactivate before a new lifecycle");
     return hardware_interface::CallbackReturn::ERROR;
   }
   {
-    std::lock_guard<std::mutex> mode_lock(motor_control_mutex_);
-    if (managed_drive_ && !drive_boot_id_ && disable_requested_.load()) {
-      RCLCPP_ERROR(node_->get_logger(), "Activation cancelled during controller preload");
+    std::scoped_lock lock(status_mutex_, motor_control_mutex_);
+    if (active_.load() || activation_in_progress_.load()) {
       return hardware_interface::CallbackReturn::ERROR;
     }
-    bool expected = false;
-    if (active_.load() || !activation_in_progress_.compare_exchange_strong(expected, true)) {
-      return hardware_interface::CallbackReturn::ERROR;
+    if (managed_drive_) {
+      const auto admission = rearm_;
+      rearm_ = Rearm::Blocked;
+      if (admission == Rearm::Prepared) {
+        previous_stop = prepared_sequence_;
+        MotorModeGate::Snapshot snapshot;
+        if (MotorModeGate::Clock::now() >= preparation_deadline_ ||
+          !stopped_session_locked(previous_stop, snapshot))
+        {
+          RCLCPP_ERROR(node_->get_logger(), "Prepared drive lost its shutdown proof");
+          return hardware_interface::CallbackReturn::ERROR;
+        }
+      } else if (admission != Rearm::Cold || disable_requested_.load()) {
+        RCLCPP_ERROR(node_->get_logger(), "Activation cancelled or missing a fresh drive preparation");
+        return hardware_interface::CallbackReturn::ERROR;
+      }
     }
+    activation_in_progress_.store(true);
     // Serialize with explicit DISABLE so a cancellation cannot be cleared.
     disable_requested_.store(false);
   }
@@ -395,7 +423,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
     ~ActivationGuard() {flag.store(false);}
   } guard{activation_in_progress_};
   try {
-    if (managed_drive_ && !activate_managed_drive()) {
+    if (managed_drive_ && !activate_managed_drive(previous_stop)) {
       return hardware_interface::CallbackReturn::ERROR;
     }
   } catch (const std::exception & error) {
@@ -463,11 +491,14 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
     switch_hold_requested_.store(false);
     switch_hold_started_ = false;
     motion_inhibited_.store(false);
+    session_fault_.store(false);
     disable_sequence_ = 0;
     managed_disable_sent_at_ = {};
     command_mode_.store(msg::JointCommand::MODE_HOLD);
-    if (managed_drive_ && !pos_vel_drive_) {
-      first_mit_ack_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    if (managed_drive_) {
+      const auto now = MotorModeGate::Clock::now();
+      publish_timing_.startup_until = now + std::chrono::milliseconds(200);
+      if (!pos_vel_drive_) {first_mit_ack_deadline_ = now + std::chrono::seconds(3);}
     }
     active_.store(true);
   }
@@ -493,8 +524,32 @@ hardware_interface::CallbackReturn MicroRosSystem::on_deactivate(const rclcpp_li
       status_.last_command_sequence, status_.mode, status_.fault_code);
     return hardware_interface::CallbackReturn::ERROR;
   }
+  rearm_ = rearm_ == Rearm::Stopping && !session_fault_.load() ? Rearm::Retired : Rearm::Blocked;
   active_.store(false);
   return hardware_interface::CallbackReturn::SUCCESS;
+}
+
+// Neither a cold activation nor a prepared drive may survive a transition
+// through UNCONFIGURED/FINALIZED. Never send motor frames from these callbacks.
+hardware_interface::CallbackReturn MicroRosSystem::on_cleanup(const rclcpp_lifecycle::State & state)
+{
+  std::lock_guard<std::mutex> lock(motor_control_mutex_);
+  rearm_ = Rearm::Blocked;
+  return hardware_interface::SystemInterface::on_cleanup(state);
+}
+
+hardware_interface::CallbackReturn MicroRosSystem::on_shutdown(const rclcpp_lifecycle::State & state)
+{
+  std::lock_guard<std::mutex> lock(motor_control_mutex_);
+  rearm_ = Rearm::Blocked;
+  return hardware_interface::SystemInterface::on_shutdown(state);
+}
+
+hardware_interface::CallbackReturn MicroRosSystem::on_error(const rclcpp_lifecycle::State & state)
+{
+  std::lock_guard<std::mutex> lock(motor_control_mutex_);
+  rearm_ = Rearm::Blocked;
+  return hardware_interface::SystemInterface::on_error(state);
 }
 
 hardware_interface::return_type MicroRosSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
@@ -689,6 +744,11 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     {
       return hardware_interface::return_type::OK;
     }
+    if (managed_drive_ && message.mode != msg::JointCommand::MODE_DISABLE &&
+      publish_timing_.defer_startup(MotorModeGate::Clock::now()))
+    {
+      return hardware_interface::return_type::OK;
+    }
     if (rebooted || static_cast<int32_t>(accepted_sequence - sequence_) > 0) {
       sequence_ = accepted_sequence;
     }
@@ -776,6 +836,7 @@ void MicroRosSystem::status_callback(const msg::HardwareStatus::SharedPtr messag
   std::lock_guard<std::mutex> lock(status_mutex_);
   status_ = *message;
   status_received_ = true;
+  status_received_at_ = MotorModeGate::Clock::now();
   feedback_cv_.notify_all();
 }
 
@@ -853,6 +914,7 @@ bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & tar
     inhibit_motion(error.c_str());
     return false;
   }
+  if (managed_drive_ && publish_timing_.defer_startup(now)) {return true;}
   if (static_cast<int32_t>(status.last_command_sequence - sequence_) > 0) {
     sequence_ = status.last_command_sequence;
   }
@@ -1018,6 +1080,9 @@ void MicroRosSystem::inhibit_drive_locked(
 
 void MicroRosSystem::inhibit_motion(const char * reason)
 {
+  // The expected POS_VEL lease release latches motion_inhibited_ directly.
+  // Actual faults always disqualify this manager from resident reactivation.
+  session_fault_.store(true);
   if (!motion_inhibited_.exchange(true)) {
     RCLCPP_ERROR(node_->get_logger(),
       "Motion inhibited: %s; command publication stopped, firmware HOLD/protection "
@@ -1059,6 +1124,9 @@ void MicroRosSystem::report_trajectory_drive(
   std::ostringstream json;
   json << std::boolalpha << std::setprecision(17)
     << "{\"schema_version\":1,\"managed\":" << managed_drive_
+    << ",\"resident_switch\":" << managed_drive_
+    << ",\"launch_drive_mode\":\"" << (launch_pos_vel_ ? "POS_VEL" : "MIT") << "\""
+    << ",\"prepared\":" << (rearm_ == Rearm::Prepared)
     << ",\"drive_mode\":\"" << (pos_vel_drive_ ? "POS_VEL" : "MIT") << "\""
     << ",\"active\":" << active_.load() << ",\"ready\":" << ready
     << ",\"manager_pid\":" << ::getpid()
@@ -1131,13 +1199,20 @@ void MicroRosSystem::request_disable(
     if (!active_.load() && !activation_in_progress_.load()) {
       response->success = false;
       response->message = "hardware is not active";
-      if (managed_drive_ && !drive_boot_id_) {
+      if (managed_drive_) {
         // No admitted identity yet. Cancel a pending startup under the same
         // lock as on_activate, without publishing into an unrelated session.
+        rearm_ = Rearm::Blocked;
         disable_requested_.store(true);
         response->message = "managed startup cancelled; inactive hardware sent no DISABLE; verify outputs";
       }
       return;
+    }
+    if (managed_drive_ && !disable_requested_.load() && active_.load() &&
+      switch_hold_requested_.load() && switch_hold_started_.load() && first_hold_ack_ &&
+      !safe_stop_requested_.load() && !motion_inhibited_.load() && drive_ready_locked())
+    {
+      rearm_ = Rearm::Stopping;
     }
     disable_requested_.store(true);
     if (!active_.load()) {

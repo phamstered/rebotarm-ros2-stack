@@ -332,7 +332,81 @@ def test_recheck_disappearing_manager_before_repeat_read(monkeypatch):
         return Future()
 
     peer.components.call_async = stall
+    standby = Obj(**vars(peer.components))
+    destroyed = []
+    peer.node.create_client = lambda kind, name: standby
+    peer.node.destroy_client = destroyed.append
     with pytest.raises(RuntimeError, match='missing'):
         shutdown.drain(peer)
     assert calls == [1]
+    assert destroyed == [standby]
     assert not graph.writes
+
+
+def test_shutdown_binds_effective_profile_and_original_launch(monkeypatch):
+    graph = Graph(monkeypatch, 'MIT')
+    graph.process = graph.peer.process = ('POS_VEL', 123, 456, 78)
+    graph.runtime.update(resident_switch=True, launch_drive_mode='POS_VEL', prepared=False)
+    assert shutdown.drain(graph.peer) == list(shutdown.CONTROLLERS)
+    assert not graph.controllers
+
+
+@pytest.mark.parametrize('change', [{'launch_drive_mode': 'MIT'}, {'resident_switch': False},
+                                    {'prepared': None}, {'drive_mode': 'POS_VEL'}])
+def test_ambiguous_resident_identity_blocks_shutdown(monkeypatch, change):
+    graph = Graph(monkeypatch, 'MIT')
+    graph.process = graph.peer.process = ('POS_VEL', 123, 456, 78)
+    graph.runtime.update(resident_switch=True, launch_drive_mode='POS_VEL', prepared=False)
+    graph.runtime.update(change)
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+
+
+def test_drain_checks_origin_before_first_mutation(monkeypatch):
+    graph = Graph(monkeypatch)
+
+    def reject(runtime, states):
+        assert runtime == graph.runtime and states['arm_trajectory_controller'] == 'active'
+        raise RuntimeError('session not eligible')
+
+    with pytest.raises(RuntimeError, match='not eligible'):
+        shutdown.drain(graph.peer, before=reject)
+    assert not graph.writes
+
+
+def test_initial_discovery_requires_both_feedback_endpoints(monkeypatch):
+    graph = Graph(monkeypatch)
+    peer = graph.peer
+    # The Manager is visible long before the second publisher has matched.
+    def delayed(node, timeout_sec):
+        graph.now += timeout_sec
+        peer.proof.counts['hardware'] += 1
+        if graph.now > 125.4:
+            peer.proof.counts['motor'] += 1
+
+    peer.ros.spin_once = delayed
+    peer.discover_feedback(graph.now + 4.)
+    assert 125.4 < graph.now < 125.5 and peer.proof.counts['motor'] == 1
+    assert not graph.writes
+
+
+@pytest.mark.parametrize('problem', ['missing', 'graph_lost', 'invalid'])
+def test_discovery_never_uses_a_new_deadline_or_a_replacement_manager(monkeypatch, problem):
+    graph = Graph(monkeypatch)
+    peer = graph.peer
+    deadline = graph.now + .25
+
+    def spin(node, timeout_sec):
+        graph.now += timeout_sec
+        peer.proof.counts['hardware'] += 1
+        if problem == 'graph_lost':
+            graph.nodes.clear()
+        if problem == 'invalid':
+            peer.proof.error = 'invalid DISABLE'
+
+    peer.ros.spin_once = spin
+    with pytest.raises(RuntimeError, match={'missing': 'samples=', 'graph_lost': 'missing',
+                                            'invalid': 'invalid DISABLE'}[problem]):
+        peer.discover_feedback(deadline)
+    assert graph.now <= deadline and not graph.writes

@@ -319,6 +319,11 @@ export ROS_DOMAIN_ID="$DOMAIN_ID"
 # Process-scoped transport begin. Explicit deployment profiles take precedence.
 if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]]; then
     transport_profile="$WORKSPACE_DIR/install/joint_state_relay/share/joint_state_relay/config/fastdds_udp.xml"
+    trajectory_transport="$WORKSPACE_DIR/install/microros_stm32h723_bridge/share/microros_stm32h723_bridge/config/fastdds_trajectory.xml"
+    if [[ -n "${TRAJECTORY_PROFILE:-}" && -f "$trajectory_transport" && -r "$trajectory_transport" && -s "$trajectory_transport" &&
+          "${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}" =~ ^rmw_fastrtps(_dynamic)?_cpp$ ]]; then
+        transport_profile="$trajectory_transport"
+    fi
     if [[ ! -f "$transport_profile" ]]; then
         transport_profile="$WORKSPACE_DIR/src/joint_state_relay/config/fastdds_udp.xml"
     fi

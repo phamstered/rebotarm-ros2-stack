@@ -21,6 +21,7 @@
 #include "microros_stm32h723_bridge/trajectory_drive.hpp"
 #include "microros_stm32h723_bridge/msg/motor_control_status.hpp"
 #include "microros_stm32h723_bridge/srv/motor_control.hpp"
+#include "microros_stm32h723_bridge/srv/prepare_trajectory_drive.hpp"
 #include "microros_stm32h723_bridge/motor_mode_gate.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -52,6 +53,9 @@ public:
     const rclcpp_lifecycle::State & previous_state) override;
   hardware_interface::CallbackReturn on_deactivate(
     const rclcpp_lifecycle::State & previous_state) override;
+  hardware_interface::CallbackReturn on_cleanup(const rclcpp_lifecycle::State & state) override;
+  hardware_interface::CallbackReturn on_shutdown(const rclcpp_lifecycle::State & state) override;
+  hardware_interface::CallbackReturn on_error(const rclcpp_lifecycle::State & state) override;
   hardware_interface::return_type read(
     const rclcpp::Time & time, const rclcpp::Duration & period) override;
   hardware_interface::return_type write(
@@ -79,7 +83,11 @@ private:
   void status_callback(const msg::HardwareStatus::SharedPtr message);
   void motor_control_callback(const msg::MotorControlStatus::SharedPtr message);
   bool motor_control_ready(const char * inhibit_stage = nullptr);
-  bool activate_managed_drive();
+  bool activate_managed_drive(uint32_t previous_stop);
+  bool stopped_session_locked(uint32_t sequence, MotorModeGate::Snapshot & snapshot) const;
+  void prepare_trajectory_drive(
+    const std::shared_ptr<srv::PrepareTrajectoryDrive::Request> request,
+    std::shared_ptr<srv::PrepareTrajectoryDrive::Response> response);
   bool measured_hold_targets(const TrajectoryDrive::Values & measured,
     TrajectoryDrive::Values & targets, std::string & error);
   bool drive_ready_locked(const char * inhibit_stage = nullptr);
@@ -120,6 +128,7 @@ private:
   std::array<bool, kJointCount> velocity_available_{};
   std::atomic<uint32_t> velocity_claimed_mask_{0U};
   std::atomic<uint32_t> position_claimed_mask_{0U};
+  std::atomic<uint32_t> effort_claimed_mask_{0U};
   std::array<double, kJointCount> lower_limits_{};
   std::array<double, kJointCount> upper_limits_{};
   std::array<double, kJointCount> effort_limits_{};
@@ -127,7 +136,7 @@ private:
   std::array<double, kJointCount> position_offsets_{};
   std::array<double, kJointCount> return_start_{};
   std::array<double, kJointCount> switch_hold_target_{};
-  bool switch_hold_started_{false};  // Lifecycle/write thread only.
+  std::atomic<bool> switch_hold_started_{false};
   std::atomic<bool> switch_hold_requested_{false};
 
   Gains hold_gains_;
@@ -141,6 +150,7 @@ private:
   std::mutex status_mutex_;
   msg::HardwareStatus status_;
   bool status_received_{false};  // Guarded by status_mutex_.
+  MotorModeGate::Clock::time_point status_received_at_{};
   std::mutex motor_control_mutex_;
   MotorModeGate motor_mode_gate_;
   std::condition_variable motor_control_cv_;
@@ -159,6 +169,7 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr hold_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr switch_hold_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr trajectory_drive_service_;
+  rclcpp::Service<srv::PrepareTrajectoryDrive>::SharedPtr prepare_drive_service_;
   std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
   std::thread executor_thread_;
 
@@ -184,9 +195,17 @@ private:
   uint32_t required_joint_mask_{0x7FU};
   uint32_t configured_joint_mask_{0U};
   bool drag_teaching_{false};
-  bool pos_vel_drive_{false};
+  bool launch_pos_vel_{false};
+  std::atomic<bool> pos_vel_drive_{false};
   bool managed_drive_{false};
   double pos_vel_raw_speed_cap_{0.2};
+  // Guarded by motor_control_mutex_. A cold launch or an explicitly prepared
+  // switch grants one activation attempt, even when the transaction fails.
+  enum class Rearm {Cold, Blocked, Stopping, Retired, Prepared};
+  Rearm rearm_{Rearm::Cold};
+  uint32_t prepared_sequence_{0};
+  MotorModeGate::Clock::time_point preparation_deadline_{};
+  std::atomic<bool> session_fault_{false};
   // Established only by the explicit activation transaction, never by readback alone.
   uint64_t drive_source_id_{0};
   uint64_t drive_boot_id_{0};
@@ -202,9 +221,18 @@ private:
   struct PublishTiming
   {
     MotorModeGate::Clock::time_point last{};
+    MotorModeGate::Clock::time_point startup_until{};
     int64_t max_gap_us{0};
     uint32_t gap_end_seq{0};
     uint32_t last_seq{0};
+
+    // Humble can run several overdue write cycles back to back after a
+    // blocking lifecycle transition. Keep the first frame, coalesce only
+    // subsequent bursts, and never wait on ROS time or sleep in write().
+    bool defer_startup(MotorModeGate::Clock::time_point now) const
+    {
+      return last_seq && now < startup_until && now - last < std::chrono::milliseconds(5);
+    }
 
     void record(MotorModeGate::Clock::time_point now, uint32_t seq)
     {

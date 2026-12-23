@@ -45,6 +45,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/JointCommandV2.msg"
   "msg/MotorControlStatus.msg"
   "srv/MotorControl.srv"
+  "srv/PrepareTrajectoryDrive.srv"
   "msg/VlaJointChunk.msg"
   "action/GravityIdentification.action"
   DEPENDENCIES std_msgs action_msgs builtin_interfaces
@@ -156,6 +157,7 @@ install(PROGRAMS
   scripts/trajectory_home.py
   scripts/trajectory_session.py
   scripts/trajectory_shutdown.py
+  scripts/trajectory_switch.py
   scripts/verify_jtc_joint1_joint7.py
   scripts/stm32_state_republisher.py
   DESTINATION lib/${PROJECT_NAME}
@@ -196,6 +198,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_trajectory_services test/test_trajectory_services.py)
   ament_add_pytest_test(test_trajectory_session test/test_trajectory_session.py)
   ament_add_pytest_test(test_trajectory_shutdown test/test_trajectory_shutdown.py)
+  ament_add_pytest_test(test_trajectory_switch test/test_trajectory_switch.py)
   ament_add_pytest_test(test_jtc_bench_finish test/test_jtc_bench_finish.py)
   add_test(NAME jtc_bench_installed_cli
     COMMAND ros2 run ${PROJECT_NAME} verify_jtc_joint1_joint7.py --help)

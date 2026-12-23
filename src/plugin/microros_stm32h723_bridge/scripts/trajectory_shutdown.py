@@ -127,7 +127,18 @@ def reset_inhibited(runtime, identity):
             runtime.get('motion_inhibited') is True and runtime.get('ready') is False)
 
 
+def effective_drive(launch_drive, runtime):
+    """Launch authenticates the process. Only a resident runtime can change profile."""
+    if 'resident_switch' not in runtime:
+        return launch_drive
+    if (runtime['resident_switch'] is not True or runtime.get('launch_drive_mode') != launch_drive or
+            type(runtime.get('prepared')) is not bool or runtime.get('drive_mode') not in PROFILES.values()):
+        raise RuntimeError('invalid resident profile or launch identity')
+    return runtime['drive_mode']
+
+
 def check_snapshot(pid, drive, identity, runtime, components, controllers, *, recover_reset=False):
+    drive = effective_drive(drive, runtime)
     if (runtime.get('schema_version') != 1 or runtime.get('managed') is not True or
             runtime.get('manager_pid') != pid or runtime.get('drive_mode') != drive or
             runtime.get('joint_mask') not in (63, 127)):
@@ -154,12 +165,14 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
                 (entry.state == 'active' and (name not in allowed_active or not runtime['active']))):
             raise RuntimeError(f'unexpected controller {name} type={entry.type} state={entry.state}')
         states[name] = entry.state
-    return (firmware, runtime['active'], runtime['joint_mask']), states
+    return (firmware, runtime['active'], runtime['joint_mask'], drive), states
 
 
-def drain(peer):
+def drain(peer, *, before=None):
     """Each postcondition also serves as the precondition for the next call."""
     session, states = peer.snapshot()
+    if before:
+        before(peer.runtime, states)
     order = [name for name in CONTROLLERS if name in states]
     active = [name for name in order if states[name] == 'active']
 
@@ -180,7 +193,7 @@ def drain(peer):
 
 
 class RosPeer:
-    def __init__(self, node, pid, process, *, recover_reset=False):
+    def __init__(self, node, pid, process, *, recover_reset=False, extra_clients=()):
         import rclpy
         # The desktop imports only the identity checks by absolute filename.
         # Keep the ROS service dependencies local to this executable.
@@ -208,15 +221,26 @@ class RosPeer:
         self.switch = node.create_client(SwitchController, MANAGER + '/switch_controller')
         self.remove = node.create_client(UnloadController, MANAGER + '/unload_controller')
         deadline = time.monotonic() + 4.
-        for client in (self.status, self.components, self.controllers, self.switch, self.remove):
+        for client in (self.status, self.components, self.controllers, self.switch, self.remove, *extra_clients):
             wait_service(rclpy, client, deadline)
 
-        # DDS service discovery can lead the node graph. Only wait before
-        # the first snapshot. Ambiguity or a subsequent disappearance fails.
-        while not check_graph(node.get_node_names_and_namespaces(), discovering=True):
-            if time.monotonic() >= deadline or not rclpy.ok() or self.proof.error:
-                raise RuntimeError(self.proof.error or 'managed nodes not discovered')
-            rclpy.spin_once(node, timeout_sec=.03)
+        self.discover_feedback(deadline)
+
+    def discover_feedback(self, deadline):
+        # A matched Manager does not imply that the two independent publishers
+        # have matched. Discover them within the same initial discovery budget,
+        # before starting the short proof window used for every mutation.
+        graph_ready = False
+        while self.ros.ok() and time.monotonic() < deadline:
+            graph_ready = check_graph(self.node.get_node_names_and_namespaces(),
+                                      discovering=not graph_ready)
+            if self.proof.error:
+                raise RuntimeError(self.proof.error)
+            if graph_ready and all(self.proof.counts.values()):
+                return
+            self.ros.spin_once(self.node, timeout_sec=min(.03, max(0., deadline-time.monotonic())))
+        raise RuntimeError(f'managed discovery incomplete: graph={graph_ready} '
+                           f'DISABLE samples={self.proof.counts}')
 
     def call(self, client, request=None):
         if not self.ros.ok():
@@ -224,7 +248,10 @@ class RosPeer:
         deadline = time.monotonic() + 3.
         if request is None:
             from trajectory_services import read_service
-            return read_service(self.ros, self.node, client, deadline, guard=self.guard)
+            return read_service(self.ros, self.node, client, deadline, guard=self.guard,
+                                rematch=client is self.components)
+        if not client.service_is_ready():
+            raise RuntimeError(f'{client.srv_name} lost before request')
         future = client.call_async(request)
         try:
             self.ros.spin_until_future_complete(
@@ -248,7 +275,8 @@ class RosPeer:
         deadline = time.monotonic() + 2.
         while any(self.proof.counts[k] < n for k, n in required.items()):
             if self.proof.error or time.monotonic() >= deadline or not self.ros.ok():
-                raise RuntimeError(self.proof.error or 'no new paired DISABLE feedback')
+                raise RuntimeError(self.proof.error or f'no new paired DISABLE feedback: '
+                                   f'counts={self.proof.counts} required={required}')
             self.ros.spin_once(self.node, timeout_sec=.05)
         self.guard()
         components = self.call(self.components).component
@@ -258,9 +286,9 @@ class RosPeer:
         if not reply.success:
             raise RuntimeError(f'trajectory_drive_status failed: {reply.message}')
         self.guard()
+        self.runtime = json.loads(reply.message)
         return check_snapshot(self.pid, self.process[0], self.proof.identity,
-                              json.loads(reply.message), components, controllers,
-                              recover_reset=self.recover_reset)
+                              self.runtime, components, controllers, recover_reset=self.recover_reset)
 
     def deactivate(self, names):
         request = self.switch.srv_type.Request()
@@ -290,8 +318,9 @@ def main():
         rclpy.init(args=[])
         node = rclpy.create_node('trajectory_shutdown')
         try:
-            unloaded = drain(RosPeer(node, pid, process, recover_reset=args.recover_reset))
-            print(f'Trajectory drained: manager_pid={pid} drive={process[0]} '
+            peer = RosPeer(node, pid, process, recover_reset=args.recover_reset)
+            unloaded = drain(peer)
+            print(f'Trajectory drained: manager_pid={pid} drive={peer.runtime["drive_mode"]} '
                   f'unloaded={",".join(unloaded) or "none"}', flush=True)
         finally:
             node.destroy_node()
