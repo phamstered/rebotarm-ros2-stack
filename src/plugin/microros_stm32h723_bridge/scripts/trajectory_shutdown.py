@@ -7,12 +7,15 @@ import os
 from pathlib import Path
 import sys
 import time
+from typing import NamedTuple
 
 
 PACKAGE = 'microros_stm32h723_bridge'
 PLUGIN = '/microros_stm32h723_hardware'
 MANAGER = '/controller_manager'
 PROFILES = {'trajectory_mit.launch.py': 'MIT', 'trajectory_pos_vel.launch.py': 'POS_VEL'}
+HARDWARE = 'Stm32H723ArmSystem'
+UNCONFIGURED, INACTIVE, ACTIVE = 1, 2, 3
 JTC = 'joint_trajectory_controller/JointTrajectoryController'
 CONTROLLERS = {
     'arm_trajectory_controller': JTC,
@@ -71,8 +74,10 @@ class DisabledProof:
         stamp = status.header.stamp
         ns = stamp.sec * 10**9 + stamp.nanosec
         sequence = status.last_command_sequence
-        if (status.mode != 3 or status.fault_code or not sequence or
-                self.sequence not in (None, sequence)):
+        if status.mode == 3 and not status.fault_code and not sequence:
+            self.error = (f'{topic} DISABLE sequence=0，尚无本次启动的关闭回执。'
+                          '请确认机械臂已支撑、夹爪可释放后明确关闭输出')
+        elif status.mode != 3 or status.fault_code or self.sequence not in (None, sequence):
             self.error = (f'{topic} lost DISABLE: mode={status.mode} fault={status.fault_code} '
                           f'sequence={sequence} expected={self.sequence}')
         elif not 0 <= stamp.nanosec < 10**9 or ns <= self.stamps.get(topic, 0):
@@ -137,22 +142,47 @@ def effective_drive(launch_drive, runtime):
     return runtime['drive_mode']
 
 
+class DrainSession(NamedTuple):
+    firmware: tuple
+    active: bool
+    mask: int
+    drive: str
+    lifecycle: int
+
+
 def check_snapshot(pid, drive, identity, runtime, components, controllers, *, recover_reset=False):
     drive = effective_drive(drive, runtime)
     if (runtime.get('schema_version') != 1 or runtime.get('managed') is not True or
             runtime.get('manager_pid') != pid or runtime.get('drive_mode') != drive or
             runtime.get('joint_mask') not in (63, 127)):
         raise RuntimeError(f'unexpected managed drive for PID {pid} profile {drive}')
-    if (len(components) != 1 or components[0].name != 'Stm32H723ArmSystem' or
-            components[0].type != 'system' or components[0].class_type != PACKAGE + '/MicroRosSystem' or
-            components[0].state.id not in (2, 3) or
-            runtime.get('active') is not (components[0].state.id == 3)):
-        raise RuntimeError('unexpected hardware component or lifecycle state')
+    if len(components) != 1:
+        raise RuntimeError(f'expected one managed hardware component, got {len(components)}')
+    component = components[0]
+    if (component.name != HARDWARE or component.type != 'system' or
+            component.class_type != PACKAGE + '/MicroRosSystem'):
+        raise RuntimeError(f'unexpected hardware {component.name} {component.type} {component.class_type}')
     firmware = (runtime.get('boot_id'), runtime.get('control_epoch'))
+    state = component.state
+    label = getattr(state, 'label', '')
+    active = runtime.get('active')
+    rebooted = reset_inhibited(runtime, identity)
+    # read() ERROR can leave the old plugin's active bit set while Humble moves
+    # the hardware to UNCONFIGURED. Only the old controllers may be released.
+    reset_cleanup = (recover_reset and rebooted
+                     and (state.id, label) in ((UNCONFIGURED, 'unconfigured'), (INACTIVE, 'inactive'))
+                     and active is True and runtime.get('prepared') is False
+                     and runtime.get('hold_for_switch') is False)
+    hint = ('，STM32 已重启，请确认支撑和夹爪可释放后选择“强制退出并恢复初始状态”'
+            if rebooted and not recover_reset else '')
+    if not reset_cleanup and (state.id not in (INACTIVE, ACTIVE) or active is not (state.id == ACTIVE)):
+        raise RuntimeError(f'hardware {label}({state.id}){hint}: active={active} '
+                           f'inhibited={runtime.get("motion_inhibited")} ready={runtime.get("ready")} '
+                           f'boot={firmware[0]}->{identity[0]} recover_reset={recover_reset}')
     # Activation may have failed before the hardware plugin bound a firmware session.
-    unbound = firmware == ('0', 0) and not runtime['active']
-    if firmware != identity and not unbound and not (recover_reset and reset_inhibited(runtime, identity)):
-        raise RuntimeError(f'plugin firmware {firmware} differs from DISABLE proof {identity}')
+    unbound = firmware == ('0', 0) and not active
+    if firmware != identity and not unbound and not (recover_reset and rebooted):
+        raise RuntimeError(f'plugin firmware {firmware} differs from DISABLE proof {identity}{hint}')
     allowed_active = {'joint_state_broadcaster', 'arm_trajectory_controller', 'gripper_trajectory_controller'}
     if drive == 'MIT':
         allowed_active.add('gravity_compensation_controller')
@@ -165,7 +195,7 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
                 (entry.state == 'active' and (name not in allowed_active or not runtime['active']))):
             raise RuntimeError(f'unexpected controller {name} type={entry.type} state={entry.state}')
         states[name] = entry.state
-    return (firmware, runtime['active'], runtime['joint_mask'], drive), states
+    return DrainSession(firmware, active, runtime['joint_mask'], drive, state.id), states
 
 
 def drain(peer, *, before=None):
@@ -178,10 +208,18 @@ def drain(peer, *, before=None):
 
     def confirm():
         observed, actual = peer.snapshot()
-        if observed != session or actual != states:
-            raise RuntimeError(f'changed session or unexpected controllers: expected={states} got={actual}')
+        if observed != session:
+            raise RuntimeError(f'changed hardware session: expected={session} got={observed}')
+        if actual != states:
+            raise RuntimeError(f'unexpected controllers: expected={states} got={actual}')
 
     if active:
+        if session.lifecycle == UNCONFIGURED:
+            # Humble checks availability even for interfaces being released.
+            # Configure only, never activate, and re-prove the old session first.
+            peer.configure_for_release()
+            session = session._replace(lifecycle=INACTIVE)
+            confirm()
         peer.deactivate(active)
         states.update(dict.fromkeys(active, 'inactive'))
         confirm()
@@ -220,6 +258,11 @@ class RosPeer:
         self.controllers = node.create_client(ListControllers, MANAGER + '/list_controllers')
         self.switch = node.create_client(SwitchController, MANAGER + '/switch_controller')
         self.remove = node.create_client(UnloadController, MANAGER + '/unload_controller')
+        if recover_reset:
+            from controller_manager_msgs.srv import SetHardwareComponentState
+            self.transition = node.create_client(
+                SetHardwareComponentState, MANAGER + '/set_hardware_component_state')
+            extra_clients = (*extra_clients, self.transition)
         deadline = time.monotonic() + 4.
         for client in (self.status, self.components, self.controllers, self.switch, self.remove, *extra_clients):
             wait_service(rclpy, client, deadline)
@@ -289,6 +332,20 @@ class RosPeer:
         self.runtime = json.loads(reply.message)
         return check_snapshot(self.pid, self.process[0], self.proof.identity,
                               self.runtime, components, controllers, recover_reset=self.recover_reset)
+
+    def configure_for_release(self):
+        if not self.recover_reset:
+            raise RuntimeError('hardware configuration for release requires explicit reset recovery')
+        request = self.transition.srv_type.Request(name=HARDWARE)
+        request.target_state.id = INACTIVE
+        request.target_state.label = 'inactive'
+        print(f'STM32 已重启，旧会话已禁止运动。仅为释放控制器接口请求 unconfigured → inactive '
+              f'(boot={self.runtime["boot_id"]}->{self.proof.identity[0]})', flush=True)
+        self.guard()
+        reply = self.call(self.transition, request)
+        if not reply.ok or reply.state.id != INACTIVE or reply.state.label != 'inactive':
+            raise RuntimeError(f'expected inactive for controller release, got ok={reply.ok} '
+                               f'{reply.state.label}({reply.state.id})')
 
     def deactivate(self, names):
         request = self.switch.srv_type.Request()
