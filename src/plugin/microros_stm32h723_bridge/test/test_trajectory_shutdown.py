@@ -317,6 +317,70 @@ def test_force_exit_drains_inhibited_unconfigured_hardware_after_reboot(monkeypa
     assert not graph.controllers
 
 
+def reset_after_hold(monkeypatch, drive='MIT'):
+    graph = reset_after_read_timeout(monkeypatch, drive)
+    graph.runtime.update(hold_for_switch=True, last_publish_seq=94938,
+                         first_mit_ack=drive == 'MIT', first_pos_vel_ack=drive == 'POS_VEL')
+    return graph
+
+
+@pytest.mark.parametrize('drive', ['MIT', 'POS_VEL'])
+@pytest.mark.parametrize('state', [(1, 'unconfigured'), (2, 'inactive')])
+def test_rebooted_inhibited_hold_can_only_release_under_explicit_recovery(monkeypatch, drive, state):
+    graph = reset_after_hold(monkeypatch, drive)
+    graph.component.state = Obj(id=state[0], label=state[1])
+    graph.peer.recover_reset = False
+    with pytest.raises(RuntimeError, match='强制退出'):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+    graph.peer.recover_reset = True
+    assert shutdown.drain(graph.peer) == list(shutdown.CONTROLLERS)
+    expected = ['transition'] if state[0] == 1 else []
+    assert [method for method, _ in graph.writes] == expected + ['switch'] + ['remove'] * 7
+    assert graph.component.state.label == 'inactive'
+    assert graph.runtime['hold_for_switch'] and not graph.runtime['ready']
+
+
+@pytest.mark.parametrize('change', [
+    {'first_mit_ack': False}, {'first_pos_vel_ack': True}, {'last_publish_seq': None},
+    {'last_publish_seq': 0}, {'last_publish_seq': True}, {'last_publish_seq': 2**32},
+    {'motion_inhibited': False}, {'ready': True}, {'prepared': True}, {'boot_id': '84'},
+])
+def test_missing_retired_hold_proof_rejects_even_with_disabled_ack(monkeypatch, change):
+    graph = reset_after_hold(monkeypatch)
+    graph.runtime.update(change)
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+
+
+@pytest.mark.parametrize('change', [
+    {'last_command_sequence': 0}, {'disabled_verified': False}, {'enabled_joint_mask': 1},
+    {'lease_id': 1}, {'fault_code': 11}, {'switching': True},
+])
+def test_retired_hold_never_substitutes_for_current_disable_proof(monkeypatch, change):
+    graph = reset_after_hold(monkeypatch)
+    graph.status.update(change)
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+
+
+@pytest.mark.parametrize('change', [{'hold_for_switch': False}, {'last_publish_seq': 94939}])
+@pytest.mark.parametrize('writes', [0, 1, 2, 3])
+def test_retired_hold_must_stay_frozen_before_and_during_release(monkeypatch, change, writes):
+    graph = reset_after_hold(monkeypatch)
+
+    def change_if_due(*args):
+        if len(graph.writes) == writes:
+            graph.runtime.update(change)
+
+    graph.after_write = change_if_due
+    with pytest.raises(RuntimeError, match='changed hardware session'):
+        shutdown.drain(graph.peer, before=change_if_due)
+    assert len(graph.writes) == writes
+
+
 def test_reset_with_no_active_controllers_never_configures_hardware(monkeypatch):
     graph = reset_after_read_timeout(monkeypatch)
     for c in graph.controllers.values():

@@ -148,6 +148,7 @@ class DrainSession(NamedTuple):
     mask: int
     drive: str
     lifecycle: int
+    retired_hold_sequence: int
 
 
 def check_snapshot(pid, drive, identity, runtime, components, controllers, *, recover_reset=False):
@@ -171,8 +172,19 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
     # the hardware to UNCONFIGURED. Only the old controllers may be released.
     reset_cleanup = (recover_reset and rebooted
                      and (state.id, label) in ((UNCONFIGURED, 'unconfigured'), (INACTIVE, 'inactive'))
-                     and active is True and runtime.get('prepared') is False
-                     and runtime.get('hold_for_switch') is False)
+                     and active is True and runtime.get('prepared') is False)
+    retired_hold_sequence = 0
+    if reset_cleanup and runtime.get('hold_for_switch') is not False:
+        # A hold requested before read() failed remains latched until activation.
+        # Never clear it. Only a previously acknowledged, now inhibited resident
+        # stream with a frozen publication counter can be released this way.
+        seq = runtime.get('last_publish_seq')
+        if (runtime.get('hold_for_switch') is not True or runtime.get('resident_switch') is not True or
+                runtime.get('first_mit_ack') is not (drive == 'MIT') or
+                runtime.get('first_pos_vel_ack') is not (drive == 'POS_VEL') or
+                type(seq) is not int or not 0 < seq < 2**32):
+            raise RuntimeError('cannot verify inhibited hold after reboot; preserve manager')
+        retired_hold_sequence = seq
     hint = ('，STM32 已重启，请确认支撑和夹爪可释放后选择“强制退出并恢复初始状态”'
             if rebooted and not recover_reset else '')
     if not reset_cleanup and (state.id not in (INACTIVE, ACTIVE) or active is not (state.id == ACTIVE)):
@@ -195,7 +207,8 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
                 (entry.state == 'active' and (name not in allowed_active or not runtime['active']))):
             raise RuntimeError(f'unexpected controller {name} type={entry.type} state={entry.state}')
         states[name] = entry.state
-    return DrainSession(firmware, active, runtime['joint_mask'], drive, state.id), states
+    return DrainSession(firmware, active, runtime['joint_mask'], drive, state.id,
+                        retired_hold_sequence), states
 
 
 def drain(peer, *, before=None):
@@ -212,6 +225,11 @@ def drain(peer, *, before=None):
             raise RuntimeError(f'changed hardware session: expected={session} got={observed}')
         if actual != states:
             raise RuntimeError(f'unexpected controllers: expected={states} got={actual}')
+
+    if session.retired_hold_sequence:
+        confirm()
+        print(f'已核验旧会话保持锁存且禁止运动，发布序列未变化 '
+              f'(last_publish_seq={session.retired_hold_sequence})', flush=True)
 
     if active:
         if session.lifecycle == UNCONFIGURED:
