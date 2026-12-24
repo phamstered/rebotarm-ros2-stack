@@ -32,12 +32,13 @@
 手动复位可能使 JointState 超时。此时 ROS 2 把硬件退回 `unconfigured`，旧插件仍报告 `active=true`，原有 JTC 也可能仍显示活动。此处的 `active` 描述旧会话，不能用来判断新固件是否使能。
 
 1. 如果提示 `DISABLE sequence=0`，本轮不会改变任何控制器。请在确认支撑和夹爪可释放后，通过已授权的关闭输出操作取得本次启动的关闭回执，再选择「强制退出并恢复初始状态」。
-2. 旧插件还须确认 `prepared=false` 和 `hold_for_switch=false`。只有存在活动控制器且硬件为 `unconfigured` 时，才请求一次 `/controller_manager/set_hardware_component_state`，目标只允许 `inactive`。Humble 在释放接口时也会检查可用性，直接停用会被拒绝。若硬件已处在上述恢复过程的 `inactive`，手动重新核验后无需重复配置。
-3. 核对服务返回的状态及新快照，确认插件仍禁止发令、固件关闭回执连续、控制器列表未改变，再执行严格停用和逐项卸载。除预期的 `unconfigured → inactive` 外，生命周期变化、身份变化或结果未知都会中止清理并保留 Manager。恢复过程中不请求 `active`，也不复用该会话进行模式切换。
+2. 旧插件还须确认 `prepared=false`。如果复位前已请求保持，`hold_for_switch=true` 可能一直保留到旧会话退出。此时只接受常驻 Manager，且旧驱动的首次保持回执必须与其实际模式对应。清理前要取得两次独立快照，确认保持标记一致、旧驱动的运动发布序列 `last_publish_seq` 非零且未变化。每次变更后继续核对。这个序列只用于核验旧会话，新固件的关闭回执仍须单独验证。
+3. 只有存在活动控制器且硬件为 `unconfigured` 时，才请求一次 `/controller_manager/set_hardware_component_state`，目标只允许 `inactive`。Humble 在释放接口时也会检查可用性，直接停用会被拒绝。若硬件已处在上述恢复过程的 `inactive`，手动重新核验后无需重复配置。
+4. 核对服务返回的状态及新快照，确认插件仍禁止发令、固件关闭回执连续、控制器列表未改变，再执行严格停用和逐项卸载。除预期的 `unconfigured → inactive` 外，生命周期变化、身份变化或结果未知都会中止清理并保留 Manager。恢复过程中不清除保持标记、不请求 `active`，也不复用该会话进行模式切换。
 
 ## 隔离验证
 
-在仓库根目录运行以下无硬件测试，覆盖双 profile、错误目标、过期或变化的关闭回执、部分加载、停用和卸载异常。
+在仓库根目录运行以下无硬件测试，覆盖双 profile、复位前已锁存保持的会话、旧发布序列变化、错误目标、过期或变化的关闭回执、部分加载、停用和卸载异常。
 
 ```bash
 python3 -m pytest -q src/plugin/microros_stm32h723_bridge/test/test_trajectory_shutdown.py
