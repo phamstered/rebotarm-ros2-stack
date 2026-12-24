@@ -92,6 +92,7 @@ class Graph:
             'controllers': (shutdown.MANAGER + '/list_controllers', 'ListControllers'),
             'switch': (shutdown.MANAGER + '/switch_controller', 'SwitchController'),
             'remove': (shutdown.MANAGER + '/unload_controller', 'UnloadController'),
+            'transition': (shutdown.MANAGER + '/set_hardware_component_state', 'SetHardwareComponentState'),
         }
         for name, (endpoint, cls) in services.items():
             setattr(peer, name, Obj(srv_name=endpoint, srv_type=Obj(__name__=cls, Request=self.request),
@@ -100,7 +101,7 @@ class Graph:
 
     @staticmethod
     def request(**kwargs):
-        return Obj(STRICT=2, timeout=Obj(), activate_controllers=[], **kwargs)
+        return Obj(STRICT=2, timeout=Obj(), target_state=Obj(), activate_controllers=[], **kwargs)
 
     def tick(self, node, timeout_sec):
         self.now += .05
@@ -119,7 +120,11 @@ class Graph:
             reply = Obj(controller=list(self.controllers.values()))
         else:
             self.writes.append((method, request))
-            if method == 'switch':
+            if method == 'transition':
+                assert request.name == self.component.name and self.component.state.id == 1
+                assert (request.target_state.id, request.target_state.label) == (2, 'inactive')
+                self.component.state = request.target_state
+            elif method == 'switch':
                 assert request.strictness == 2 and not request.activate_controllers
                 assert request.timeout.sec == 2
                 for name in request.deactivate_controllers:
@@ -132,6 +137,8 @@ class Graph:
             if result == 'timeout':
                 return future  # Mutation may have succeeded despite the lost response.
             reply = Obj(ok=result != 'rejected')
+            if method == 'transition':
+                reply.state = Obj(id=3, label='active') if result == 'wrong' else request.target_state
         future.set_result(reply)
         return future
 
@@ -283,6 +290,117 @@ def test_reset_requires_explicit_recovery_even_when_inhibited(monkeypatch, drive
     graph.peer.recover_reset = True
     assert shutdown.drain(graph.peer) == list(shutdown.CONTROLLERS)
     assert not graph.controllers
+
+
+def reset_after_read_timeout(monkeypatch, drive='POS_VEL'):
+    graph = Graph(monkeypatch, drive)
+    graph.runtime.update(resident_switch=True, launch_drive_mode=drive, prepared=False,
+                         hold_for_switch=False, boot_id='83', motion_inhibited=True, ready=False)
+    graph.component.state = Obj(id=1, label='unconfigured')
+    graph.peer.recover_reset = True
+    return graph
+
+
+@pytest.mark.parametrize('drive', ['POS_VEL', 'MIT'])
+def test_force_exit_drains_inhibited_unconfigured_hardware_after_reboot(monkeypatch, drive):
+    graph = reset_after_read_timeout(monkeypatch, drive)
+    graph.peer.recover_reset = False
+    with pytest.raises(RuntimeError, match='unconfigured.*强制退出'):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+    graph.peer.recover_reset = True
+    active = {name for name, c in graph.controllers.items() if c.state == 'active'}
+    assert shutdown.drain(graph.peer) == list(shutdown.CONTROLLERS)
+    assert [method for method, _ in graph.writes] == ['transition', 'switch'] + ['remove'] * 7
+    assert set(graph.writes[1][1].deactivate_controllers) == active
+    assert graph.component.state.label == 'inactive'
+    assert not graph.controllers
+
+
+def test_reset_with_no_active_controllers_never_configures_hardware(monkeypatch):
+    graph = reset_after_read_timeout(monkeypatch)
+    for c in graph.controllers.values():
+        c.state = 'inactive'
+    assert shutdown.drain(graph.peer) == list(shutdown.CONTROLLERS)
+    assert [method for method, _ in graph.writes] == ['remove'] * 7
+    assert graph.component.state.id == 1
+
+
+def test_operator_can_resume_after_confirmed_inactive_without_reconfiguring(monkeypatch):
+    graph = reset_after_read_timeout(monkeypatch)
+    graph.component.state = Obj(id=2, label='inactive')
+    graph.peer.recover_reset = False
+    with pytest.raises(RuntimeError, match='inactive.*强制退出'):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+    graph.peer.recover_reset = True
+    assert shutdown.drain(graph.peer) == list(shutdown.CONTROLLERS)
+    assert [method for method, _ in graph.writes] == ['switch'] + ['remove'] * 7
+
+
+def test_reset_without_current_boot_receipt_explains_missing_proof(monkeypatch):
+    graph = reset_after_read_timeout(monkeypatch)
+    graph.status.update(disabled_verified=False, last_command_sequence=0)
+    with pytest.raises(RuntimeError, match='DISABLE sequence=0.*关闭回执'):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+
+
+@pytest.mark.parametrize('change', [
+    lambda g: g.runtime.update(boot_id='84', control_epoch=11),
+    lambda g: g.runtime.update(boot_id='0', control_epoch=0),
+    lambda g: g.runtime.update(active=False),
+    lambda g: g.runtime.update(motion_inhibited=False),
+    lambda g: g.runtime.update(ready=True),
+    lambda g: g.runtime.update(prepared=True),
+    lambda g: g.runtime.update(hold_for_switch=True),
+    lambda g: setattr(g.component, 'name', 'bench'),
+    lambda g: setattr(g.component, 'class_type', 'bench/System'),
+    lambda g: setattr(g.component, 'state', Obj(id=4, label='finalized')),
+    lambda g: setattr(g.component, 'state', Obj(id=1, label='active')),
+    lambda g: setattr(g.controllers['arm_teleop_controller'], 'state', 'active'),
+    lambda g: g.status.update(disabled_verified=False),
+    lambda g: g.status.update(last_command_sequence=0),
+])
+def test_unconfigured_is_not_a_general_recovery_state(monkeypatch, change):
+    graph = reset_after_read_timeout(monkeypatch)
+    change(graph)
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+
+
+@pytest.mark.parametrize('change', [
+    lambda g: setattr(g.component, 'state', Obj(id=3, label='active')),
+    lambda g: setattr(g.component, 'state', Obj(id=1, label='unconfigured')),
+    lambda g: setattr(g.controllers['arm_trajectory_controller'], 'state', 'inactive'),
+    lambda g: g.runtime.update(motion_inhibited=False),
+    lambda g: g.runtime.update(boot_id='82'),
+    lambda g: g.status.update(boot_id=85),
+    lambda g: g.status.update(disabled_verified=False),
+    lambda g: 'wrong',
+    lambda g: 'rejected',
+    lambda g: 'timeout',
+])
+def test_reset_drain_stops_if_lifecycle_or_proof_changes(monkeypatch, change):
+    graph = reset_after_read_timeout(monkeypatch)
+    graph.after_write = lambda: change(graph)
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert [method for method, _ in graph.writes] == ['transition']
+
+
+def test_reset_rechecks_lifecycle_after_strict_stop(monkeypatch):
+    graph = reset_after_read_timeout(monkeypatch)
+
+    def revert():
+        if len(graph.writes) == 2:
+            graph.component.state = Obj(id=1, label='unconfigured')
+
+    graph.after_write = revert
+    with pytest.raises(RuntimeError, match='changed hardware session'):
+        shutdown.drain(graph.peer)
+    assert [method for method, _ in graph.writes] == ['transition', 'switch']
 
 
 @pytest.mark.parametrize('bad', [
