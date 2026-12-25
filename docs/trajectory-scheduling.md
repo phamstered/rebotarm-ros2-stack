@@ -89,3 +89,23 @@ ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=227 python3 src/plugin/microros_stm32h723_bri
 | 复用桌面流程使用的常驻观察节点 | 20/20 | 1.85 s | 3.82 s |
 
 这些分时测量来自 [#152](https://github.com/phamstered/rebotarm-ros2-stack/issues/152)。复跑时曾在硬件激活前两次收不到同一读取服务的回复，流程按预期中止。常驻观察节点组没有发生只读重查，但节点图发现最长仍需约 2.46 s。样本量和现场负载限制了结论，不能把台架数字当作桌面完整切换或真机回零的时间保证。
+
+## 可选的主机分段计时
+
+在启动硬件插件的环境中设置 `REBOTARM_CONTROL_TIMING=1`，普通环境默认不创建计时服务。启动后在同一 ROS 域低频读取一次，例如每轮试验结束时执行
+
+```bash
+ros2 service call /microros_stm32h723_hardware/control_timing std_srvs/srv/Trigger '{}'
+```
+
+返回的 `message` 是 JSON。单调时钟单位为微秒，按插件实例累计。每组给出 count、p50、p95、p99 和 max。时长向上取整，分位数为固定桶上界与最大值中的较小者。超过 50 ms 的样本落入末桶，末桶用最大值。计数是并发读取的滚动快照，各组可能相差一次采样。每次激活重新建立间隔起点。要单独对比不同模式或频率，分别启动新进程。
+
+| 指标 | 范围 |
+| --- | --- |
+| read、write、read_period | active 周期读写耗时，含提前返回。相邻两次读开始的间隔 |
+| update_window | read 结束到 write 开始，包括管理器调度和其他控制器 |
+| feedback_callback、feedback_age | JointState 回调总耗时含拒收，及有效快照在回调内打接收时间至 read 使用的时间。此年龄不含 CAN、USB、Agent 和 DDS 排队 |
+| read_lock、feedback_lock、publish_lock | 读、写反馈快照以及最终发送校验前的互斥锁等待 |
+| publish、publish_period | 实际成功调用发布器耗时和相邻发布开始间隔，含显式停机，跳过的写周期不算发布 |
+
+无并发更新时还会给出最近一次发布的 `last_sequence` 和调用开始时间 `last_publish_us`。这些值不能和 MCU 周期数或 ROS 时间戳直接相减。启用时热路径使用固定容量计数器，服务在插件通信线程格式化响应，避免高频轮询。用同一负载比较开关计时的影响。原有 `trajectory_drive_status` 和启动限频不依赖本开关。

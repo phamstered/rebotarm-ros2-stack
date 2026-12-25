@@ -108,7 +108,7 @@ def main():
                     peer.model.first_frame_timeout = .5
                 first_frame = len(peer.frames)
                 started = time.monotonic()
-                proc = subprocess.Popen(args,
+                proc = subprocess.Popen(args, env=dict(os.environ, REBOTARM_CONTROL_TIMING="1"),
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 processes.append(proc)
                 assert client.wait_for_service(timeout_sec=20)
@@ -168,6 +168,15 @@ def main():
                 time.sleep(1.)
                 frames = [(t, msg) for t, mode, msg in peer.frames if t >= start and mode == drive]
                 assert len(frames) >= 60
+                timing = json.loads(peer.trigger('control_timing'))
+                assert timing['unit'] == 'us' and timing['clock'] == 'steady'
+                assert timing['last_sequence'] and timing['last_publish_us'] > 0
+                for key in ('read', 'read_lock', 'update_window', 'write', 'publish_lock',
+                            'publish', 'feedback_callback', 'feedback_lock', 'feedback_age',
+                            'read_period', 'publish_period'):
+                    series = timing[key]
+                    assert series['count'] >= 60, (key, series)
+                    assert 0 <= series['p50'] <= series['p95'] <= series['p99'] <= series['max']
                 gaps = [b[0] - a[0] for a, b in zip(frames, frames[1:])]
                 assert max(gaps) < .15
                 if drive == 'MIT':
