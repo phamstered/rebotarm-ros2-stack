@@ -18,6 +18,7 @@ TRAJECTORY_DRIVE="legacy"
 TRAJECTORY_PROFILE=""
 LAUNCH_FILE="stm32h723_arm.launch.py"
 POS_VEL_SPEED="0.2"
+CONTROL_RATE_HZ=100
 SUPPORT_CONFIRMED="false"
 STM32_COMMAND_TOPIC="/stm32/joint_commands"
 ENABLE_GRAVITY_CONTROLLER="false"
@@ -44,6 +45,7 @@ usage() {
     echo "  --position-controller=teleop|trajectory|teaching|none  Select the position controller (default: teleop)."
     echo "  --profile=trajectory_mit|trajectory_pos_vel  Fixed JTC + gravity / JTC without effort profile."
     echo "  --trajectory-drive=legacy|MIT|POS_VEL  Explicit managed trajectory drive (default: legacy)."
+    echo "  --control-rate-hz=100|200|250   Managed trajectory manager Hz. Default 100."
     echo "  --pos-vel-speed=N  Positive motor-side speed cap in rad/s (default: 0.2)."
     echo "  --support-confirmed=true  On-site support confirmed; managed drive requires prior verified DISABLE and --clean=false."
     echo "  --gravity=true|false  Enable the independent effort controller (default: false)."
@@ -104,6 +106,9 @@ for argument in "$@"; do
             ;;
         --trajectory-drive=*)
             TRAJECTORY_DRIVE="${argument#*=}"
+            ;;
+        --control-rate-hz=*)
+            CONTROL_RATE_HZ="${argument#*=}"
             ;;
         --pos-vel-speed=*)
             POS_VEL_SPEED="${argument#*=}"
@@ -193,6 +198,17 @@ if [[ -n "$TRAJECTORY_PROFILE" ]]; then
     LAUNCH_FILE="$TRAJECTORY_PROFILE.launch.py"
     echo "Trajectory profile: $TRAJECTORY_PROFILE (drive=$TRAJECTORY_DRIVE gravity=$ENABLE_GRAVITY_CONTROLLER)"
 fi
+
+case "$CONTROL_RATE_HZ" in
+    100) ;;
+    200|250)
+        if [[ "$TRAJECTORY_DRIVE" == legacy || "$ENABLE_JOINT4_CALIBRATION" != false ]]; then
+            echo "ERROR: higher control rates require managed trajectory without calibration." >&2
+            exit 2
+        fi
+        ;;
+    *) echo "ERROR: --control-rate-hz must be 100, 200 or 250." >&2; exit 2 ;;
+esac
 
 case "$TRAJECTORY_DRIVE" in
     legacy) ;;
@@ -792,6 +808,7 @@ elif [[ "$START_CONTROLLER" == "true" ]]; then
         "$LAUNCH_FILE" \
         position_controller:="$POSITION_CONTROLLER" \
         trajectory_drive_mode:="$TRAJECTORY_DRIVE" \
+        control_rate_hz:="$CONTROL_RATE_HZ" \
         pos_vel_velocity_limit:="$POS_VEL_SPEED" \
         enable_gravity_controller:="$ENABLE_GRAVITY_CONTROLLER" \
         enable_joint4_calibration:="$ENABLE_JOINT4_CALIBRATION" \
@@ -1097,7 +1114,7 @@ if [[ "$POSITION_CONTROLLER" == "teleop" ]]; then
     wait "$RELAY_PID"
 else
     echo "Controller self-check passed:"
-    echo "  position_controller=$POSITION_CONTROLLER trajectory_drive=$TRAJECTORY_DRIVE pos_vel_speed=$POS_VEL_SPEED"
+    echo "  position_controller=$POSITION_CONTROLLER trajectory_drive=$TRAJECTORY_DRIVE pos_vel_speed=$POS_VEL_SPEED control_rate_hz=$CONTROL_RATE_HZ"
     echo "  gravity_controller=$ENABLE_GRAVITY_CONTROLLER"
     echo "  joint4_calibration_controller=$ENABLE_JOINT4_CALIBRATION"
     echo "  -> ros2_control MicroRosSystem -> $STM32_COMMAND_TOPIC"

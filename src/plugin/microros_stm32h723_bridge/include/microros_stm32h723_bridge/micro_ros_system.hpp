@@ -176,6 +176,9 @@ private:
   std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
   std::thread executor_thread_;
 
+  // Only the single-threaded feedback callback accesses this layout.
+  std::vector<std::string> feedback_names_;
+  std::array<std::size_t, kJointCount> feedback_indices_{};
   std::vector<std::string> joint_names_;
   std::vector<std::size_t> configured_protocol_indices_;
   std::atomic<uint8_t> command_mode_{msg::JointCommand::MODE_HOLD};

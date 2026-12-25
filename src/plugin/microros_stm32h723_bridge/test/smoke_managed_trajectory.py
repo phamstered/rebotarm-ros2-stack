@@ -56,7 +56,8 @@ def result(future, timeout=10):
 
 
 class Peer:
-    def __init__(self, full_feedback=False):
+    def __init__(self, full_feedback=False, feedback_period=.005):
+        self.feedback_period = feedback_period
         self.feedback_indices = list(range(7)) if full_feedback else [0, 6]
         self.feedback_names = (["joint" + str(i) for i in range(1, 7)] + [JOINTS[1]]) if full_feedback else JOINTS
         self.node = rclpy.create_node('managed_jtc_peer')
@@ -78,7 +79,7 @@ class Peer:
         self.node.create_subscription(JointCommandMasked, ROOT + '/joint_commands_masked', self.mit, qos_profile_sensor_data)
         self.node.create_subscription(JointCommandV2, ROOT + '/joint_commands_v2', self.pos_vel, qos_profile_sensor_data)
         self.node.create_service(MotorControl, ROOT + '/motor_control', self.configure)
-        self.node.create_timer(.005, self.tick)
+        self.node.create_timer(self.feedback_period, self.tick)
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.node)
         self.thread = threading.Thread(target=self.executor.spin)
@@ -155,7 +156,7 @@ class Peer:
         joints.name = self.feedback_names
         # Fixed ROS arrays may carry NumPy scalars; JointState requires Python floats.
         joints.position = [float(self.model.position[i]) for i in self.feedback_indices]
-        joints.velocity = [float((self.model.position[i] - old[i]) / .005) for i in self.feedback_indices]
+        joints.velocity = [float((self.model.position[i] - old[i]) / self.feedback_period) for i in self.feedback_indices]
         if self.feedback_position_override is not None:
             joints.position[0] = self.feedback_position_override
         if self.feedback_velocity_override is not None:

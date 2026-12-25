@@ -172,6 +172,9 @@ def test_startup_reuses_only_current_domain_manager(domain, expected, pids):
 
 
 @pytest.mark.parametrize('args,reason', [
+    (['--control-rate-hz=500'], '--control-rate-hz must be'),
+    (['--control-rate-hz=250'], 'higher control rates require managed trajectory'),
+    (['--profile=trajectory_mit', '--control-rate-hz=200'], 'managed trajectory requires'),
     (['--trajectory-drive=invalid'], 'invalid --trajectory-drive'),
     (['--trajectory-drive=POS_VEL'], 'managed trajectory requires'),
     (['--trajectory-drive=POS_VEL', '--position-controller=trajectory', '--support-confirmed=true', '--clean=false', '--gravity=true'], 'cannot use gravity'),

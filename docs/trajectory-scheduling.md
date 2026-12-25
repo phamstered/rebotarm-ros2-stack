@@ -1,6 +1,6 @@
 # Trajectory 启动调度
 
-`trajectory_mit.launch.py` 和 `trajectory_pos_vel.launch.py` 共用 `stm32h723_arm.launch.py`。受管模式将创建 DDS 端点、加载共享库和配置控制器的开销前移，避免在固件已开始接收保持帧后再并发启动多个 spawner。控制周期、CPU 亲和性、实时优先级、首帧窗口和后续看门狗保持不变。legacy、只读转发和独立重力标定沿用各自的启动流程。
+`trajectory_mit.launch.py` 和 `trajectory_pos_vel.launch.py` 共用 `stm32h723_arm.launch.py`。受管模式将创建 DDS 端点、加载共享库和配置控制器的开销前移，避免在固件已开始接收保持帧后再并发启动多个 spawner。默认控制周期、CPU 亲和性、实时优先级、首帧窗口和后续看门狗保持不变。legacy、只读转发和独立重力标定沿用各自的启动流程。
 
 ## 启动顺序
 
@@ -49,6 +49,14 @@ MotorControl 请求发送与显式取消互斥。发送后释放锁，直接等�
 
 硬件激活可能阻塞更新循环，恢复时多次补跑。受管激活后前 200 ms 内，非 DISABLE 发布最小间隔为 5 ms，过密更新仍做安全检查，跳过的发布不消耗序号。正常 100 Hz 写循环和显式 DISABLE 不受此限。
 
+## 受管轨迹控制频率
+
+默认 `controller_manager.update_rate=100`。仅受管 MIT 或 POS_VEL 可在启动前为 `scripts/start_arm_teleop.sh` 追加 `--control-rate-hz=200` 或 `--control-rate-hz=250`，对应 launch 参数 `control_rate_hz:=200` 或 `control_rate_hz:=250`。legacy 和关节标定不接受升频。高频配置按节点名覆盖 manager 的 `update_rate`，自定义控制器文件的同目录也须有对应 `arm_rate_200.yaml` 或 `arm_rate_250.yaml`。通过 `ros2 param get /controller_manager update_rate` 核实实际值。保留原有支撑确认、输出关闭证明、驱动准入和停机流程。换频率须先安全关闭旧会话，回退时去掉参数。
+
+仅改变管理器读写周期。STM32 反馈目标仍为 250 Hz，JTC 的 `state_publish_rate` 仍为 100 Hz。激活后 200 ms 内 5 ms 发布下限仍有效，理想的 4 ms 更新在此窗口可能每 8 ms 才发一帧。不能据此调宽看门狗或降低首帧确认要求。
+
+硬件插件每次比较完整关节名序列，变化时重建下标并拒绝重名、缺轴和无效数组。重力控制器在配置时分配工作区，周期内复制一组一致的增益与偏置。受管状态查询先在互斥锁内复制快照，释放后生成 JSON。回归测试只统计预热后相同布局回调和重力模型的 C++ `operator new` 调用，不包含 DDS、Eigen 的 C 分配及生命周期过程。
+
 ## 故障定位
 
 按时间查看 `controllers preloaded`、`RT loop ready`、`Drive … verified`、`first hold published`、`first hold acknowledged` 和 `controllers active`。两处 `elapsed_ms` 从辅助进程开始准备时计时，不含 launch 前的桌面操作。第一帧未确认时不会提交控制器切换，已预加载的 JTC 可出现在列表里，状态应为 inactive。切换已提交但回执超时，必须重新读取硬件和控制器的实际状态。辅助进程不重发变更请求，不自动 DISABLE，不恢复旧轨迹。
@@ -60,6 +68,17 @@ MotorControl 请求发送与显式取消互斥。发送后释放锁，直接等�
 ```bash
 ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=227 python3 src/plugin/microros_stm32h723_bridge/test/smoke_trajectory_profiles.py
 ```
+
+需要做升频对比时，在无硬件、无外部网络的独立环境中依次运行
+
+```bash
+for rate in 100 200 250; do
+  ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=227 REBOTARM_SMOKE_RATE_HZ="$rate" REBOTARM_SMOKE_SECONDS=60 \
+    python3 src/plugin/microros_stm32h723_bridge/test/smoke_trajectory_profiles.py || break
+done
+```
+
+测试逐轮读回实际管理器参数。前两轮各执行两个 JTC 目标后测量 60 秒，模拟反馈周期 4 ms。稳态实收频率允许偏差 5%。`MEASURE` 记录接收间隔 P99、最大值及管理器 CPU 占用（一个逻辑核为 100%）。插件反馈回调到 read 和 write 的 P99 统计自本进程启动，含启动阶段。只有实机同工况验证反馈年龄、控制间隔、故障与停机行为后再考虑采用更高频率。
 
 `startup_gap` 为模拟接收端从首帧到控制器确认且至少收到 30 帧期间的最大相邻帧间隔，测试要求低于 100 ms。`max_gap` 单独记录轨迹执行后的稳态间隔。两项都包含模拟接收端调度时间，不能代替真实 STM32 端测量。
 

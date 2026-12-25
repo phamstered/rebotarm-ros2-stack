@@ -38,6 +38,8 @@ private:
   std::vector<double> gravity_scales_;
   std::vector<double> torque_biases_;
   std::vector<double> effort_limits_;
+  // Sized at configuration. Only update() writes these buffers.
+  std::vector<double> positions_, gravity_effort_, scales_, biases_;
   std::string model_urdf_path_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr parameter_callback_handle_;
 };

@@ -69,6 +69,10 @@ controller_interface::CallbackReturn GravityCompensationController::on_configure
   }
   try {
     gravity_.initialize(model_urdf_path_, joints_);
+    positions_.resize(joints_.size());
+    gravity_effort_.resize(joints_.size());
+    scales_ = gravity_scales_;
+    biases_ = torque_biases_;
   } catch (const std::exception & error) {
     RCLCPP_ERROR(get_node()->get_logger(), "Gravity model initialization failed: %s", error.what());
     return controller_interface::CallbackReturn::ERROR;
@@ -88,15 +92,8 @@ rcl_interfaces::msg::SetParametersResult GravityCompensationController::on_param
 {
   rcl_interfaces::msg::SetParametersResult result;
   result.successful = true;
-  std::vector<double> next_scales;
-  std::vector<double> next_biases;
-  bool touch_scales = false;
-  bool touch_biases = false;
-  {
-    std::lock_guard<std::mutex> lock(gains_mutex_);
-    next_scales = gravity_scales_;
-    next_biases = torque_biases_;
-  }
+  const std::vector<double> * next_scales = nullptr;
+  const std::vector<double> * next_biases = nullptr;
   for (const auto & parameter : parameters) {
     if (parameter.get_name() == "gravity_scales") {
       if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY ||
@@ -106,8 +103,7 @@ rcl_interfaces::msg::SetParametersResult GravityCompensationController::on_param
         result.reason = "gravity_scales must be a finite double array matching joints";
         return result;
       }
-      next_scales = parameter.as_double_array();
-      touch_scales = true;
+      next_scales = &parameter.as_double_array();
     } else if (parameter.get_name() == "torque_biases") {
       if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY ||
         parameter.as_double_array().size() != joints_.size() || !finite_values(parameter.as_double_array()))
@@ -116,17 +112,18 @@ rcl_interfaces::msg::SetParametersResult GravityCompensationController::on_param
         result.reason = "torque_biases must be a finite double array matching joints";
         return result;
       }
-      next_biases = parameter.as_double_array();
-      touch_biases = true;
+      next_biases = &parameter.as_double_array();
     }
   }
-  if (touch_scales || touch_biases) {
-    std::lock_guard<std::mutex> lock(gains_mutex_);
-    if (touch_scales) {
-      gravity_scales_ = next_scales;
-    }
-    if (touch_biases) {
-      torque_biases_ = next_biases;
+  if (next_scales || next_biases) {
+    {
+      std::lock_guard<std::mutex> lock(gains_mutex_);
+      if (next_scales) {
+        std::copy(next_scales->begin(), next_scales->end(), gravity_scales_.begin());
+      }
+      if (next_biases) {
+        std::copy(next_biases->begin(), next_biases->end(), torque_biases_.begin());
+      }
     }
     RCLCPP_INFO(get_node()->get_logger(), "Hot-reloaded gravity_scales / torque_biases");
   }
@@ -178,17 +175,15 @@ controller_interface::CallbackReturn GravityCompensationController::on_deactivat
 controller_interface::return_type GravityCompensationController::update(
   const rclcpp::Time &, const rclcpp::Duration &)
 {
-  std::vector<double> positions(joints_.size(), 0.0);
   for (std::size_t i = 0; i < joints_.size(); ++i) {
-    positions[i] = state_interfaces_[i].get_value();
-    if (!std::isfinite(positions[i])) {
+    positions_[i] = state_interfaces_[i].get_value();
+    if (!std::isfinite(positions_[i])) {
       return controller_interface::return_type::ERROR;
     }
   }
 
-  std::vector<double> gravity_effort;
   try {
-    gravity_effort = gravity_.compute(positions);
+    gravity_.compute_into(positions_, gravity_effort_);
   } catch (const std::exception & error) {
     RCLCPP_ERROR_THROTTLE(
       get_node()->get_logger(), *get_node()->get_clock(), 1000,
@@ -196,20 +191,18 @@ controller_interface::return_type GravityCompensationController::update(
     return controller_interface::return_type::ERROR;
   }
 
-  std::vector<double> scales;
-  std::vector<double> biases;
   {
     std::lock_guard<std::mutex> lock(gains_mutex_);
-    scales = gravity_scales_;
-    biases = torque_biases_;
+    std::copy(gravity_scales_.begin(), gravity_scales_.end(), scales_.begin());
+    std::copy(torque_biases_.begin(), torque_biases_.end(), biases_.begin());
   }
   for (std::size_t i = 0; i < joints_.size(); ++i) {
-    const double demand = gravity_effort[i] * scales[i] + biases[i];
+    const double demand = gravity_effort_[i] * scales_[i] + biases_[i];
     if (!std::isfinite(demand)) {return controller_interface::return_type::ERROR;}
-    gravity_effort[i] = std::clamp(demand, -effort_limits_[i], effort_limits_[i]);
+    gravity_effort_[i] = std::clamp(demand, -effort_limits_[i], effort_limits_[i]);
   }
   for (std::size_t i = 0; i < joints_.size(); ++i) {
-    command_interfaces_[i].set_value(gravity_effort[i]);
+    command_interfaces_[i].set_value(gravity_effort_[i]);
   }
   return controller_interface::return_type::OK;
 }

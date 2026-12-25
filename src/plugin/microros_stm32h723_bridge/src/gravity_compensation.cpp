@@ -17,6 +17,7 @@ class GravityCompensation::Impl
 {
 public:
   pinocchio::Model model;
+  Eigen::VectorXd q;
   std::unique_ptr<pinocchio::Data> data;
   std::vector<pinocchio::JointIndex> model_joint_ids;
   bool ready{false};
@@ -37,7 +38,9 @@ void GravityCompensation::initialize(
     throw std::invalid_argument("hardware joint list is empty");
   }
 
+  impl_ = std::make_unique<Impl>();
   pinocchio::urdf::buildModel(urdf_path, impl_->model);
+  impl_->q = pinocchio::neutral(impl_->model);
   impl_->data = std::make_unique<pinocchio::Data>(impl_->model);
   impl_->model_joint_ids.clear();
   impl_->model_joint_ids.reserve(hardware_joint_names.size());
@@ -63,11 +66,21 @@ void GravityCompensation::initialize(
 std::vector<double> GravityCompensation::compute(
   const std::vector<double> & hardware_positions)
 {
-  if (!impl_->ready || hardware_positions.size() != impl_->model_joint_ids.size()) {
+  std::vector<double> result(hardware_positions.size());
+  compute_into(hardware_positions, result);
+  return result;
+}
+
+void GravityCompensation::compute_into(
+  const std::vector<double> & hardware_positions, std::vector<double> & result)
+{
+  if (!impl_->ready || hardware_positions.size() != impl_->model_joint_ids.size() ||
+    result.size() != hardware_positions.size())
+  {
     throw std::runtime_error("gravity compensation is not initialized or input size is invalid");
   }
 
-  Eigen::VectorXd q = pinocchio::neutral(impl_->model);
+  auto & q = impl_->q;
   for (std::size_t i = 0; i < hardware_positions.size(); ++i) {
     const auto joint_id = impl_->model_joint_ids[i];
     q[impl_->model.joints[joint_id].idx_q()] = hardware_positions[i];
@@ -75,12 +88,10 @@ std::vector<double> GravityCompensation::compute(
 
   const Eigen::VectorXd & model_effort =
     pinocchio::computeGeneralizedGravity(impl_->model, *impl_->data, q);
-  std::vector<double> result(hardware_positions.size(), 0.0);
   for (std::size_t i = 0; i < result.size(); ++i) {
     const auto joint_id = impl_->model_joint_ids[i];
     result[i] = model_effort[impl_->model.joints[joint_id].idx_v()];
   }
-  return result;
 }
 
 std::vector<double> GravityCompensation::compute_point_mass_gravity_sensitivity(

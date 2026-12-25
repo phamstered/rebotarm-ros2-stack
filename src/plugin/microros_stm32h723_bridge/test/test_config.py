@@ -331,7 +331,9 @@ def test_hardware_supports_calibrated_gripper_position_conversion():
     assert '"gripper_position_scale"' in source
     assert '"gripper_position_offset"' in source
     assert '(targets[i] - position_offsets_[i]) / position_scales_[i]' in source
-    assert 'message->position[item->second] * position_scales_' in source
+    assert 'const auto index = feedback_indices_[i]' in source
+    assert 'message->position[index] * position_scales_[protocol_index]' in source
+    assert 'position_offsets_[protocol_index]' in source
 
 
 def test_gripper_gain_profile_never_returns_to_closed_position():
@@ -603,6 +605,19 @@ def test_fixed_trajectory_profiles_and_conflicting_overrides():
         context = LaunchContext()
         context.launch_configurations.update({**values, 'pos_vel_velocity_limit': '.2'})
         assert module.validate_trajectory_drive(context) == []
+        for rate in ('100', '200', '250'):
+            context.launch_configurations['control_rate_hz'] = rate
+            assert module.validate_trajectory_drive(context) == []
+        for bad_rate in ('0', '100.0', '-1', '500', 'not_a_rate'):
+            context.launch_configurations['control_rate_hz'] = bad_rate
+            with pytest.raises(ValueError):
+                module.validate_trajectory_drive(context)
+        context.launch_configurations['control_rate_hz'] = '100'
+        legacy = LaunchContext()
+        legacy.launch_configurations.update({**context.launch_configurations, 'trajectory_profile': 'custom',
+                                             'trajectory_drive_mode': 'legacy', 'control_rate_hz': '250'})
+        with pytest.raises(ValueError):
+            module.validate_trajectory_drive(legacy)
         for field, bad in [('trajectory_drive_mode', 'POS_VEL' if drive == 'MIT' else 'MIT'),
                            ('enable_gravity_controller', 'false' if gravity == 'true' else 'true'),
                            ('position_controller', 'teleop'), ('enable_joint4_calibration', 'true')]:
@@ -610,3 +625,10 @@ def test_fixed_trajectory_profiles_and_conflicting_overrides():
             with pytest.raises(ValueError):
                 module.validate_trajectory_drive(context)
             context.launch_configurations[field] = values[field]
+
+
+def test_controller_rate_overrides_are_manager_only():
+    for rate in (200, 250):
+        overlay = PACKAGE_ROOT / 'config' / f'arm_rate_{rate}.yaml'
+        assert yaml.safe_load(overlay.read_text()) == {
+            'controller_manager': {'ros__parameters': {'update_rate': rate}}}
