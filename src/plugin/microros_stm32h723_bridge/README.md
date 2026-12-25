@@ -224,8 +224,12 @@ the updated profile. See [controller details](../../../docs/controllers.md).
 
 The real arm and gripper JTCs in `config/arm_controllers.yaml`, and the legacy
 arm/gripper JTCs in `config/ros2_controllers.yaml`, target **100 Hz**
-`controller_state` publication. The controller-manager update loop remains
-100 Hz; action monitoring, gains, constraints and motion limits are unchanged.
+`controller_state` publication. The manager defaults to 100 Hz. Only managed
+MIT and POS_VEL trajectories can opt in to `control_rate_hz:=200` or
+`control_rate_hz:=250` at startup. Check the runtime parameter with
+`ros2 param get /controller_manager update_rate` and follow the
+[isolated test procedure](../../../docs/trajectory-scheduling.md#受管轨迹控制频率).
+Action monitoring, gains, constraints and motion limits are unchanged.
 This is a publication target, not a guaranteed measured receive rate: controller
 scheduling, period quantization, realtime publisher contention and DDS delivery
 can reduce it. It does not increase STM32 feedback or `/joint_states` rates.
