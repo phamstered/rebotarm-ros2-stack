@@ -12,6 +12,7 @@ import time
 
 # Import enforces isolated domain and localhost before ROS initialization.
 import smoke_managed_trajectory as fixture
+from ament_index_python.packages import get_package_prefix
 from controller_manager_msgs.srv import ListControllers
 from control_msgs.action import FollowJointTrajectory
 from rcl_interfaces.srv import GetParameters, SetParameters
@@ -103,10 +104,24 @@ def main():
     window = float(os.environ.get('REBOTARM_SMOKE_SECONDS', '1'))
     assert hz in (100, 200, 250) and 1 <= window <= 120
     rclpy.init()
-    peer = fixture.Peer(full_feedback=True, feedback_period=.004)
+    selection = os.environ.get('REBOTARM_SMOKE_COMPACT')
+    assert selection in (None, '0', '1')
+    compact = selection == '1'
+    translator = None
+    # Keep the original fast mock when unspecified. For a direct A/B run,
+    # both paths use the firmware's 50 ms minimum control-status interval.
+    peer = fixture.Peer(full_feedback=True, feedback_period=.004, compact=compact,
+                        status_period=.05 if selection is not None else 0.)
     processes = []
     logs = []
     try:
+        if compact:
+            package = 'microros_stm32h723_bridge'
+            executable = Path(get_package_prefix(package)) / 'lib' / package / 'compact_joint_state_bridge'
+            translator = subprocess.Popen([executable], start_new_session=True)
+            processes.append(translator)
+            fixture.wait_until(lambda: peer.node.count_publishers('/stm32/joint_states') == 1,
+                               5, 'compact feedback translator')
         client = peer.node.create_client(ListControllers, '/controller_manager/list_controllers')
         with tempfile.TemporaryDirectory(prefix='trajectory-profiles-') as tmp:
             for cycle, drive in enumerate(('MIT', 'POS_VEL', 'MIT', 'POS_VEL')):
@@ -191,11 +206,13 @@ def main():
                 duration = window if cycle < 2 else 1.
                 manager = runtime['manager_pid']
                 cpu_start = cpu_time(manager)
+                bridge_start = cpu_time(translator.pid) if translator else 0.
                 start = time.monotonic()
                 time.sleep(duration)
                 end = time.monotonic()
                 elapsed = end - start
                 cpu = 100 * (cpu_time(manager) - cpu_start) / elapsed
+                bridge_cpu = 100 * (cpu_time(translator.pid) - bridge_start) / elapsed if translator else 0.
                 frames = [(t, msg) for t, mode, msg in peer.frames
                           if start <= t < end and mode == drive]
                 assert len(frames) >= 60
@@ -214,7 +231,8 @@ def main():
                 p99 = sorted(gaps)[math.ceil(len(gaps) * .99) - 1]
                 print(f'MEASURE {drive} target={hz} duration={elapsed:.3f}s rx={rate:.2f}Hz '
                       f'p99={p99 * 1000:.3f}ms max={max(gaps) * 1000:.3f}ms '
-                      f'cpu={cpu:.1f}% callback_to_read_p99_us={timing["feedback_age"]["p99"]} '
+                      f'cpu={cpu:.1f}% converter_cpu={bridge_cpu:.1f}% compact={int(compact)} '
+                      f'callback_to_read_p99_us={timing["feedback_age"]["p99"]} '
                       f'write_p99_us={timing["write"]["p99"]}', flush=True)
                 if duration >= 60 or hz != 100:
                     assert abs(rate / hz - 1) <= .05, (rate, hz)
@@ -294,7 +312,7 @@ def main():
             log.flush(); log.seek(0); print(log.read(), flush=True)
         raise
     finally:
-        for proc in processes: fixture.terminate(proc)
+        for proc in reversed(processes): fixture.terminate(proc)
         peer.close()
         rclpy.shutdown()
 

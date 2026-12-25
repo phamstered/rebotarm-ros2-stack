@@ -120,6 +120,7 @@ POS_VEL、旧版客户端或驱动、带夹爪的 TCP 目标及自动抓取仍�
 
 ### 安全与运维要点
 
+- 标准固件直接提供 `/stm32/joint_states`。仅紧凑固件需要先启动[独立转换节点](./motor-control-v2#紧凑反馈与标准关节状态)，确认唯一发布者、七轴反馈和时钟健康后再执行控制器预检。
 - 串口只由 **一个** agent 占用；launch 默认 `start_agent:=false`
 - deactivate 前：`ros2 service call /microros_stm32h723_hardware/safe_stop std_srvs/srv/Trigger {}`
 - 单电机冒烟：固件 mask `0x01` + `single_motor_smoke_test.py`（不要直接上七关节插件）

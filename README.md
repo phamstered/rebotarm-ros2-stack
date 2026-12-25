@@ -201,6 +201,14 @@ ROBOT_MODEL_LIMITS_PROBE="$PWD/build/rebotarm_moveit_config/test_robot_model_lim
 ROS 2 Humble 的独立容器构建、启动与 host/Docker 双路径验证入口见 [Docker 运行说明](docs/docker.md)。
 
 
+### Optional compact STM32 feedback
+
+Standard firmware publishes `/stm32/joint_states` directly. Only for a matched
+`MOTOR_COMPACT_FEEDBACK=ON` image, start the
+[Jetson converter](docs/motor-control-v2.md#紧凑反馈与标准关节状态) before desktop,
+teleop or controller preflight. Keep the normal raw JointState topic and gripper
+calibration. The firmware's TRACK position smoothing is independent and off by default.
+
 ### Fixed managed trajectory profiles
 
 After explicit supported shutdown and fresh DISABLE proof, use

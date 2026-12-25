@@ -30,7 +30,7 @@ from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectoryPoint
 from microros_stm32h723_bridge.msg import (
-    HardwareStatus, JointCommand, JointCommandMasked, JointCommandV2, MotorControlStatus)
+    CompactJointState, HardwareStatus, JointCommand, JointCommandMasked, JointCommandV2, MotorControlStatus)
 from microros_stm32h723_bridge.srv import MotorControl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -56,7 +56,12 @@ def result(future, timeout=10):
 
 
 class Peer:
-    def __init__(self, full_feedback=False, feedback_period=.005):
+    def __init__(self, full_feedback=False, feedback_period=.005, compact=False, status_period=0.):
+        assert not compact or full_feedback
+        self.compact = compact
+        self.feedback_sequence = 0
+        self.last_control_status = 0.
+        self.status_period = status_period
         self.feedback_period = feedback_period
         self.feedback_indices = list(range(7)) if full_feedback else [0, 6]
         self.feedback_names = (["joint" + str(i) for i in range(1, 7)] + [JOINTS[1]]) if full_feedback else JOINTS
@@ -74,7 +79,9 @@ class Peer:
         self.status_pub = self.node.create_publisher(
             MotorControlStatus, ROOT + '/motor_control_status', qos_profile_sensor_data)
         self.hw_pub = self.node.create_publisher(HardwareStatus, ROOT + '/status', qos_profile_sensor_data)
-        self.joint_pub = self.node.create_publisher(JointState, ROOT + '/joint_states', qos_profile_sensor_data)
+        self.joint_pub = self.node.create_publisher(
+            CompactJointState if compact else JointState,
+            ROOT + ('/joint_states_compact' if compact else '/joint_states'), qos_profile_sensor_data)
         self.node.create_subscription(JointCommand, ROOT + '/joint_commands', self.stop, qos_profile_sensor_data)
         self.node.create_subscription(JointCommandMasked, ROOT + '/joint_commands_masked', self.mit, qos_profile_sensor_data)
         self.node.create_subscription(JointCommandV2, ROOT + '/joint_commands_v2', self.pos_vel, qos_profile_sensor_data)
@@ -143,7 +150,10 @@ class Peer:
             setattr(status, key, value)
         status.protocol_version = 4
         status.header.stamp = stamp
-        self.status_pub.publish(status)
+        now = time.monotonic()
+        if now - self.last_control_status >= self.status_period:
+            self.status_pub.publish(status)
+            self.last_control_status = now
         hw = HardwareStatus()
         hw.header.stamp = stamp
         hw.mode = self.model.mode
@@ -162,7 +172,15 @@ class Peer:
         if self.feedback_velocity_override is not None:
             joints.velocity[0] = self.feedback_velocity_override
         joints.effort = [0.] * len(self.feedback_indices)
-        self.joint_pub.publish(joints)
+        if self.compact:
+            self.feedback_sequence = ((self.feedback_sequence + 1) & 0xffffffff) or 1
+            self.joint_pub.publish(CompactJointState(
+                stamp=stamp, format_version=1, boot_id=status.boot_id, control_epoch=status.control_epoch,
+                sequence=self.feedback_sequence, last_command_sequence=hw.last_command_sequence,
+                clock_generation=1, valid_joint_mask=127, age_ms=[1] * 7,
+                position=list(joints.position), velocity=list(joints.velocity), effort=list(joints.effort)))
+        else:
+            self.joint_pub.publish(joints)
 
     def trigger(self, name):
         client = self.node.create_client(Trigger, '/microros_stm32h723_hardware/' + name)
@@ -185,6 +203,7 @@ class Peer:
         def reboot():
             assert self.model.enabled_joint_mask == 0 and self.model.disabled_verified
             positions, boot = list(self.model.position), self.model.boot_id
+            self.feedback_sequence = 0
             self.model = MotorControlSim(boot_id=boot + 1, supported_mask=127)
             self.model.position = positions
             now = time.monotonic()

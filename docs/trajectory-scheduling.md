@@ -82,6 +82,20 @@ done
 
 `startup_gap` 为模拟接收端从首帧到控制器确认且至少收到 30 帧期间的最大相邻帧间隔，测试要求低于 100 ms。`max_gap` 单独记录轨迹执行后的稳态间隔。两项都包含模拟接收端调度时间，不能代替真实 STM32 端测量。
 
+### 紧凑反馈对照
+
+先完成[转换器部署核验](./motor-control-v2#紧凑反馈与标准关节状态)。以下命令只在无外部网络、空闲测试域和模拟 MCU 下运行。测试自行启动所需进程，不接入 Agent 或手动运行的转换节点。
+
+```bash
+for compact in 0 1; do
+  ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=227 REBOTARM_SMOKE_COMPACT="$compact" \
+    REBOTARM_SMOKE_RATE_HZ=250 REBOTARM_SMOKE_SECONDS=60 \
+    python3 src/plugin/microros_stm32h723_bridge/test/smoke_trajectory_profiles.py || break
+done
+```
+
+设为 0 时模拟 MCU 直接发布标准 JointState。设为 1 时使用紧凑消息并启动安装目录中的 C++ 转换器。两组反馈目标均为 250 Hz，控制状态发布最小间隔均为 50 ms，`converter_cpu` 仅统计转换进程。省略变量则沿用原始快速模拟状态。CI 另在隔离域 215 执行紧凑反馈与 250 Hz 受管控制的短测，长测由上面的命令运行。比较时同时记录 CPU、空档、身份切换和失效行为。容器内的比对不测量 USB、XRCE 或真实电机响应。
+
 ### 区分发布间隔和接收间隔
 
 `trajectory_drive_status` 为每次受管激活记录最近一次成功发布的 `last_publish_seq`、本次会话最大发布间隔 `max_publish_gap_us` 及该间隔结束时的 `gap_end_seq`。不足两帧时间隔和对应序号为 0。使用单调时钟，在 MIT masked 或 POS_VEL 发布调用返回后计时，不统计显式 DISABLE。写循环不打印逐帧日志。驱动准入丢失的首条错误还打印距最近发布的 `since_publish_us`，尚未发出首帧时为 −1。
