@@ -14,6 +14,7 @@
 
 #include "hardware_interface/system_interface.hpp"
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
+#include "microros_stm32h723_bridge/control_timing.hpp"
 #include "microros_stm32h723_bridge/msg/hardware_status.hpp"
 #include "microros_stm32h723_bridge/msg/joint_command.hpp"
 #include "microros_stm32h723_bridge/msg/joint_command_v2.hpp"
@@ -168,6 +169,8 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr disable_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr hold_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr switch_hold_service_;
+  std::unique_ptr<ControlTiming> control_timing_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr timing_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr trajectory_drive_service_;
   rclcpp::Service<srv::PrepareTrajectoryDrive>::SharedPtr prepare_drive_service_;
   std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;

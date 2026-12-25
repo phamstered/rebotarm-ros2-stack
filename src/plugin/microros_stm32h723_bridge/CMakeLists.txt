@@ -167,6 +167,10 @@ install(FILES scripts/trajectory_services.py scripts/feedback_clock.py scripts/t
   DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
+  add_executable(test_control_timing test/test_control_timing.cpp)
+  target_include_directories(test_control_timing PRIVATE include)
+  target_compile_options(test_control_timing PRIVATE -UNDEBUG)
+  add_test(NAME control_timing COMMAND test_control_timing)
   add_executable(test_trajectory_drive test/test_trajectory_drive.cpp)
   target_include_directories(test_trajectory_drive PRIVATE include)
   target_compile_options(test_trajectory_drive PRIVATE -UNDEBUG)

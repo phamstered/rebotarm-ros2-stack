@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -190,6 +191,17 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
       }
     }
     node_ = std::make_shared<rclcpp::Node>("microros_stm32h723_hardware");
+    const auto timing = std::getenv("REBOTARM_CONTROL_TIMING");
+    if (timing && std::string(timing) == "1") {
+      control_timing_ = std::make_unique<ControlTiming>();
+      timing_service_ = node_->create_service<std_srvs::srv::Trigger>(
+        "~/control_timing",
+        [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+        std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
+          response->message = control_timing_->json();
+          response->success = true;
+        });
+    }
     rcl_interfaces::msg::ParameterDescriptor teaching_descriptor;
     teaching_descriptor.read_only = true;
     node_->declare_parameter("trajectory_drive_mode", trajectory_drive, teaching_descriptor);
@@ -500,6 +512,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
       publish_timing_.startup_until = now + std::chrono::milliseconds(200);
       if (!pos_vel_drive_) {first_mit_ack_deadline_ = now + std::chrono::seconds(3);}
     }
+    if (control_timing_) {control_timing_->activated();}
     active_.store(true);
   }
   RCLCPP_INFO(node_->get_logger(), "Resuming command sequence after %u", sequence_);
@@ -558,14 +571,20 @@ hardware_interface::return_type MicroRosSystem::read(const rclcpp::Time &, const
     return hardware_interface::return_type::OK;
   }
 
+  ControlTiming::Scope timing(control_timing_.get(), ControlTiming::Read);
   Feedback snapshot;
   {
+    ControlTiming::Scope wait(control_timing_.get(), ControlTiming::ReadLock);
     std::lock_guard<std::mutex> lock(feedback_mutex_);
+    wait.finish();
     snapshot = feedback_;
   }
   if (!snapshot.valid || std::chrono::steady_clock::now() - snapshot.received_at > state_timeout_) {
     inhibit_motion("STM32 JointState timeout");
     return hardware_interface::return_type::ERROR;
+  }
+  if (control_timing_) {
+    control_timing_->observe(ControlTiming::FeedbackAge, snapshot.received_at, ControlTiming::Clock::now());
   }
   state_position_ = snapshot.position;
   state_velocity_ = snapshot.velocity;
@@ -585,6 +604,7 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     return hardware_interface::return_type::OK;
   }
 
+  ControlTiming::Scope timing(control_timing_.get(), ControlTiming::Write);
   // Latch admission loss under the same lock as the check. Never overwrite
   // firmware-local HOLD or another source with an automatic global DISABLE.
   motor_control_ready("write");
@@ -738,7 +758,9 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
   {
     // Serialize the final admission check with reboot/status callbacks. No ROS
     // service waits are allowed here. Firmware still validates delivered frames.
+    ControlTiming::Scope wait(control_timing_.get(), ControlTiming::PublishLock);
     std::lock_guard<std::mutex> lock(motor_control_mutex_);
+    wait.finish();
     if (message.mode != msg::JointCommand::MODE_DISABLE &&
       (motion_inhibited_.load() || !drive_ready_locked("publish")))
     {
@@ -768,7 +790,8 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
       masked.active_joint_mask = configured_joint_mask_;
       masked.position = message.position; masked.velocity = message.velocity;
       masked.kp = message.kp; masked.kd = message.kd; masked.effort = message.effort;
-      masked_mit_publisher_->publish(masked);
+      ControlTiming::publish(control_timing_.get(), masked.sequence,
+        [&] { masked_mit_publisher_->publish(masked); });
       publish_timing_.record(MotorModeGate::Clock::now(), masked.sequence);
       if (!first_hold_sequence_) {
         first_hold_sequence_ = message.sequence;
@@ -776,7 +799,8 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
           message.sequence, configured_joint_mask_);
       }
     } else {
-      command_publisher_->publish(message);
+      ControlTiming::publish(control_timing_.get(), message.sequence,
+        [&] { command_publisher_->publish(message); });
       if (managed_drive_ && message.mode == msg::JointCommand::MODE_DISABLE) {
         managed_disable_sent_at_ = std::chrono::steady_clock::now();
       }
@@ -787,6 +811,7 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
 
 void MicroRosSystem::joint_state_callback(const sensor_msgs::msg::JointState::SharedPtr message)
 {
+  ControlTiming::Scope timing(control_timing_.get(), ControlTiming::FeedbackCallback);
   if (message->name.size() < joint_names_.size() ||
     message->position.size() != message->name.size() ||
     message->velocity.size() != message->name.size() ||
@@ -819,7 +844,9 @@ void MicroRosSystem::joint_state_callback(const sensor_msgs::msg::JointState::Sh
   next.received_at = std::chrono::steady_clock::now();
   next.valid = true;
   {
+    ControlTiming::Scope wait(control_timing_.get(), ControlTiming::FeedbackLock);
     std::lock_guard<std::mutex> lock(feedback_mutex_);
+    wait.finish();
     feedback_ = next;
   }
   feedback_cv_.notify_all();
@@ -887,7 +914,9 @@ bool MicroRosSystem::measured_hold_targets(const TrajectoryDrive::Values & measu
 
 bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & targets)
 {
+  ControlTiming::Scope wait(control_timing_.get(), ControlTiming::PublishLock);
   std::lock_guard<std::mutex> lock(motor_control_mutex_);
+  wait.finish();
   // An explicit stop accepted since write() chose TRACK takes precedence.
   // Leave the loop running to send the requested stop on the next cycle.
   if (disable_requested_.load()) {return true;}
@@ -929,7 +958,8 @@ bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & tar
   message.mode = msg::JointCommandV2::MODE_TRACK;
   message.active_joint_mask = configured_joint_mask_;
   message.position = encoded.position; message.velocity_limit = encoded.velocity_limit;
-  pos_vel_publisher_->publish(message);
+  ControlTiming::publish(control_timing_.get(), message.sequence,
+    [&] { pos_vel_publisher_->publish(message); });
   publish_timing_.record(MotorModeGate::Clock::now(), message.sequence);
   if (!first_hold_sequence_) {
     first_hold_sequence_ = message.sequence;
