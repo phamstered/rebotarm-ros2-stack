@@ -42,6 +42,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/JointCommand.msg"
   "msg/JointCommandMasked.msg"
   "msg/HardwareStatus.msg"
+  "msg/CompactJointState.msg"
   "msg/JointCommandV2.msg"
   "msg/MotorControlStatus.msg"
   "srv/MotorControl.srv"
@@ -125,6 +126,11 @@ target_link_libraries(${GRAVITY_IDENTIFICATION_NODE} pinocchio::pinocchio)
 target_link_libraries(${GRAVITY_IDENTIFICATION_NODE} "${cpp_typesupport_target}")
 
 
+add_executable(compact_joint_state_bridge src/compact_joint_state_bridge.cpp)
+target_include_directories(compact_joint_state_bridge PRIVATE include)
+ament_target_dependencies(compact_joint_state_bridge rclcpp sensor_msgs)
+target_link_libraries(compact_joint_state_bridge "${cpp_typesupport_target}")
+
 # Preserve the Python process/entry point used by the desktop manager.
 find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(pybind11 REQUIRED)
@@ -143,7 +149,7 @@ install(TARGETS ${HARDWARE_LIBRARY} ${GRAVITY_CONTROLLER_LIBRARY}
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
 )
-install(TARGETS ${GRAVITY_IDENTIFICATION_NODE}
+install(TARGETS ${GRAVITY_IDENTIFICATION_NODE} compact_joint_state_bridge
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 install(PROGRAMS
@@ -189,6 +195,12 @@ if(BUILD_TESTING)
   add_test(NAME motor_mode_gate COMMAND test_motor_mode_gate)
   find_package(ament_cmake_pytest REQUIRED)
   find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_compact_feedback test/test_compact_feedback.cpp)
+  target_include_directories(test_compact_feedback PRIVATE include)
+  target_link_libraries(test_compact_feedback "${cpp_typesupport_target}")
+  ament_target_dependencies(test_compact_feedback sensor_msgs)
+  ament_add_pytest_test(test_compact_feedback_ros test/test_compact_feedback_ros.py
+    ENV ROS_DOMAIN_ID=216 ROS_LOCALHOST_ONLY=1 TIMEOUT 35)
   ament_add_pytest_test(test_teaching test/test_teaching.py)
   ament_add_pytest_test(test_config test/test_config.py)
   add_test(NAME jtc_endpoint_tolerance

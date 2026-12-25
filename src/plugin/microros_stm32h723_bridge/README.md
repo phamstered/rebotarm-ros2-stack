@@ -220,6 +220,19 @@ firmware watchdog drops feed-forward after 100 ms without a valid command,
 also on HOLD or RETURN. Check both firmware and ROS versions before enabling
 the updated profile. See [controller details](../../../docs/controllers.md).
 
+## Optional compact feedback
+
+Only for matching compact firmware, source this overlay on the Agent's ROS
+domain and start `ros2 run microros_stm32h723_bridge compact_joint_state_bridge`
+before starting any feedback consumer or running its checks. The converter
+receives `/stm32/joint_states_compact` and protocol-v4
+`/stm32/motor_control_status`. It is the sole publisher of raw
+`/stm32/joint_states` (best effort, depth one). It preserves source time,
+including zero, and motor-side units. Leave the gripper calibration to the
+hardware plugin or read-only republisher. Standard firmware requires no
+converter. Never run both sources together. See the
+[validation and rollback procedure](../../../docs/motor-control-v2.md#紧凑反馈与标准关节状态).
+
 ## Trajectory state publication
 
 The real arm and gripper JTCs in `config/arm_controllers.yaml`, and the legacy

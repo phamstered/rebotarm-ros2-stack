@@ -5,6 +5,34 @@
 Teleop、VLA、示教和重力辨识不因此获得 POS_VEL 控制能力。
 软件接口和模拟测试不等于现场电机已经支持 POS_VEL；实际支持掩码由固件逐轴验收后报告。
 
+## 紧凑反馈与标准关节状态
+
+默认固件直接发布 `/stm32/joint_states`。只有编译时选择 `MOTOR_COMPACT_FEEDBACK=ON` 的[配套固件](https://github.com/phamstered/rebotarm-executor/pull/67)才使用 `/stm32/joint_states_compact`。固件和控制栈中的 `msg/CompactJointState.msg` 必须同步。板端重建 micro-ROS 静态库，主机重新构建、加载 `microros_stm32h723_bridge`。串口仍由一个 Agent 独占。
+
+切换前确认现场支撑和有效的关闭证明，确保旧控制会话已安全结束。进入与 Agent 同域的 Jetson shell，确认两个输入各一个发布者，输出尚未被占用。启动转换器并保持运行，再启动任何桌面、只读转发或运动控制预检。启动脚本在拉起管理器之前就需要原始反馈。
+
+```bash
+ros2 topic info /stm32/joint_states_compact --verbose
+ros2 topic info /stm32/motor_control_status --verbose
+ros2 run microros_stm32h723_bridge compact_joint_state_bridge
+```
+
+在另一终端用 `ros2 topic info /stm32/joint_states --verbose` 确认只有一个发布者。用 `ros2 topic echo /stm32/joint_states --qos-reliability best_effort --once` 核对源时间、名称和原始值。转换器不由常规 launch 自动启动，不调用电机服务或发送控制命令。
+
+| 校验项 | 行为 |
+|---|---|
+| 来源 | 每 50 ms 检查图。只在紧凑反馈和控制状态各有一个匹配发布者、标准话题未被占用时创建输出。等待既有标准源退出。运行中发现其他标准发布者会撤销输出并锁存，解决冲突后需重启节点。图发现有延迟，须单独隔离来源 |
+| 身份 | 只依据 500 ms 内本机收到的 `MotorControlStatus.protocol_version=4`、非零且匹配的 boot_id 和 control_epoch 转换。状态重新匹配前不发数据。启动身份切换后拒绝上一启动身份，控制代次不可回退 |
+| 序号 | 格式 1，反馈 sequence 非零，按 uint32 半区顺序接受新值和回绕。配置和时钟代次变化不清除同一启动内的序号历史。重复、倒序和半区歧义不转发 |
+| 关节 | 有效掩码须为 0x7F，每轴 age_ms 不超过 100，三组数据均有限。年龄从板端中断接收算至快照，不含传输。缺一轴整帧拒收，包括仅控制六轴时。零点维护和恢复采样期间允许出现空档 |
+| 时间 | 同一时钟代次的非零时间戳不可回退。新代次允许重新定时。保留零时间戳表示未同步，不能当作有效时间使用。主机时钟门禁和独立诊断继续生效 |
+
+以 best effort、volatile、深度 1 恢复 `sensor_msgs/msg/JointState`。frame_id 为 `base_link`，顺序为 joint1 至 joint6、`gripper_finger_left_joint`，float32 电机位置、速度和估算力矩扩展成 float64，单位 rad、rad/s、Nm。第七轴仍是原始电机角，不提前标定。JointState Broadcaster 的 `/joint_states` 保持独立。
+
+`last_command_sequence` 只说明固件接纳进度。停机、模式、驱动和故障凭证继续来自原始 HardwareStatus 和 MotorControlStatus。转换器无法替代任何发布前终检。回退时先按原流程确认安全关停，再停止转换器、恢复标准镜像，复核唯一发布者、源时间、状态及当前身份。
+
+另一个固件选项 `MOTOR_TRACK_SMOOTHING` 默认关闭，可单独试验。每次重置后首个有效 TRACK 位置直通，同一控制流改变目标时先走上次提交位置与新目标的中点，位置不再变化时下一拍完成。连续变化会有附加滞后。线上的 HOLD、RETURN、DISABLE 不平滑，启停、换租约和超时清历史。受管 POS_VEL 以 TRACK 保持起点及终点时仍遵循该算法，速度上限始终是正值上限。回归测试见[轨迹与反馈对照](./trajectory-scheduling#紧凑反馈对照)。
+
 ## 冻结的 V1 与独立 V2
 
 `JointCommand.msg` 和 `HardwareStatus.msg` 布局不变。V1 的 `mode=0/1/2/3` 仍表示
