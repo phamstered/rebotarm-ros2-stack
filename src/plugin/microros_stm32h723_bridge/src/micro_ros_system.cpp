@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <sstream>
 #include <iomanip>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <unistd.h>
@@ -820,23 +821,33 @@ void MicroRosSystem::joint_state_callback(const sensor_msgs::msg::JointState::Sh
     RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "Ignoring incomplete JointState");
     return;
   }
-  std::unordered_map<std::string, std::size_t> indices;
-  for (std::size_t i = 0; i < message->name.size(); ++i) {
-    indices.emplace(message->name[i], i);
+  // The firmware normally sends the same seven strings. Validate the full
+  // order every time, but only build the lookup on the first frame or a change.
+  if (feedback_names_ != message->name) {
+    std::unordered_map<std::string_view, std::size_t> indices;
+    indices.reserve(message->name.size());
+    for (std::size_t i = 0; i < message->name.size(); ++i) {
+      if (!indices.emplace(message->name[i], i).second) {return;}
+    }
+    std::array<std::size_t, kJointCount> next_indices{};
+    for (std::size_t i = 0; i < joint_names_.size(); ++i) {
+      const auto item = indices.find(joint_names_[i]);
+      if (item == indices.end()) {return;}
+      next_indices[i] = item->second;
+    }
+    feedback_names_ = message->name;
+    feedback_indices_ = next_indices;
   }
   Feedback next;
   for (std::size_t i = 0; i < joint_names_.size(); ++i) {
-    const auto item = indices.find(joint_names_[i]);
-    if (item == indices.end()) {
-      return;
-    }
+    const auto index = feedback_indices_[i];
     const auto protocol_index = configured_protocol_indices_[i];
     next.position[protocol_index] =
-      message->position[item->second] * position_scales_[protocol_index] +
+      message->position[index] * position_scales_[protocol_index] +
       position_offsets_[protocol_index];
     next.velocity[protocol_index] =
-      message->velocity[item->second] * position_scales_[protocol_index];
-    next.effort[protocol_index] = message->effort[item->second];
+      message->velocity[index] * position_scales_[protocol_index];
+    next.effort[protocol_index] = message->effort[index];
   }
   if (!all_finite(next.position) || !all_finite(next.velocity) || !all_finite(next.effort)) {
     return;
@@ -1148,32 +1159,49 @@ void MicroRosSystem::report_trajectory_drive(
   const std::shared_ptr<std_srvs::srv::Trigger::Request>,
   std::shared_ptr<std_srvs::srv::Trigger::Response> response)
 {
-  std::lock_guard<std::mutex> lock(motor_control_mutex_);
-  const bool ready = active_.load() && !motion_inhibited_.load() &&
-    !disable_requested_.load() && drive_ready_locked();
+  struct Report
+  {
+    bool managed, launch_pos_vel, prepared, pos_vel, active, ready, ack, inhibited, hold;
+    uint64_t inactive_cycles, boot, source;
+    uint32_t mask, epoch, lease;
+    double speed;
+    PublishTiming timing;
+  };
+  const Report report = [this]() {
+      std::lock_guard<std::mutex> lock(motor_control_mutex_);
+      const bool active = active_.load();
+      const bool inhibited = motion_inhibited_.load();
+      const bool ready = active && !inhibited && !disable_requested_.load() && drive_ready_locked();
+      return Report{
+        managed_drive_, launch_pos_vel_, rearm_ == Rearm::Prepared, pos_vel_drive_.load(),
+        active, ready, first_hold_ack_, inhibited, switch_hold_requested_.load(),
+        inactive_write_cycles_.load(std::memory_order_relaxed), drive_boot_id_, drive_source_id_,
+        configured_joint_mask_, drive_epoch_, drive_lease_id_, pos_vel_raw_speed_cap_, publish_timing_};
+    }();
+  // Stream formatting and allocations never hold the final publication lock.
   std::ostringstream json;
   json << std::boolalpha << std::setprecision(17)
-    << "{\"schema_version\":1,\"managed\":" << managed_drive_
-    << ",\"resident_switch\":" << managed_drive_
-    << ",\"launch_drive_mode\":\"" << (launch_pos_vel_ ? "POS_VEL" : "MIT") << "\""
-    << ",\"prepared\":" << (rearm_ == Rearm::Prepared)
-    << ",\"drive_mode\":\"" << (pos_vel_drive_ ? "POS_VEL" : "MIT") << "\""
-    << ",\"active\":" << active_.load() << ",\"ready\":" << ready
+    << "{\"schema_version\":1,\"managed\":" << report.managed
+    << ",\"resident_switch\":" << report.managed
+    << ",\"launch_drive_mode\":\"" << (report.launch_pos_vel ? "POS_VEL" : "MIT") << "\""
+    << ",\"prepared\":" << report.prepared
+    << ",\"drive_mode\":\"" << (report.pos_vel ? "POS_VEL" : "MIT") << "\""
+    << ",\"active\":" << report.active << ",\"ready\":" << report.ready
     << ",\"manager_pid\":" << ::getpid()
-    << ",\"inactive_write_cycles\":" << inactive_write_cycles_.load(std::memory_order_relaxed)
-    << ",\"last_publish_seq\":" << publish_timing_.last_seq
-    << ",\"max_publish_gap_us\":" << publish_timing_.max_gap_us
-    << ",\"gap_end_seq\":" << publish_timing_.gap_end_seq
-    << ",\"first_pos_vel_ack\":" << (pos_vel_drive_ && first_hold_ack_)
-    << ",\"first_mit_ack\":" << (!pos_vel_drive_ && first_hold_ack_)
-    << ",\"motion_inhibited\":" << motion_inhibited_.load()
-    << ",\"hold_for_switch\":" << switch_hold_requested_.load()
-    << ",\"joint_mask\":" << configured_joint_mask_
-    << ",\"motor_speed_limit\":" << pos_vel_raw_speed_cap_
-    << ",\"boot_id\":\"" << drive_boot_id_ << "\""
-    << ",\"control_epoch\":" << drive_epoch_
-    << ",\"source_id\":\"" << drive_source_id_ << "\""
-    << ",\"lease_id\":" << drive_lease_id_ << "}";
+    << ",\"inactive_write_cycles\":" << report.inactive_cycles
+    << ",\"last_publish_seq\":" << report.timing.last_seq
+    << ",\"max_publish_gap_us\":" << report.timing.max_gap_us
+    << ",\"gap_end_seq\":" << report.timing.gap_end_seq
+    << ",\"first_pos_vel_ack\":" << (report.pos_vel && report.ack)
+    << ",\"first_mit_ack\":" << (!report.pos_vel && report.ack)
+    << ",\"motion_inhibited\":" << report.inhibited
+    << ",\"hold_for_switch\":" << report.hold
+    << ",\"joint_mask\":" << report.mask
+    << ",\"motor_speed_limit\":" << report.speed
+    << ",\"boot_id\":\"" << report.boot << "\""
+    << ",\"control_epoch\":" << report.epoch
+    << ",\"source_id\":\"" << report.source << "\""
+    << ",\"lease_id\":" << report.lease << "}";
   response->success = true;  // Successful observation, not motion admission.
   response->message = json.str();
 }

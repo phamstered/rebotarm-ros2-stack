@@ -208,6 +208,9 @@ After explicit supported shutdown and fresh DISABLE proof, use
 or `--profile=trajectory_pos_vel --pos-vel-speed=0.2` with the same support/cleanup flags.
 These select `trajectory_mit.launch.py` (JTC + gravity) and `trajectory_pos_vel.launch.py`
 (JTC without active effort), respectively. Conflicting drive/gravity arguments are rejected.
+Both use a 100 Hz manager by default. Only managed trajectory sessions may opt in to
+`--control-rate-hz=200` or `--control-rate-hz=250` at startup. Follow the
+[isolated rate comparison](docs/trajectory-scheduling.md#受管轨迹控制频率) before hardware trials.
 For MIT, inspect the first `Motion inhibited: drive=MIT` entry. It identifies
 the failing check and distinguishes a CAN transmit fault from a later
 [command-loss latch](docs/motor-control-v2.md#mit-启动与日志).

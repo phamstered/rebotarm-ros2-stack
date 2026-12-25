@@ -230,7 +230,7 @@ motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。另有 man
 位置变化不超过 0.01 rad（电机原始单位）；`disabled` 单独核验明确停机反馈。
 受管 JTC 显式 DISABLE 首帧立即发送；未核验时最多每 100 ms 重试一次，每帧使用新序列号，
 为固件收集 STOP 后七轴新反馈留出窗口。新鲜关闭输出回执到达后停止重复发送；
-缺失、过期或重启前的回执不能完成模式切换。运动帧仍按 100 Hz 发送，异常 HOLD 语义不变。
+缺失、过期或重启前的回执不能完成模式切换。受管运动帧默认按 100 Hz 发送，可在[启动时选择 200 或 250 Hz](./trajectory-scheduling#受管轨迹控制频率)。激活限频、异常 HOLD 和看门狗保持不变。
 脚本退出时若不能证实显式 DISABLE，只请求异常 HOLD 并保留进程，不自动回零/卸力。
 
 隔离真实 JTC 测试（无串口/CAN/Agent）使用真实 ControllerManager、JTC action、硬件插件

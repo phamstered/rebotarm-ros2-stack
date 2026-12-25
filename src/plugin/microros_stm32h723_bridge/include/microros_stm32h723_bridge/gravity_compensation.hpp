@@ -19,6 +19,10 @@ public:
     const std::vector<std::string> & hardware_joint_names);
 
   std::vector<double> compute(const std::vector<double> & hardware_positions);
+  // Caller owns the correctly sized output. Like compute(), this reuses
+  // Pinocchio data and must be called from a single thread per instance.
+  void compute_into(
+    const std::vector<double> & hardware_positions, std::vector<double> & result);
   std::vector<double> compute_point_mass_gravity_sensitivity(
     const std::vector<double> & hardware_positions, const std::string & frame_name);
   bool initialized() const noexcept;

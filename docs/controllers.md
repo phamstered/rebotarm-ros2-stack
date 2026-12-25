@@ -41,7 +41,7 @@
 命令源（MoveIt / teleop / trajectory / 标定）
         │
         ▼
-controller_manager @ 100 Hz
+controller_manager @ 100 Hz (default)
   position → arm_teleop_controller | arm_trajectory_controller
   effort   → gravity_compensation_controller | joint4_calibration_controller
         │
@@ -108,7 +108,7 @@ POS_VEL、旧版客户端或驱动、带夹爪的 TCP 目标及自动抓取仍�
 旧 micro-ROS `ros2_controllers.yaml` 的 arm/gripper 控制器以及 MoveIt 参考配置
 的 arm 控制器同步使用该目标；Gazebo 仍保持独立的 500 Hz 控制环与 200 Hz 状态发布目标。
 
-`controller_manager.update_rate` 仍为 **100 Hz**。状态发布率只控制
+`controller_manager.update_rate` 默认 **100 Hz**，[受管轨迹](./trajectory-scheduling#受管轨迹控制频率)可在启动前单独选择 200 或 250 Hz。状态发布率只控制
 `<controller>/controller_state` 的发送节奏，不会提高控制环频率、STM32 采样率或
 `/joint_states` 的发布率，也不改变 `action_monitor_rate`、增益、约束或运动限值。
 100 Hz 是配置目标，实际接收率可能因周期量化、调度、实时发布锁竞争及 DDS 传输而降低，

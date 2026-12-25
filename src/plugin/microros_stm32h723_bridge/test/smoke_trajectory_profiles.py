@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise installed full-arm launch profiles with mock MCU only (isolated DDS)."""
 import json
+import math
 import os
 import re
 import signal
@@ -81,9 +82,28 @@ def check_mit_hold(peer, track, service):
           f'{frames[-1].effort[2]:.3f} Nm, zero velocity, position latched', flush=True)
 
 
+def check_manager_rate(peer, expected):
+    client = peer.node.create_client(GetParameters, '/controller_manager/get_parameters')
+    try:
+        assert client.wait_for_service(timeout_sec=5)
+        reply = fixture.result(client.call_async(GetParameters.Request(names=['update_rate'])))
+        assert reply.values[0].integer_value == expected, (expected, reply.values[0])
+    finally:
+        peer.node.destroy_client(client)
+
+
+def cpu_time(pid):
+    # Linux manager process only, summed across threads. One logical CPU = 100%.
+    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+
+
 def main():
+    hz = int(os.environ.get('REBOTARM_SMOKE_RATE_HZ', '100'))
+    window = float(os.environ.get('REBOTARM_SMOKE_SECONDS', '1'))
+    assert hz in (100, 200, 250) and 1 <= window <= 120
     rclpy.init()
-    peer = fixture.Peer(full_feedback=True)
+    peer = fixture.Peer(full_feedback=True, feedback_period=.004)
     processes = []
     logs = []
     try:
@@ -100,6 +120,8 @@ def main():
                 logs.append(log)
                 args = ['ros2', 'launch', 'microros_stm32h723_bridge',
                         profile + '.launch.py', 'enable_gripper:=true', 'pos_vel_velocity_limit:=0.2']
+                if 'REBOTARM_SMOKE_RATE_HZ' in os.environ:
+                    args.append(f'control_rate_hz:={hz}')
                 if drive == 'MIT' and cycle == 2:
                     package = Path(fixture.get_package_share_directory('microros_stm32h723_bridge'))
                     args.append('gains_file:=' + str(package / 'config/arm_gripper_mit_gains.yaml'))
@@ -143,6 +165,7 @@ def main():
                 times = [t for t, mode, _ in peer.frames[first_frame:] if mode == drive]
                 startup_gap = max(b - a for a, b in zip(times, times[1:]))
                 assert startup_gap < .1, (drive, 'startup gap', startup_gap)
+                check_manager_rate(peer, hz)
                 check_arm_constraints(peer, drive)
                 runtime = json.loads(peer.trigger('trajectory_drive_status'))
                 assert int(snapshot.group(1)) == runtime['manager_pid']
@@ -164,9 +187,17 @@ def main():
                     assert handle.accepted
                     result = fixture.result(handle.get_result_async(), 10)
                     assert result.result.error_code == 0, result.result.error_string
+                # Extend only the first paired MIT/POS_VEL runs for the long comparison.
+                duration = window if cycle < 2 else 1.
+                manager = runtime['manager_pid']
+                cpu_start = cpu_time(manager)
                 start = time.monotonic()
-                time.sleep(1.)
-                frames = [(t, msg) for t, mode, msg in peer.frames if t >= start and mode == drive]
+                time.sleep(duration)
+                end = time.monotonic()
+                elapsed = end - start
+                cpu = 100 * (cpu_time(manager) - cpu_start) / elapsed
+                frames = [(t, msg) for t, mode, msg in peer.frames
+                          if start <= t < end and mode == drive]
                 assert len(frames) >= 60
                 timing = json.loads(peer.trigger('control_timing'))
                 assert timing['unit'] == 'us' and timing['clock'] == 'steady'
@@ -178,6 +209,15 @@ def main():
                     assert series['count'] >= 60, (key, series)
                     assert 0 <= series['p50'] <= series['p95'] <= series['p99'] <= series['max']
                 gaps = [b[0] - a[0] for a, b in zip(frames, frames[1:])]
+                gaps += [frames[0][0] - start, end - frames[-1][0]]
+                rate = len(frames) / elapsed
+                p99 = sorted(gaps)[math.ceil(len(gaps) * .99) - 1]
+                print(f'MEASURE {drive} target={hz} duration={elapsed:.3f}s rx={rate:.2f}Hz '
+                      f'p99={p99 * 1000:.3f}ms max={max(gaps) * 1000:.3f}ms '
+                      f'cpu={cpu:.1f}% callback_to_read_p99_us={timing["feedback_age"]["p99"]} '
+                      f'write_p99_us={timing["write"]["p99"]}', flush=True)
+                if duration >= 60 or hz != 100:
+                    assert abs(rate / hz - 1) <= .05, (rate, hz)
                 assert max(gaps) < .15
                 if drive == 'MIT':
                     assert any(abs(m.effort[i]) > .001 for _, m in frames for i in range(6)), 'gravity never reached command'
@@ -185,7 +225,7 @@ def main():
                 assert not peer.errors, peer.errors[:5]
                 assert peer.model.fault_code == 0
                 print(f'PASS cycle={cycle+1} {profile}: active={sorted(expected)}, 2 real JTC goals, '
-                      f'startup_gap={startup_gap*1000:.1f}ms {len(frames)} Hz max_gap={max(gaps)*1000:.1f}ms; no unintended DISABLE', flush=True)
+                      f'startup_gap={startup_gap*1000:.1f}ms {rate:.1f} Hz max_gap={max(gaps)*1000:.1f}ms; no unintended DISABLE', flush=True)
                 if drive == 'MIT':
                     check_mit_hold(peer, frames[-1][1], 'hold' if cycle == 0 else 'hold_for_switch')
                 else:
@@ -224,7 +264,8 @@ def main():
             log = open(Path(tmp) / 'lost-first-frame.log', 'w+')
             logs.append(log)
             proc = subprocess.Popen(['ros2', 'launch', 'microros_stm32h723_bridge',
-                                     'trajectory_pos_vel.launch.py', 'enable_gripper:=true'],
+                                     'trajectory_pos_vel.launch.py', 'enable_gripper:=true',
+                                     f'control_rate_hz:={hz}'],
                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             processes.append(proc)
             fixture.wait_until(lambda: 'POS_VEL startup stopped:' in Path(log.name).read_text(),

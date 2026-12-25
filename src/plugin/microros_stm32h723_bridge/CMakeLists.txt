@@ -167,6 +167,14 @@ install(FILES scripts/trajectory_services.py scripts/feedback_clock.py scripts/t
   DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
+  add_executable(test_control_hot_paths test/test_control_hot_paths.cpp)
+  target_include_directories(test_control_hot_paths PRIVATE include)
+  target_link_libraries(test_control_hot_paths ${HARDWARE_LIBRARY} ${GRAVITY_CONTROLLER_LIBRARY} "${cpp_typesupport_target}")
+  target_compile_definitions(test_control_hot_paths PRIVATE
+    TEST_URDF="${CMAKE_CURRENT_SOURCE_DIR}/../../rebotarm_gazebo/urdf/rebotarm.urdf")
+  target_compile_options(test_control_hot_paths PRIVATE -UNDEBUG)
+  ament_target_dependencies(test_control_hot_paths hardware_interface rclcpp rclcpp_lifecycle sensor_msgs std_srvs)
+  add_test(NAME control_hot_paths COMMAND test_control_hot_paths)
   add_executable(test_control_timing test/test_control_timing.cpp)
   target_include_directories(test_control_timing PRIVATE include)
   target_compile_options(test_control_timing PRIVATE -UNDEBUG)

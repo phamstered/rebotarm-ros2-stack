@@ -25,6 +25,9 @@ def validate_trajectory_drive(context):
             (drive, gravity) != expected[profile] or position != 'trajectory' or calibration):
         raise ValueError('Trajectory profile conflicts with drive/gravity/controller configuration')
     speed = float(LaunchConfiguration('pos_vel_velocity_limit').perform(context))
+    rate = LaunchConfiguration('control_rate_hz', default='100').perform(context)
+    if rate not in ('100', '200', '250') or (rate != '100' and (drive == 'legacy' or calibration)):
+        raise ValueError('control_rate_hz requires managed MIT or POS_VEL for 200/250 Hz')
     if drive not in ('legacy', 'MIT', 'POS_VEL'):
         raise ValueError('Unknown trajectory_drive_mode')
     if drive != 'legacy' and position != 'trajectory':
@@ -160,14 +163,23 @@ def generate_launch_description():
         base = Path(controllers_file.perform(context))
         drive = LaunchConfiguration('trajectory_drive_mode').perform(context)
         settings = {'use_sim_time': use_sim_time}
+        files = controller_files(context, base)
         if drive != 'legacy':
+            # A wildcard settings dictionary does not override the named
+            # controller_manager entry from arm_controllers.yaml on Humble.
+            rate = LaunchConfiguration('control_rate_hz').perform(context)
+            if rate != '100':
+                override = base.with_name(f'arm_rate_{rate}.yaml')
+                if not override.is_file():
+                    raise FileNotFoundError(f'Missing manager rate parameters: {override}')
+                files.append(override)
             settings['hardware_components_initial_state'] = {'inactive': ['Stm32H723ArmSystem']}
         manager = Node(
             package='controller_manager',
             executable='ros2_control_node',
             parameters=[
                 robot_description,
-                *controller_files(context, base),
+                *files,
                 settings,
             ],
             output='screen',
@@ -232,6 +244,9 @@ def generate_launch_description():
                 'Publish STM32 feedback and robot description without '
                 'starting ros2_control or command controllers.'),
         ),
+        DeclareLaunchArgument(
+            'control_rate_hz', default_value='100', choices=['100', '200', '250'],
+            description='Managed trajectory manager rate. Opt in to 200 or 250 Hz after validation.'),
         DeclareLaunchArgument(
             'trajectory_drive_mode', default_value='legacy', choices=['legacy', 'MIT', 'POS_VEL'],
             description='Explicit managed trajectory drive; requires prior verified DISABLE.'),
