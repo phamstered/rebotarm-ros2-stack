@@ -2,13 +2,20 @@
 
 ROS 2 Humble `hardware_interface::SystemInterface` for a seven-joint STM32H723 micro-ROS motor controller. The plugin receives `JointState` feedback and publishes fixed-size masked MIT or POS_VEL commands. Serial transport remains owned by `micro-ros-agent`.
 
-Gravity feed-forward is provided by the separately switchable
-`gravity_compensation_controller`. Its per-joint `gravity_scales` and
-`effort_limits` are configured in `config/arm_controllers.yaml`.
-The controller claims only the effort command interfaces. It reads position
-state solely as the Pinocchio configuration input and never writes position
-commands. `MicroRosSystem` does not calculate gravity; it combines the position
-and effort interface values into the outgoing MIT command.
+The separately switchable `gravity_compensation_controller` reads arm position
+and velocity and claims only effort commands. It combines Pinocchio gravity,
+per-joint scale and torque bias, and optional Coulomb and viscous friction.
+Friction defaults to off. The combined MIT feed-forward is bounded by the
+per-axis effort limits in `config/arm_controllers.yaml`. See
+[identification and runtime compensation](../../../docs/identification-compensation.md)
+for applying selected rows of a live Desk report and checking the readback.
+
+[Automatic gravity identification](../../../docs/gravity-identification.md)
+uses a separate `/StartGravityID` Action with all-axis V1 MIT control. Use an
+exclusive `state_only:=true` setup with verified DISABLE feedback. The fit mask
+selects the reported coefficients only. All six arm joints move and V1 addresses
+the gripper as well. The supplied model and poses support J2–J5 (mask 30).
+The separate automatic friction sweep uses managed MIT trajectory control.
 
 The package also generates independent `JointCommandV2`, `MotorControlStatus`,
 and `MotorControl` interfaces for POS_VEL tasks. Managed trajectory sessions select

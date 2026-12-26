@@ -153,6 +153,7 @@ install(TARGETS ${GRAVITY_IDENTIFICATION_NODE} compact_joint_state_bridge
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 install(PROGRAMS
+  scripts/apply_identification.py
   scripts/teaching_gripper.py
   scripts/mock_stm32_node.py
   scripts/mock_motor_control_v2.py
@@ -243,6 +244,18 @@ if(BUILD_TESTING)
   target_include_directories(test_drive_activation PRIVATE include)
   target_link_libraries(test_drive_activation ${HARDWARE_LIBRARY} "${cpp_typesupport_target}")
   ament_target_dependencies(test_drive_activation hardware_interface rclcpp rclcpp_lifecycle sensor_msgs std_srvs)
+  ament_add_pytest_test(test_apply_identification test/test_apply_identification.py)
+  ament_add_gtest(test_friction_sweep test/test_friction_sweep.cpp)
+  target_include_directories(test_friction_sweep PRIVATE include)
+  ament_add_gtest(test_identification_compensation test/test_identification_compensation.cpp)
+  target_include_directories(test_identification_compensation PRIVATE include)
+  ament_add_gtest(test_identification_controller test/test_identification_controller.cpp
+    ENV ROS_DOMAIN_ID=201 ROS_LOCALHOST_ONLY=1 TIMEOUT 30)
+  target_include_directories(test_identification_controller PRIVATE include)
+  target_link_libraries(test_identification_controller ${GRAVITY_CONTROLLER_LIBRARY})
+  target_compile_definitions(test_identification_controller PRIVATE
+    TEST_URDF="${CMAKE_CURRENT_SOURCE_DIR}/../../rebotarm_gazebo/urdf/rebotarm.urdf")
+  ament_target_dependencies(test_identification_controller controller_interface hardware_interface rclcpp rclcpp_lifecycle)
   ament_add_gtest(test_gravity_identification_fit test/test_gravity_identification_fit.cpp)
   target_include_directories(test_gravity_identification_fit PRIVATE include)
 endif()

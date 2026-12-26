@@ -41,7 +41,8 @@ export default defineConfig({
       {
         text: '设计草案',
         items: [
-          { text: '一键重力 / 参数辨识', link: '/gravity-identification' },
+          { text: '自动重力辨识', link: '/gravity-identification' },
+          { text: '摩擦辨识与补偿', link: '/identification-compensation' },
         ],
       },
       {

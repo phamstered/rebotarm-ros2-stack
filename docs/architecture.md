@@ -61,13 +61,15 @@ ros2_control 控制器层（controller_manager）
 | 类 | 基类 | 作用 |
 |----|------|------|
 | `microros_stm32h723_bridge/MicroRosSystem` | `SystemInterface` | 7 槽位 MIT：读 `/stm32/joint_states`，写 `/stm32/joint_commands`；模式 HOLD/TRACK/RETURN/DISABLE；`safe_stop` 服务 |
-| `…/GravityCompensationController` | `ControllerInterface` | 只占 **effort** 命令接口；Pinocchio `GravityCompensation` |
+| `…/GravityCompensationController` | `ControllerInterface` | 只占 **effort** 命令接口；Pinocchio 重力及可选的实测速度摩擦前馈 |
 | `…/Joint4CalibrationController` | `ControllerInterface` | 多姿态回归（gravity_scale / 偏置 / camera_link 等效质量）；与重力控制器 **互斥** |
 | `…/VlaPositionController` | `ControllerInterface` | 订阅 `/vla/joint_chunk`，只写 joint1–6 position；与 teleop / trajectory **互斥** |
 
 受管 MIT 和 POS_VEL 共用 `activate_pos_vel.py` 编排。它核验本次启动的 Manager 和未激活硬件，串行加载控制器到 inactive，确认写循环推进后请求一次硬件激活。插件沿用同一控制循环发布实测位置保持帧。待固件收帧确认后，辅助进程用一次严格切换激活关节状态广播器和所需 JTC，MIT 预设同时激活重力补偿。辅助进程只调用服务，不发布电机命令。详见 [模式切换状态机](./trajectory-session)、[启动调度](./trajectory-scheduling) 和 [启动与日志](./motor-control-v2#pos-vel-启动与日志)。
 
 `stm32h723_arm.launch.py` 用 launch 参数组合位置控制器与重力/标定。两个只读转发节点保留 `stm32_state_republisher.py` 进程入口及各自的反馈时钟。`_stm32_feedback` 扩展通过 rclcpp 单线程执行器收发消息，复用关节排序和输出缓冲区，逐帧由 Python `FeedbackClock` 判定源时间。动态 TF 不直接订阅 `/stm32/joint_states`：`robot_feedback_republisher` 先做时间戳准入，再发布未降频的 `/robot_feedback/joint_states`，以及按单调时钟限到 **20 Hz** 的 `/robot_feedback/tf_joint_states`。`robot_state_publisher` 把 `/joint_states` 重映射到后者，并设置 `ignore_timestamp=true`（只绕过 RSP 自己的旧 epoch 节流，不绕过 republisher 的准入）。ros2_control 的 `/joint_states` 在硬件 unconfigured 时可能停在最后一次位置，不能用于相机点云的实时 TF。准入规则与 `~/time_sync_status` 见 [数据采集质量](./data-collection)。
+
+[重力辨识](./gravity-identification)由独占命令通道的 ROS Action 驱动，逐姿态核对实测值。[自动摩擦辨识](./identification-compensation)使用插件安装的轨迹生成库，由 Desk Bridge 根据实测起点生成单轴轨迹并经当前受管 MIT JTC 下发。桌面端从带源时间的 JointState 进行正反向配对。参数应用通过控制器的原子参数服务及回读完成，STM32 协议保持不变。
 
 硬件 `write()` 转发当轮控制器力矩并按协议槽位限幅，无轨迹积分补偿。常规重力前馈来自 `gravity_compensation_controller`，标定由独立的互斥控制器计算。显式 MIT HOLD 仍可逐帧更新重力，见 [控制器](./controllers#mit-前馈力矩与主动-hold)。
 
@@ -110,7 +112,7 @@ ros2_control 控制器层（controller_manager）
 - 可选外部：`stararm102_description` / `robo_driver`（主臂，Jetson overlay）
 
 
-拖动示教使用 `position_controller=teaching`：六轴只接受重力 effort，夹爪保持零主动输出并提供标定反馈。硬件校验专用增益，拒绝七轴 position/velocity 及夹爪 effort 控制器接管；不启动夹爪 JTC。桌面通过只读适配器核验 `drag_teaching` / `manual_teaching_gripper` 标记、控制器与反馈，保存七轴实测姿态；不发送夹爪运动目标。
+拖动示教使用 `position_controller=teaching`：六轴只接受重力控制器的 effort（默认纯重力，启用摩擦时也包含摩擦前馈），夹爪保持零主动输出并提供标定反馈。硬件校验专用增益，拒绝七轴 position/velocity 及夹爪 effort 控制器接管；不启动夹爪 JTC。桌面通过只读适配器核验 `drag_teaching` / `manual_teaching_gripper` 标记、控制器与反馈，保存七轴实测姿态；不发送夹爪运动目标。
 
 示教沿用同一 `MicroRosSystem` MIT 准入：发现 V2 状态后，必须持续获得新鲜、已验证的 MIT 模式，且没有 V2 owner/lease。POS_VEL、切换中、故障或 V2 状态失效时拒绝控制器接管并锁存运动禁止，停止发布而不自动覆盖下位机为 DISABLE；实际 HOLD/物理保护由固件执行并需反馈核验。状态恢复不重放旧轨迹。MIT 示教 Kp=0 时 HOLD 不代表位置锁定，详见 [异常保持边界](motor-control-v2.md#hold-与异常处理的边界)。部署确认支持 V2 的固件时，可使用 `require_motor_control_status:=true` 从启动起强制要求该状态；示教不会自动改写驱动模式或取得 V2 租约。
 

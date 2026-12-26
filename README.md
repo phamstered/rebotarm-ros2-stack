@@ -20,6 +20,10 @@ The [headless Runtime](docs/runtime.md) runs perception, task admission, motion 
 
 同一受管会话在 MIT 与 POS_VEL 间切换时，可复用 Controller Manager。确认支撑、停稳和关闭输出后，重建控制器并重新取得驱动身份。首次启动、同模式重建和轴组变更仍使用独立 launch。详见[模式切换状态机](docs/trajectory-session.md)和[服务超时处理](docs/trajectory-scheduling.md)。
 
+## 重力与摩擦力辨识
+
+[自动重力辨识](docs/gravity-identification.md) 在独占命令通道时执行 12 个姿态。摩擦辨识使用受管 MIT 轨迹控制器执行单轴双速往返。桌面端可独立复算两类数据。参见[自动往返、参数应用与恢复](docs/identification-compensation.md)。摩擦补偿默认关闭，若要使用自动往返，需先更新控制栈，再在其 overlay 下重新编译 Debug Desk Bridge。
+
 ## 双相机
 
 左腕使用 Gemini 305，固定在工作区的 RealSense D435i 使用[独立的眼在手外启动入口](docs/build-run.md#dual-camera)。两台相机接入时显式选择腕部后端，外置相机不复用腕部外参。D435i 启动入口另提供按需的 `/cameras/external/d435i/color/preview` 彩色预览，用于 AI 多画面辅助观察。预览默认 30 Hz，启动时可用 `preview_fps:=15` 单独降低预览频率。
