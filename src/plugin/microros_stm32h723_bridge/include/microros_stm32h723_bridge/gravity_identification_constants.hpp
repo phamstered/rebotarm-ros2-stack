@@ -14,6 +14,7 @@ namespace gravity_identification {
 constexpr uint8_t MODE_FULL_ARM_GRAVITY = 0;
 constexpr uint8_t MODE_PAYLOAD_SUBMODE = 1;
 constexpr uint8_t MODE_URDF_90 = 2;
+constexpr uint8_t MODE_EXTENDED_EFFORT = 3;
 
 // When Goal.joint_mask == 0, treat as full arm (bits 0..5).
 constexpr uint32_t DEFAULT_JOINT_MASK = 0x3Fu;

@@ -24,7 +24,9 @@ must be between 0.001 and 0.15 rad/s. The header-only `friction_sweep_wide`
 checks one axis and returns to the measured seed after both speed passes.
 Neither path provides collision avoidance.
 Both gravity paths check modeled effort before arming and while moving.
-The task cap defaults to 10 Nm and accepts up to 28 Nm. Per-axis
+The task cap defaults to 10 Nm and accepts up to 28 Nm. For normal poses
+above 10 Nm use mode 3 with an empty `pose_set_id` so older nodes reject
+the request. Wide travel always uses mode 2. Per-axis
 `effort_limits` default to the MIT encoding range (28/10 Nm). The final
 feed-forward always respects the lower of the task, configuration, encoding
 and firmware caps (24.3/6.3 Nm).

@@ -219,21 +219,22 @@ rclcpp_action::GoalResponse GravityIdentificationNode::handle_goal(
       "(use joint4_calibration_controller for payload)");
     return rclcpp_action::GoalResponse::REJECT;
   }
-  if (!gravity_identification::matches_preview(goal->mode, goal->pose_set_id, wide_preview_) ||
+  if (goal->max_effort_nm > gravity_identification::kIdentificationEffortLimits[0]) {
+    RCLCPP_WARN(get_logger(), "Rejecting StartGravityID: max_effort_nm exceeds 28 Nm");
+    return rclcpp_action::GoalResponse::REJECT;
+  }
+  if (!gravity_identification::matches_preview(
+      goal->mode, goal->pose_set_id, wide_preview_, goal->max_effort_nm) ||
     (goal->mode == MODE_URDF_90 &&
     (goal->max_velocity_rad_s < 0.001F || goal->max_velocity_rad_s > 0.15F)))
   {
-    RCLCPP_WARN(get_logger(), "Rejected mode, wide speed or range preview for mode=%u", goal->mode);
+    RCLCPP_WARN(get_logger(), "Rejected identification mode, effort, wide speed or range preview for mode=%u", goal->mode);
     return rclcpp_action::GoalResponse::REJECT;
   }
   for (float value : {goal->settle_time_s, goal->capture_window_s, goal->max_effort_nm,
       goal->max_velocity_rad_s, goal->command_timeout_ms})
   {
     if (!std::isfinite(value) || value < 0.0F) {return rclcpp_action::GoalResponse::REJECT;}
-  }
-  if (goal->max_effort_nm > gravity_identification::kIdentificationEffortLimits[0]) {
-    RCLCPP_WARN(get_logger(), "Rejecting StartGravityID: max_effort_nm exceeds 28 Nm");
-    return rclcpp_action::GoalResponse::REJECT;
   }
   if ((goal->joint_mask & ~gravity_identification::DEFAULT_JOINT_MASK) ||
     goal->capture_window_s > 60.0F || goal->settle_time_s > 60.0F)

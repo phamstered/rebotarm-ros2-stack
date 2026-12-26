@@ -250,3 +250,18 @@ TEST(GravityIdentificationPath, SharedEffortEnvelopeHonorsTaskConfigurationAndMi
   EXPECT_EQ(gi::effort_limit(1, 28.0, 17.0), 17.0);
   EXPECT_EQ(gi::bounded_effort(-14.0, 17.0), -14.0);
 }
+
+TEST(GravityIdentificationPath, ExtendedEffortIsOnlyForEmptyNormalPoseRequestsAboveTen)
+{
+  EXPECT_EQ(gi::MODE_EXTENDED_EFFORT, 3u);
+  for (float value : {0.0F, 10.0F, std::nextafter(28.0F, INFINITY), INFINITY, NAN}) {
+    EXPECT_FALSE(gi::matches_preview(3, {}, "", value));
+  }
+  for (float value : {std::nextafter(10.0F, INFINITY), 12.0F, 28.0F}) {
+    EXPECT_TRUE(gi::matches_preview(3, {}, "", value));
+    EXPECT_FALSE(gi::matches_preview(3, {""}, "", value));
+    EXPECT_FALSE(gi::matches_preview(3, {"URDF_90", "range"}, "range", value));
+    EXPECT_FALSE(gi::matches_preview(4, {}, "", value));
+  }
+  EXPECT_TRUE(gi::matches_preview(0, {}, "", 11.0F));
+}

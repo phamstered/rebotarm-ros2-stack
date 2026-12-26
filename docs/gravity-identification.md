@@ -27,7 +27,7 @@ ros2 launch microros_stm32h723_bridge gravity_identification.launch.py
 | Goal 字段 | 行为 |
 |---|---|
 | `joint_mask` | bit 0–5 对应 J1–J6。0 按 63 解释，超出六轴的位被拒绝。默认模型下全选会因 J1、J6 不可观测而在运动前失败。 |
-| `mode` / `pose_set_id` | 默认 0 使用常规姿态，拒绝含 `URDF_90` 的请求，其他命名姿态集会记录警告并沿用内置姿态。2 仅用于已确认的大行程。1 和未知模式均拒绝。 |
+| `mode` / `pose_set_id` | 默认 0 使用常规姿态，拒绝含 `URDF_90` 的请求，其他命名姿态集会记录警告并沿用内置姿态。2 仅用于已确认的大行程。3 使用常规姿态，要求空数组和超过 10 至 28 N·m 的任务上限。1 和未知模式均拒绝。 |
 | `settle_time_s` / `capture_window_s` | 两者上限各 60 秒。ROS 调用传 0 时分别使用 1.5 秒和 1 秒。采样窗必须容纳至少 5 帧独立反馈。 |
 | `max_effort_nm` / `max_velocity_rad_s` | 任务力矩上限可填至 28 N·m，0 表示使用默认 10 N·m。常规模式速度传 0 取 0.15 rad/s，大行程须显式指定 0.001 至 0.15 rad/s。 |
 | `lock_gripper` | true 用启动时原始夹爪反馈位置作为目标，缺少夹爪反馈时拒绝启动。false 时第七轴控制字段全零，V1 仍会使能七轴。 |
@@ -35,6 +35,8 @@ ros2 launch microros_stm32h723_bridge gravity_identification.launch.py
 | `write_yaml` / `output_yaml_path` / `hot_reload` | 可分别选择写文件和请求参数更新。默认输出路径为 Jetson 的 `~/.rebotarm/gravity_id_latest.yaml`。 |
 
 ### 两种行程共用的力矩上限
+
+**兼容旧版本。** Desk Bridge 提交常规行程且力矩上限大于 10 N·m 时，使用 `MODE_EXTENDED_EFFORT=3`、空的 `pose_set_id=[]` 和 `10 < max_effort_nm ≤ 28`。模式 3 的姿态、速度和准入检查沿用常规模式。旧节点会拒绝模式 3，避免接受请求后仍按 10 N·m 限幅。直接调用新节点时，模式 0 仍可指定高于 10 的有效值。跨版本使用较高上限时应明确指定模式 3，拒绝后请核对服务端版本。大行程始终使用模式 2。
 
 节点逐轴取任务 `max_effort_nm`、辨识节点参数 `effort_limits`、MIT 编码量程和固件允许前馈 `kMitEffortLimits` 的最小值。超出 28 N·m 的任务在接收时拒绝，已有的较低配置继续生效。下表为默认配置，单位均为 N·m。
 
@@ -133,6 +135,6 @@ ROS_DOMAIN_ID=204 ROS_LOCALHOST_ONLY=1 python3 \
   "$(ros2 pkg prefix --share rebotarm_gazebo)/urdf/rebotarm.urdf"
 ```
 
-默认测试还检查预览、速度、越界起点、超过 28 N·m 的请求和首段模型力矩超限时不发命令。命令末尾追加 `--wide` 可在同一模拟环境完成大行程的 12 个姿态，需额外约 6 分钟。
+默认测试还检查模式 3 的上下界和空姿态 ID 要求、预览、速度、越界起点、超过 28 N·m 的请求和首段模型力矩超限时不发命令。命令末尾追加 `--wide` 可在同一模拟环境完成大行程的 12 个姿态，需额外约 6 分钟。
 
 该测试未验证实机的障碍物、实际重力模型精度、驱动响应或急停装置。

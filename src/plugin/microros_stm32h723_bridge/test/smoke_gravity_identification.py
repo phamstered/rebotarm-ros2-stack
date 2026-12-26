@@ -88,8 +88,9 @@ def main(binary, model, option=''):
                 for i, (low, high) in enumerate(limits):
                     assert low <= msg.position[i] <= high
                     assert abs(msg.velocity[i]) <= 0.150001
-                    assert abs(msg.effort[i]) <= (24.3 if i < 3 else 6.3)
-                    peak[i] = max(peak[i], abs(msg.effort[i]))
+            for i in range(6):
+                assert abs(msg.effort[i]) <= (24.3 if i < 3 else 6.3)
+                peak[i] = max(peak[i], abs(msg.effort[i]))
             joint.position = list(map(float, msg.position))
             joint.velocity = list(map(float, msg.velocity))
             # Synthetic plant with known scale and offset, no actuator connections.
@@ -166,6 +167,12 @@ def main(binary, model, option=''):
         begin(30, 2, ['URDF_90', preview.replace('157000', '157001')], 0.15, accepted=False)
         begin(30, 2, ids, 0.151, accepted=False)
         begin(30, effort=28.01, accepted=False)
+        begin(30, 3, effort=0.0, accepted=False)
+        begin(30, 3, effort=10.0, accepted=False)
+        begin(30, 3, effort=28.01, accepted=False)
+        begin(30, 3, ids, effort=28.0, accepted=False)
+        begin(30, 3, ['custom'], effort=28.0, accepted=False)
+        begin(30, 4, effort=28.0, accepted=False)
         begin(30, 2, ids, 0.15, effort=28.01, accepted=False)
         assert 'effort limit' in finish(begin(30, effort=1.0)).message
         assert 'effort limit' in finish(begin(30, 2, ids, 0.15, effort=1.0)).message
@@ -176,16 +183,18 @@ def main(binary, model, option=''):
         settle()
         assert 'approach preflight failed: gravity effort limit on joint2' in finish(
             begin(30, 2, ids, 0.15, effort=0.0)).message
+        assert 'approach preflight failed: gravity effort limit on joint2' in finish(
+            begin(30, 3, effort=10.1)).message
         assert not modes
-        joint.position = [0.0] * 6 + [-0.3]
-        settle()
-        handle = begin(30, effort=28.0)
+        handle = begin(30, 3, effort=28.0)
         until(lambda: JointCommand.MODE_TRACK in modes)
+        assert 10.0 < peak[1] <= 24.3, peak
         cancel = handle.cancel_goal_async()
         until(cancel.done)
         assert not finish(handle).success
         assert modes[0] == modes[-1] == JointCommand.MODE_HOLD
 
+        joint.position = [0.0] * 6 + [-0.3]
         verify_stop()
         corrupt_capture = True
         assert 'motion detected' in finish(begin(30)).message
@@ -205,6 +214,7 @@ def main(binary, model, option=''):
         print(f'PASS: {len(modes)} mock commands, preflight, cancellation, 12 poses and atomic update')
         if option == '--wide':
             wide = True
+            peak = [0.0] * 6
             joint.position = high_load
             verify_stop()
             result = finish(begin(30, 2, ids, 0.15, effort=28.0))

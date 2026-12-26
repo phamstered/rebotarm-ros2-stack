@@ -418,6 +418,7 @@ def test_gravity_identification_action_contract():
     assert 'uint8 MODE_FULL_ARM_GRAVITY=0' in definition
     assert 'uint8 MODE_PAYLOAD_SUBMODE=1' in definition
     assert 'uint8 MODE_URDF_90=2' in definition
+    assert 'uint8 MODE_EXTENDED_EFFORT=3' in definition
     assert 'uint32 DEFAULT_JOINT_MASK=63' in definition
     assert 'uint8 PHASE_FAILED=10' in definition
     assert 'float32[] gravity_scales' in definition

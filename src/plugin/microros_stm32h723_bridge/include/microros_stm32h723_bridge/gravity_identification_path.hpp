@@ -42,11 +42,19 @@ inline std::string preview(const ArmRanges & ranges)
   return result;
 }
 
+// The configurable range is the MIT encoding range. The tighter firmware
+// feed-forward envelope always applies, including to a custom configuration.
+constexpr ArmValues kIdentificationEffortLimits{28.0, 28.0, 28.0, 10.0, 10.0, 10.0};
+
 inline bool matches_preview(
-  uint8_t mode, const std::vector<std::string> & ids, const std::string & expected)
+  uint8_t mode, const std::vector<std::string> & ids, const std::string & expected,
+  float max_effort_nm = 0.0F)
 {
   if (mode == MODE_FULL_ARM_GRAVITY) {
     return std::find(ids.begin(), ids.end(), "URDF_90") == ids.end();
+  }
+  if (mode == MODE_EXTENDED_EFFORT) {
+    return ids.empty() && max_effort_nm > 10.0F && max_effort_nm <= kIdentificationEffortLimits[0];
   }
   return mode == MODE_URDF_90 && !expected.empty() && ids.size() == 2 &&
          ids[0] == "URDF_90" && ids[1] == expected;
@@ -59,10 +67,6 @@ inline double inward(double value, float toward)
   return (toward > 0 ? rounded < value : rounded > value) ?
          std::nextafter(rounded, toward) : rounded;
 }
-
-// The configurable range is the MIT encoding range. The tighter firmware
-// feed-forward envelope always applies, including to a custom configuration.
-constexpr ArmValues kIdentificationEffortLimits{28.0, 28.0, 28.0, 10.0, 10.0, 10.0};
 
 inline double effort_limit(std::size_t axis, double configured, double requested)
 {
