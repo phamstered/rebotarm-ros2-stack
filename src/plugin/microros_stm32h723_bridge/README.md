@@ -16,7 +16,12 @@ exclusive `state_only:=true` setup with verified DISABLE feedback. The fit mask
 selects the reported coefficients only. All six arm joints move and V1 addresses
 the gripper as well. The supplied model and poses support J2–J5 (mask 30).
 The separate automatic friction sweep uses managed MIT trajectory control.
-Both retain their original travel by default. The optional wide paths require a
+The original `friction_sweep` API requires symmetric travel. For a confirmed
+small sweep, `friction_sweep_directional` verifies the direction against the
+measured start and URDF limits. It keeps the symmetric plan if both directions
+are available. With only one available direction, it moves 0.12 rad inward
+and back twice at each speed. The start and endpoints must stay at least
+0.01 rad from both limits. The optional wide paths require a
 separately confirmed preview of the middle 90% of URDF travel intersected with
 the existing limits. Gravity mode 2 checks the six-axis preview, measured
 approach and all 11 transitions against the loaded model. Its peak velocity

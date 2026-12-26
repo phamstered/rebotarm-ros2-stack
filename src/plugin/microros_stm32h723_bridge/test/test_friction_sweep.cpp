@@ -7,6 +7,8 @@
 #include "microros_stm32h723_bridge/friction_sweep.hpp"
 
 using microros_stm32h723_bridge::identification::friction_sweep;
+using microros_stm32h723_bridge::identification::friction_direction;
+using microros_stm32h723_bridge::identification::friction_sweep_directional;
 
 TEST(FrictionSweep, RejectsInvalidAndNearLimitSeeds)
 {
@@ -42,6 +44,97 @@ TEST(FrictionSweep, SymmetricPlateausWithBoundedRampsAndStationaryReturn)
     }
   }
   EXPECT_EQ(plateaus, (std::set<double>{-0.16, -0.08, 0.08, 0.16}));
+}
+
+TEST(FrictionSweep, ChoosesAvailableDirectionIncludingBothGuardBoundaries)
+{
+  EXPECT_EQ(REBOTARM_HAS_DIRECTIONAL_FRICTION, 1);
+  EXPECT_EQ(friction_direction(-0.01, -3.14, 0), -1);  // J2 and J3 HOME
+  EXPECT_EQ(friction_direction(-0.033761, -3.14, 0), -1);
+  EXPECT_EQ(friction_direction(-0.13, -3.14, 0), 0);
+  EXPECT_EQ(friction_direction(std::nextafter(-0.13, 0.0), -3.14, 0), -1);
+  EXPECT_EQ(friction_direction(0.01, 0, 3.14), 1);
+  EXPECT_EQ(friction_direction(0.13, 0, 3.14), 0);
+  EXPECT_EQ(friction_direction(std::nextafter(0.13, 0.0), 0, 3.14), 1);
+  EXPECT_EQ(friction_direction(0.01, 0, 0.14), 1);
+  EXPECT_EQ(friction_direction(-0.01, -0.14, 0), -1);
+}
+
+TEST(FrictionSweep, RejectsUnsafeStartsAndChangedOrUnknownDirection)
+{
+  for (double bad : {NAN, INFINITY, -INFINITY}) {
+    EXPECT_THROW(friction_direction(bad, -1, 1), std::invalid_argument);
+    EXPECT_THROW(friction_direction(0, bad, 1), std::invalid_argument);
+    EXPECT_THROW(friction_direction(0, -1, bad), std::invalid_argument);
+  }
+  EXPECT_THROW(friction_direction(0, 1, -1), std::invalid_argument);
+  EXPECT_THROW(friction_direction(0, 0, 0), std::invalid_argument);
+  EXPECT_THROW(friction_direction(0, -0.12, 0.12), std::invalid_argument);
+  EXPECT_THROW(friction_direction(std::nextafter(-0.01, 0.0), -3.14, 0), std::invalid_argument);
+  EXPECT_THROW(friction_direction(std::nextafter(0.01, 0.0), 0, 3.14), std::invalid_argument);
+  EXPECT_THROW(friction_sweep_directional(0.01, -3.14, 0, -1), std::invalid_argument);
+  EXPECT_THROW(friction_sweep_directional(0, -3.14, 0, -1), std::invalid_argument);
+  EXPECT_THROW(friction_sweep_directional(-0.01, -3.14, 0, 0), std::invalid_argument);
+  EXPECT_THROW(friction_sweep_directional(-0.01, -3.14, 0, 1), std::invalid_argument);
+  EXPECT_THROW(friction_sweep_directional(-0.5, -3.14, 0, -1), std::invalid_argument);
+  EXPECT_THROW(friction_sweep_directional(0.01, 0, 3.14, 2), std::invalid_argument);
+}
+
+TEST(FrictionSweep, OriginalApiNeverSelectsOneSidedMotionAndCenteredPlanIsUnchanged)
+{
+  EXPECT_THROW(friction_sweep(-0.01, -3.14, 0), std::invalid_argument);
+  const auto expected = friction_sweep(-0.5, -3.14, 0);
+  const auto path = friction_sweep_directional(-0.5, -3.14, 0, 0);
+  ASSERT_EQ(path.size(), expected.size());
+  for (std::size_t i = 0; i < path.size(); ++i) {
+    EXPECT_DOUBLE_EQ(path[i].time_s, expected[i].time_s);
+    EXPECT_DOUBLE_EQ(path[i].position, expected[i].position);
+    EXPECT_DOUBLE_EQ(path[i].velocity, expected[i].velocity);
+  }
+}
+
+TEST(FrictionSweep, OneSidedPassesPairBothSpeedsTwiceAndStopAtMeasuredStart)
+{
+  for (int direction : {-1, 1}) {
+    const double lower = direction < 0 ? -3.14 : 0;
+    const double upper = direction < 0 ? 0 : 3.14;
+    for (double distance : {0.01, 0.033761, 0.035287, 0.129}) {
+      const double start = direction * distance;
+      const auto path = friction_sweep_directional(start, lower, upper, direction);
+      ASSERT_EQ(path.size(), 33u);
+      EXPECT_DOUBLE_EQ(path.front().time_s, 0.5);
+      EXPECT_NEAR(path.back().time_s, 15.1, 1e-9);
+      for (std::size_t pass = 0; pass < 8; ++pass) {
+        const std::size_t i = pass * 4;
+        const bool outbound = pass % 2 == 0;
+        const double end = start + direction * 0.12;
+        const double speed = pass < 4 ? 0.08 : 0.16;
+        const double velocity = (outbound ? direction : -direction) * speed;
+        EXPECT_DOUBLE_EQ(path[i].position, outbound ? start : end);
+        EXPECT_DOUBLE_EQ(path[i].velocity, 0);
+        EXPECT_DOUBLE_EQ(path[i + 1].velocity, velocity);
+        EXPECT_DOUBLE_EQ(path[i + 2].velocity, velocity);
+        EXPECT_NEAR(path[i + 2].time_s - path[i + 1].time_s, 0.12 / speed - 0.4, 1e-9);
+        EXPECT_DOUBLE_EQ(path[i + 3].position, outbound ? end : start);
+        EXPECT_DOUBLE_EQ(path[i + 4].position, outbound ? end : start);
+        EXPECT_DOUBLE_EQ(path[i + 3].velocity, 0);
+        EXPECT_DOUBLE_EQ(path[i + 4].velocity, 0);
+        EXPECT_NEAR(path[i + 4].time_s - path[i + 3].time_s, 0.3, 1e-9);
+      }
+      for (std::size_t i = 1; i < path.size(); ++i) {
+        const auto & a = path[i - 1];
+        const auto & b = path[i];
+        const double dt = b.time_s - a.time_s;
+        ASSERT_GT(dt, 0);
+        EXPECT_GE(b.position, lower + 0.01);
+        EXPECT_LE(b.position, upper - 0.01);
+        EXPECT_LE(std::abs(b.velocity - a.velocity) / dt, 0.400001);
+        // Monotone constant-acceleration Hermite segments have no internal overshoot.
+        EXPECT_GE(a.velocity * b.velocity, 0);
+        EXPECT_NEAR(b.position - a.position, (a.velocity + b.velocity) * dt / 2, 1e-9);
+      }
+    }
+  }
 }
 
 using microros_stm32h723_bridge::identification::friction_sweep_wide;
