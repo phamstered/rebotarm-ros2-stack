@@ -16,6 +16,18 @@ exclusive `state_only:=true` setup with verified DISABLE feedback. The fit mask
 selects the reported coefficients only. All six arm joints move and V1 addresses
 the gripper as well. The supplied model and poses support J2–J5 (mask 30).
 The separate automatic friction sweep uses managed MIT trajectory control.
+Both retain their original travel by default. The optional wide paths require a
+separately confirmed preview of the middle 90% of URDF travel intersected with
+the existing limits. Gravity mode 2 checks the six-axis preview, measured
+approach and all 11 transitions against the loaded model. Its peak velocity
+must be between 0.001 and 0.15 rad/s. The header-only `friction_sweep_wide`
+checks one axis and returns to the measured seed after both speed passes.
+Neither path provides collision avoidance.
+Both gravity paths check modeled effort before arming and while moving.
+The task cap defaults to 10 Nm and accepts up to 28 Nm. Per-axis
+`effort_limits` default to the MIT encoding range (28/10 Nm). The final
+feed-forward always respects the lower of the task, configuration, encoding
+and firmware caps (24.3/6.3 Nm).
 
 The package also generates independent `JointCommandV2`, `MotorControlStatus`,
 and `MotorControl` interfaces for POS_VEL tasks. Managed trajectory sessions select

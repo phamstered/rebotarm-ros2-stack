@@ -13,7 +13,7 @@
 
 #include "microros_stm32h723_bridge/gravity_compensation.hpp"
 #include "microros_stm32h723_bridge/gravity_identification_constants.hpp"
-#include "microros_stm32h723_bridge/gravity_identification_fit.hpp"
+#include "microros_stm32h723_bridge/gravity_identification_path.hpp"
 #include "microros_stm32h723_bridge/action/gravity_identification.hpp"
 #include "microros_stm32h723_bridge/motor_mode_gate.hpp"
 #include "microros_stm32h723_bridge/msg/motor_control_status.hpp"
@@ -75,7 +75,8 @@ private:
   bool drive_ready_locked(MotorModeGate::Snapshot & snapshot, std::string & reason);
   bool exclusive_bus();
 
-  bool arm_session(const SessionGoal & goal, std::string & message);
+  bool arm_session(
+    const SessionGoal & goal, const gravity_identification::ArmValues & first, std::string & message);
   void disarm_session();
   void publish_hold_command();
   void publish_track_command(
@@ -91,6 +92,7 @@ private:
     uint16_t pose_count,
     std::string & message);
   bool settle_and_capture(
+    const gravity_identification::ArmValues & target,
     const SessionGoal & goal,
     const std::shared_ptr<GoalHandle> & goal_handle,
     uint16_t pose_index,
@@ -115,7 +117,12 @@ private:
   bool try_hot_reload(
     const gravity_identification::JointFitResult & fit, std::string & message);
   bool deactivate_competing_controllers(std::string & message);
-  std::vector<std::array<double, gravity_identification::kArmDof>> builtin_poses() const;
+  void check_model_effort(const std::vector<double> & effort, double maximum) const;
+  void check_segment(
+    const gravity_identification::ArmValues & start,
+    const gravity_identification::ArmValues & target, const SessionGoal & goal);
+  gravity_identification::ArmRanges wide_ranges_{};
+  std::string wide_preview_;
   std::array<double, gravity_identification::kArmDof> clamp_effort(
     const std::array<double, gravity_identification::kArmDof> & effort,
     double max_effort_nm) const;
@@ -159,6 +166,7 @@ private:
   std::array<double, gravity_identification::kArmDof> command_velocity_{};
   std::array<double, gravity_identification::kArmDof> command_effort_{};
   bool command_streaming_{false};
+  bool command_wide_{false};
   bool gripper_locked_{false};
   double gripper_hold_position_{0.0};
   uint32_t command_sequence_{0};
@@ -184,8 +192,7 @@ private:
   double minimum_model_span_nm_{0.15};
   double state_max_age_s_{0.25};
   double capture_drift_rad_{0.01};
-  std::array<double, gravity_identification::kArmDof> effort_limits_{
-    10.0, 10.0, 10.0, 6.0, 6.0, 6.0};
+  gravity_identification::ArmValues effort_limits_{gravity_identification::kIdentificationEffortLimits};
   std::array<double, gravity_identification::kArmDof> track_kp_{
     40.0, 40.0, 40.0, 15.0, 15.0, 15.0};
   std::array<double, gravity_identification::kArmDof> track_kd_{

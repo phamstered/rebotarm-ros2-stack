@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace microros_stm32h723_bridge
 {
@@ -25,6 +26,8 @@ public:
     const std::vector<double> & hardware_positions, std::vector<double> & result);
   std::vector<double> compute_point_mass_gravity_sensitivity(
     const std::vector<double> & hardware_positions, const std::string & frame_name);
+  // Query exactly the model used by compute(), in configured hardware order.
+  std::pair<double, double> revolute_limits(std::size_t index) const;
   bool initialized() const noexcept;
 
 private:

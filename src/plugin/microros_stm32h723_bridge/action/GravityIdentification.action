@@ -7,6 +7,8 @@
 # mode constants
 uint8 MODE_FULL_ARM_GRAVITY=0
 uint8 MODE_PAYLOAD_SUBMODE=1
+# Explicit opt-in. Requires pose_set_id=["URDF_90", six_axis_preview].
+uint8 MODE_URDF_90=2
 # joint_mask==0 means use DEFAULT_JOINT_MASK (0x3F = all 6 joints)
 uint32 DEFAULT_JOINT_MASK=63
 

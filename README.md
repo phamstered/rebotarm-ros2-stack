@@ -22,7 +22,7 @@ The [headless Runtime](docs/runtime.md) runs perception, task admission, motion 
 
 ## 重力与摩擦力辨识
 
-[自动重力辨识](docs/gravity-identification.md) 在独占命令通道时执行 12 个姿态。摩擦辨识使用受管 MIT 轨迹控制器执行单轴双速往返。桌面端可独立复算两类数据。参见[自动往返、参数应用与恢复](docs/identification-compensation.md)。摩擦补偿默认关闭，若要使用自动往返，需先更新控制栈，再在其 overlay 下重新编译 Debug Desk Bridge。
+[自动重力辨识](docs/gravity-identification.md) 在独占命令通道时执行 12 个姿态。摩擦辨识使用受管 MIT 轨迹控制器执行单轴双速往返。重力任务的力矩值默认 10 N·m，可设置至 28 N·m，输出仍受逐轴配置和 MIT 前馈上限约束。两种辨识默认使用常规行程，也可预览并单独确认 URDF 中间 90% 与各自软限位的交集。桌面端可独立复算两类数据。参见[自动往返、参数应用与恢复](docs/identification-compensation.md)。摩擦补偿默认关闭，若要使用自动往返，需先更新控制栈，再在其 overlay 下重新编译 Debug Desk Bridge。
 
 ## 双相机
 

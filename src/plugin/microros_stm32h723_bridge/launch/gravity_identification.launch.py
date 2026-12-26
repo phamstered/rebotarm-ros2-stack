@@ -3,6 +3,8 @@
 Use a supported arm, an available emergency stop and state_only:=true.
 Check verified DISABLE, seven MIT readbacks and exclusive command access.
 The supplied URDF and poses support joint_mask 30 (J2 through J5).
+Mode 0 keeps the original path. Mode 2 needs a separately confirmed wide
+preview matching the loaded model and a 0.001 to 0.15 rad/s peak speed.
 The fit mask does not restrict motion. V1 commands address all seven drives.
 Cancel requests HOLD. Verify physical stopping and arrange safe handover
 before the firmware watchdog expires. See docs/gravity-identification.md.

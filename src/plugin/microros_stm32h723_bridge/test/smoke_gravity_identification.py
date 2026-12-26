@@ -19,9 +19,11 @@ from microros_stm32h723_bridge.action import GravityIdentification
 from microros_stm32h723_bridge.msg import HardwareStatus, JointCommand, MotorControlStatus
 
 
-def main(binary, model):
-    if os.environ.get('ROS_DOMAIN_ID') != '204' or os.environ.get('ROS_LOCALHOST_ONLY') != '1':
-        raise RuntimeError('Use an isolated ROS_DOMAIN_ID=204 with ROS_LOCALHOST_ONLY=1')
+def main(binary, model, option=''):
+    if option not in ('', '--wide'):
+        raise ValueError('optional argument must be --wide')
+    if os.environ.get('ROS_DOMAIN_ID') not in ('187', '204') or os.environ.get('ROS_LOCALHOST_ONLY') != '1':
+        raise RuntimeError('Use isolated ROS_DOMAIN_ID=187 or 204 with ROS_LOCALHOST_ONLY=1')
     prefix = f'/test_gravity_{os.getpid()}'
     action = prefix + '/identify'
     node_name = prefix[1:]
@@ -58,6 +60,12 @@ def main(binary, model):
                                verified_joint_mask=127, control_modes=[1] * 7,
                                last_command_sequence=101, mode=3, owner_source_id=42)
     modes = []
+    preview = ('-1200000:1200000,-1600000:-157000,-1800000:-157000,'
+               '-1000000:1000000,-1000000:1000000,-1500000:1500000')
+    limits = [[int(bound) / 1e6 for bound in pair.split(':')] for pair in preview.split(',')]
+    wide = False
+    visited = {}
+    peak = [0.0] * 6
     add_motion = False
 
     def verify_stop():
@@ -76,6 +84,12 @@ def main(binary, model):
         drive.enabled_joint_mask = 127
         drive.disabled_verified = False
         if msg.mode == JointCommand.MODE_TRACK:
+            if wide:
+                for i, (low, high) in enumerate(limits):
+                    assert low <= msg.position[i] <= high
+                    assert abs(msg.velocity[i]) <= 0.150001
+                    assert abs(msg.effort[i]) <= (24.3 if i < 3 else 6.3)
+                    peak[i] = max(peak[i], abs(msg.effort[i]))
             joint.position = list(map(float, msg.position))
             joint.velocity = list(map(float, msg.velocity))
             # Synthetic plant with known scale and offset, no actuator connections.
@@ -105,23 +119,26 @@ def main(binary, model):
         end = time.monotonic() + 0.35
         until(lambda: time.monotonic() >= end)
 
-    def begin(mask):
-        goal = GravityIdentification.Goal(joint_mask=mask, max_velocity_rad_s=1.0,
+    def begin(mask, mode=0, ids=None, speed=1.0, effort=10.0, accepted=True):
+        goal = GravityIdentification.Goal(joint_mask=mask, mode=mode, pose_set_id=ids or [],
+                                          max_velocity_rad_s=speed, max_effort_nm=effort,
                                           capture_window_s=0.25, settle_time_s=0.1,
-                                          hot_reload=True, lock_gripper=True)
+                                          hot_reload=mode == 0, lock_gripper=True)
         def feedback(message):
             nonlocal add_motion
+            if wide and message.feedback.phase == GravityIdentification.Feedback.PHASE_CAPTURING:
+                visited[message.feedback.pose_index] = tuple(joint.position[:6])
             if corrupt_capture and message.feedback.phase == GravityIdentification.Feedback.PHASE_CAPTURING:
                 add_motion = True
         future = client.send_goal_async(goal, feedback_callback=feedback)
         until(future.done)
         handle = future.result()
-        assert handle.accepted
+        assert handle.accepted == accepted
         return handle
 
     def finish(handle):
         future = handle.get_result_async()
-        until(future.done, 35)
+        until(future.done, 460 if wide else 35)
         result = future.result().result
         print(result.message, flush=True)
         settle()
@@ -143,7 +160,26 @@ def main(binary, model):
         assert 'DISABLE' in finish(begin(30)).message
         assert not modes
         verify_stop()
-        handle = begin(30)
+        ids = ['URDF_90', preview]
+        begin(30, 0, ids, 0.15, accepted=False)
+        begin(30, 2, [], 0.15, accepted=False)
+        begin(30, 2, ['URDF_90', preview.replace('157000', '157001')], 0.15, accepted=False)
+        begin(30, 2, ids, 0.151, accepted=False)
+        begin(30, effort=28.01, accepted=False)
+        begin(30, 2, ids, 0.15, effort=28.01, accepted=False)
+        assert 'effort limit' in finish(begin(30, effort=1.0)).message
+        assert 'effort limit' in finish(begin(30, 2, ids, 0.15, effort=1.0)).message
+        assert 'outside' in finish(begin(30, 2, ids, 0.15)).message
+        # Inside the preview, but the measured approach takes >12 Nm on joint2.
+        high_load = [-1.19, -0.158, -1.799, -0.999, 0.999, 1.499, -0.3]
+        joint.position = high_load
+        settle()
+        assert 'approach preflight failed: gravity effort limit on joint2' in finish(
+            begin(30, 2, ids, 0.15, effort=0.0)).message
+        assert not modes
+        joint.position = [0.0] * 6 + [-0.3]
+        settle()
+        handle = begin(30, effort=28.0)
         until(lambda: JointCommand.MODE_TRACK in modes)
         cancel = handle.cancel_goal_async()
         until(cancel.done)
@@ -167,6 +203,20 @@ def main(binary, model):
         assert all(abs(v - 0.11) < 1e-4 for v in biases[1:5])
         assert list(node.get_parameter('expected_gravity_params').value) == [0.9] * 6 + [-0.03] * 6
         print(f'PASS: {len(modes)} mock commands, preflight, cancellation, 12 poses and atomic update')
+        if option == '--wide':
+            wide = True
+            joint.position = high_load
+            verify_stop()
+            result = finish(begin(30, 2, ids, 0.15, effort=28.0))
+            assert 10.0 < peak[1] <= 24.3, peak
+            assert result.success and modes[-1] == JointCommand.MODE_HOLD
+            assert len(visited) == 12
+            for i, (low, high) in enumerate(limits):
+                q = [pose[i] for pose in visited.values()]
+                assert abs(min(q) - low) < 1e-6 and abs(max(q) - high) < 1e-6, (i, q)
+            for i in (4, 5):
+                assert abs(visited[i][1] - limits[1][0]) < 1e-6
+            print(f'PASS: {len(modes)} total mock commands including 12 wide poses')
     finally:
         server.send_signal(signal.SIGINT)
         server.wait(timeout=5)
