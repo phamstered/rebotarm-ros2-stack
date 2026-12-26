@@ -8,6 +8,7 @@
 #include "microros_stm32h723_bridge/identification_range.hpp"
 
 #define REBOTARM_HAS_WIDE_IDENTIFICATION 1
+#define REBOTARM_HAS_DIRECTIONAL_FRICTION 1
 
 namespace microros_stm32h723_bridge
 {
@@ -23,30 +24,41 @@ struct SweepPoint
 
 namespace detail
 {
-inline std::vector<SweepPoint> sweep_between(double center, double low, double high)
+constexpr double friction_radius = 0.12;
+constexpr double friction_margin = 0.01;
+
+inline std::vector<SweepPoint> sweep_between(
+  double start_position, double first, double second, int rounds = 1)
 {
   constexpr double ramp = 0.4;
-  std::vector<SweepPoint> points{{0.5, center, 0.0}};
-  const auto move = [&](double target, double speed) {
+  std::vector<SweepPoint> points{{0.5, start_position, 0.0}};
+  const auto move = [&](double target, double speed, bool approach_or_return = false) {
       const double start = points.back().position;
       const double time = points.back().time_s;
       if (target == start) {return;}
-      // A short approach to the low end must not reverse the time order
-      // of the two ramp knots. Reduce just the approach/return speed.
-      const double velocity = std::copysign(
-        std::min(speed, std::abs(target - start) / (2.0 * ramp)), target - start);
+      // Slow short transitions only. A one-sided 0.12 rad measurement
+      // still has 0.35 s at 0.16 rad/s after both ramps.
+      if (approach_or_return) {
+        speed = std::min(speed, std::abs(target - start) / (2.0 * ramp));
+      }
+      const double velocity = std::copysign(speed, target - start);
       const double travel = (target - start) / velocity;
+      if (!std::isfinite(travel) || travel <= ramp) {
+        throw std::invalid_argument("摩擦辨识轨迹没有可用的匀速段");
+      }
       points.push_back({time + ramp, start + velocity * ramp / 2, velocity});
       points.push_back({time + travel, target - velocity * ramp / 2, velocity});
       points.push_back({time + travel + ramp, target, 0.0});
       points.push_back({time + travel + ramp + 0.3, target, 0.0});
     };
-  move(low, 0.08);
+  move(first, 0.08, true);
   for (double speed : {0.08, 0.16}) {
-    move(high, speed);
-    move(low, speed);
+    for (int i = 0; i < rounds; ++i) {
+      move(second, speed);
+      move(first, speed);
+    }
   }
-  move(center, 0.08);
+  move(start_position, 0.08, true);
   return points;
 }
 
@@ -58,14 +70,46 @@ inline std::vector<SweepPoint> sweep_between(double center, double low, double h
 // must still verify all six axes, the measured seed and the full spline.
 inline std::vector<SweepPoint> friction_sweep(double center, double lower, double upper)
 {
-  constexpr double radius = 0.12;
-  constexpr double margin = 0.01;
+  constexpr double radius = detail::friction_radius;
+  constexpr double margin = detail::friction_margin;
   if (!std::isfinite(center) || !std::isfinite(lower) || !std::isfinite(upper) ||
     center - radius < lower + margin || center + radius > upper - margin)
   {
     throw std::invalid_argument("摩擦辨识需距两侧限位各至少 0.13 rad");
   }
   return detail::sweep_between(center, center - radius, center + radius);
+}
+
+// 0 keeps the original symmetric path. Otherwise the sign is the first
+// direction of travel, with the measured start as one end of the sweep.
+inline int friction_direction(double start, double lower, double upper)
+{
+  const Range allowed{lower + detail::friction_margin, upper - detail::friction_margin};
+  if (!std::isfinite(start) || !std::isfinite(lower) || !std::isfinite(upper) ||
+    allowed.lower <= lower || allowed.upper >= upper || !allowed.contains(start))
+  {
+    throw std::invalid_argument("摩擦辨识需要有效限位，实测起点须距两侧限位各至少 0.01 rad");
+  }
+  const bool negative = allowed.contains(start - detail::friction_radius);
+  const bool positive = allowed.contains(start + detail::friction_radius);
+  if (!negative && !positive) {
+    throw std::invalid_argument("摩擦辨识需要至少一个方向可移动 0.12 rad 并留出 0.01 rad 余量");
+  }
+  return negative && positive ? 0 : (negative ? -1 : 1);
+}
+
+inline std::vector<SweepPoint> friction_sweep_directional(
+  double start, double lower, double upper, int direction)
+{
+  if (direction != friction_direction(start, lower, upper)) {
+    throw std::invalid_argument("摩擦辨识方向与当前起点不符，请重新预览并确认");
+  }
+  if (direction == 0) {
+    return friction_sweep(start, lower, upper);
+  }
+  // A one-sided pass is half as long. Repeat both speeds twice, always
+  // turning at the start so no extra approach or return segment is needed.
+  return detail::sweep_between(start, start, start + direction * detail::friction_radius, 2);
 }
 
 inline std::vector<SweepPoint> friction_sweep_wide(
