@@ -69,7 +69,7 @@ ros2_control 控制器层（controller_manager）
 
 `stm32h723_arm.launch.py` 用 launch 参数组合位置控制器与重力/标定。两个只读转发节点保留 `stm32_state_republisher.py` 进程入口及各自的反馈时钟。`_stm32_feedback` 扩展通过 rclcpp 单线程执行器收发消息，复用关节排序和输出缓冲区，逐帧由 Python `FeedbackClock` 判定源时间。动态 TF 不直接订阅 `/stm32/joint_states`：`robot_feedback_republisher` 先做时间戳准入，再发布未降频的 `/robot_feedback/joint_states`，以及按单调时钟限到 **20 Hz** 的 `/robot_feedback/tf_joint_states`。`robot_state_publisher` 把 `/joint_states` 重映射到后者，并设置 `ignore_timestamp=true`（只绕过 RSP 自己的旧 epoch 节流，不绕过 republisher 的准入）。ros2_control 的 `/joint_states` 在硬件 unconfigured 时可能停在最后一次位置，不能用于相机点云的实时 TF。准入规则与 `~/time_sync_status` 见 [数据采集质量](./data-collection)。
 
-[重力辨识](./gravity-identification)由独占命令通道的 ROS Action 驱动，逐姿态核对实测值。[自动摩擦辨识](./identification-compensation)使用插件安装的轨迹生成库，由 Desk Bridge 根据实测起点生成单轴轨迹并经当前受管 MIT JTC 下发。桌面端从带源时间的 JointState 进行正反向配对。参数应用通过控制器的原子参数服务及回读完成，STM32 协议保持不变。
+[重力辨识](./gravity-identification)由独占命令通道的 ROS Action 驱动，逐姿态核对实测值。[自动摩擦辨识](./identification-compensation)使用插件安装的轨迹生成库，由 Desk Bridge 根据实测起点生成单轴轨迹并经当前受管 MIT JTC 下发。两条路径均可选大行程。重力节点按已加载的六轴 URDF、摩擦轨迹库按测试轴限位，分别重算有效范围并核对已确认的预览。桌面端从带源时间的 JointState 进行正反向配对。参数应用通过控制器的原子参数服务及回读完成，STM32 协议保持不变。
 
 硬件 `write()` 转发当轮控制器力矩并按协议槽位限幅，无轨迹积分补偿。常规重力前馈来自 `gravity_compensation_controller`，标定由独立的互斥控制器计算。显式 MIT HOLD 仍可逐帧更新重力，见 [控制器](./controllers#mit-前馈力矩与主动-hold)。
 

@@ -3,6 +3,7 @@
 
 #include "gtest/gtest.h"
 #include "microros_stm32h723_bridge/gravity_identification_fit.hpp"
+#include "microros_stm32h723_bridge/gravity_identification_path.hpp"
 
 using microros_stm32h723_bridge::gravity_identification::DEFAULT_JOINT_MASK;
 using microros_stm32h723_bridge::gravity_identification::fit_per_joint;
@@ -140,4 +141,127 @@ TEST(GravityIdentificationFit, RejectsOldFutureAndMovingFeedback)
   v[5] = 0.0;
   p[0] = -0.02;
   EXPECT_FALSE(stationary(p, {}, v, 0.02, 0.01));
+}
+
+namespace gi = microros_stm32h723_bridge::gravity_identification;
+constexpr gi::ArmRanges kModel{{
+    {-2.8, 2.8}, {-3.14, 0}, {-3.14, 0}, {-1.87, 1.57}, {-1.57, 1.57}, {-3.14, 3.14}}};
+
+TEST(GravityIdentificationPath, PreviewRequiresExactModeMarkerAndOrderedIntersections)
+{
+  const auto token = gi::preview(gi::wide_ranges(kModel));
+  EXPECT_EQ(token, "-1200000:1200000,-1600000:-157000,-1800000:-157000,"
+    "-1000000:1000000,-1000000:1000000,-1500000:1500000");
+  EXPECT_TRUE(gi::matches_preview(2, {"URDF_90", token}, token));
+  EXPECT_FALSE(gi::matches_preview(2, {}, token));
+  EXPECT_FALSE(gi::matches_preview(2, {"URDF_90", token, "extra"}, token));
+  EXPECT_FALSE(gi::matches_preview(2, {"URDF_90", token + " "}, token));
+  EXPECT_FALSE(gi::matches_preview(2, {"URDF_90", ""}, ""));
+  EXPECT_FALSE(gi::matches_preview(2, {token, "URDF_90"}, token));
+  EXPECT_FALSE(gi::matches_preview(0, {"URDF_90", token}, token));
+  EXPECT_TRUE(gi::matches_preview(0, {}, token));
+  EXPECT_FALSE(gi::matches_preview(1, {"URDF_90", token}, token));
+  EXPECT_FALSE(gi::matches_preview(3, {"URDF_90", token}, token));
+  auto changed = kModel;
+  changed[0] = {-0.8, 0.9};
+  EXPECT_FALSE(gi::matches_preview(2, {"URDF_90", token}, gi::preview(gi::wide_ranges(changed))));
+  changed[0] = {1.5, 1.7};
+  EXPECT_THROW(gi::wide_ranges(changed), std::invalid_argument);
+  changed[0] = {-1, NAN};
+  EXPECT_THROW(gi::wide_ranges(changed), std::invalid_argument);
+}
+
+TEST(GravityIdentificationPath, EndpointCoverageFloatEncodingAndUnchangedNormalDirection)
+{
+  const auto ranges = gi::wide_ranges(kModel);
+  const gi::ArmValues centers{0, -0.70, -0.80, 0, 0, 0};
+  const gi::ArmValues amplitudes{0.45, 0.40, 0.45, 0.30, 0.25, 0.35};
+  const auto normal = gi::gravity_poses(centers, amplitudes, nullptr);
+  const auto wide = gi::gravity_poses(centers, amplitudes, &ranges);
+  ASSERT_EQ(normal.size(), 12u);
+  ASSERT_EQ(wide.size(), 12u);
+  EXPECT_DOUBLE_EQ(normal[4][1], -0.30);
+  EXPECT_DOUBLE_EQ(normal[5][1], -0.30);
+  EXPECT_NEAR(wide[4][1], -1.6, 1e-6);
+  EXPECT_NEAR(wide[5][1], -1.6, 1e-6);
+  for (std::size_t j = 0; j < gi::kArmDof; ++j) {
+    bool hit_low = false, hit_high = false;
+    for (const auto & pose : wide) {
+      EXPECT_TRUE(ranges[j].contains(static_cast<float>(pose[j])));
+      hit_low |= std::abs(ranges[j].lower - pose[j]) < 1e-6;
+      hit_high |= std::abs(ranges[j].upper - pose[j]) < 1e-6;
+    }
+    EXPECT_TRUE(hit_low);
+    EXPECT_TRUE(hit_high);
+  }
+}
+
+TEST(GravityIdentificationPath, ChecksApproachAndInteriorPeaksAndUsesSmoothBoundedSpeed)
+{
+  const auto ranges = gi::wide_ranges(kModel);
+  const auto poses = gi::gravity_poses({}, {}, &ranges);
+  EXPECT_THROW(gi::preflight_segment({}, poses.front(), &ranges,
+    [](const gi::ArmValues &) {}), std::invalid_argument);  // J2/J3 zero is outside the preview.
+  const auto reject_middle = [](const gi::ArmValues & q) {
+      if (std::abs(q[0]) < 0.01) {throw std::runtime_error("interior peak");}
+    };
+  gi::ArmValues seed{-.1, -.7, -.8, 0, 0, 0};
+  EXPECT_THROW(gi::preflight_segment(seed, poses.front(), &ranges, reject_middle), std::runtime_error);
+  EXPECT_THROW(gi::preflight_segment(poses[0], poses[1], &ranges, reject_middle), std::runtime_error);
+  EXPECT_DOUBLE_EQ(gi::smooth_rate(0.0), 0.0);
+  EXPECT_DOUBLE_EQ(gi::smooth_rate(1.0), 0.0);
+  EXPECT_DOUBLE_EQ(gi::smooth_rate(0.5), 1.5);
+  for (const auto & target : poses) {
+    const double delta = gi::largest_delta(seed, target);
+    const double duration = std::max(1.0, 1.5 * delta / 0.15);
+    for (int k = 0; k <= 1000; ++k) {
+      const double t = k * 0.001;
+      EXPECT_LE(gi::smooth_fraction(t), 1.0);
+      EXPECT_GE(gi::smooth_fraction(t), 0.0);
+      EXPECT_LE(gi::smooth_rate(t) * delta / duration, 0.15 + 1e-12);
+    }
+    seed = target;
+  }
+}
+
+TEST(GravityIdentificationPath, SharedEffortEnvelopeHonorsTaskConfigurationAndMitOnWire)
+{
+  for (std::size_t j = 0; j < gi::kArmDof; ++j) {
+    const double encoding = j < 3 ? 28.0 : 10.0;
+    const double firmware = j < 3 ? 24.3 : 6.3;
+    EXPECT_EQ(gi::kIdentificationEffortLimits[j], encoding);
+    EXPECT_EQ(gi::effort_limit(j, encoding, 28.0), firmware);
+    EXPECT_EQ(gi::effort_limit(j, 100.0, 28.0), firmware);
+    EXPECT_EQ(gi::effort_limit(j, encoding, 10.0), j < 3 ? 10.0 : 6.3);
+    EXPECT_EQ(gi::effort_limit(j, 4.75, 28.0), 4.75);
+    EXPECT_EQ(gi::effort_limit(j, encoding, 2.5), 2.5);
+    EXPECT_EQ(gi::effort_limit(j, 0.0, 28.0), 0.0);
+    for (double limit : {0.0, 1.1, firmware}) {
+      for (double value : {-100.0, -limit, limit, 100.0}) {
+        const float encoded = gi::bounded_effort(value, limit);
+        EXPECT_LE(std::abs(encoded), limit);
+        EXPECT_NEAR(encoded, std::copysign(limit, value), 2e-6);
+      }
+    }
+    const auto range = gi::wide_ranges(kModel)[j];
+    EXPECT_TRUE(range.contains(gi::wire_position(range.lower, range)));
+    EXPECT_TRUE(range.contains(gi::wire_position(range.upper, range)));
+  }
+  EXPECT_EQ(gi::effort_limit(1, 28.0, 17.0), 17.0);
+  EXPECT_EQ(gi::bounded_effort(-14.0, 17.0), -14.0);
+}
+
+TEST(GravityIdentificationPath, ExtendedEffortIsOnlyForEmptyNormalPoseRequestsAboveTen)
+{
+  EXPECT_EQ(gi::MODE_EXTENDED_EFFORT, 3u);
+  for (float value : {0.0F, 10.0F, std::nextafter(28.0F, INFINITY), INFINITY, NAN}) {
+    EXPECT_FALSE(gi::matches_preview(3, {}, "", value));
+  }
+  for (float value : {std::nextafter(10.0F, INFINITY), 12.0F, 28.0F}) {
+    EXPECT_TRUE(gi::matches_preview(3, {}, "", value));
+    EXPECT_FALSE(gi::matches_preview(3, {""}, "", value));
+    EXPECT_FALSE(gi::matches_preview(3, {"URDF_90", "range"}, "range", value));
+    EXPECT_FALSE(gi::matches_preview(4, {}, "", value));
+  }
+  EXPECT_TRUE(gi::matches_preview(0, {}, "", 11.0F));
 }

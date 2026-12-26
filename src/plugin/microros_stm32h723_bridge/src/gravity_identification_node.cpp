@@ -32,6 +32,7 @@ using gravity_identification::joint_active;
 using gravity_identification::fit_per_joint;
 
 using gravity_identification::ArmValues;
+using gravity_identification::MODE_URDF_90;
 using gravity_identification::fresh_stamp;
 
 int64_t stamp_ns(const std_msgs::msg::Header & header)
@@ -108,7 +109,7 @@ GravityIdentificationNode::GravityIdentificationNode(const rclcpp::NodeOptions &
   }
 
   auto effort_limits = declare_parameter<std::vector<double>>(
-    "effort_limits", {10.0, 10.0, 10.0, 6.0, 6.0, 6.0});
+    "effort_limits", std::vector<double>(effort_limits_.begin(), effort_limits_.end()));
   auto track_kp = declare_parameter<std::vector<double>>(
     "track_kp", {40.0, 40.0, 40.0, 15.0, 15.0, 15.0});
   auto track_kd = declare_parameter<std::vector<double>>(
@@ -161,6 +162,17 @@ GravityIdentificationNode::GravityIdentificationNode(const rclcpp::NodeOptions &
       ament_index_cpp::get_package_share_directory("rebotarm_gazebo") + "/urdf/rebotarm.urdf";
   }
   gravity_.initialize(model_urdf_path_, joint_names_);
+  try {
+    gravity_identification::ArmRanges urdf;
+    for (std::size_t j = 0; j < kArmDof; ++j) {
+      const auto limits = gravity_.revolute_limits(j);
+      urdf[j] = {limits.first, limits.second};
+    }
+    wide_ranges_ = gravity_identification::wide_ranges(urdf);
+    wide_preview_ = gravity_identification::preview(wide_ranges_);
+  } catch (const std::exception & error) {
+    RCLCPP_WARN(get_logger(), "Wide gravity mode unavailable: %s", error.what());
+  }
 
   const auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort();
   command_publisher_ = create_publisher<msg::JointCommand>(command_topic_, qos);
@@ -207,8 +219,16 @@ rclcpp_action::GoalResponse GravityIdentificationNode::handle_goal(
       "(use joint4_calibration_controller for payload)");
     return rclcpp_action::GoalResponse::REJECT;
   }
-  if (goal->mode != GravityIdentification::Goal::MODE_FULL_ARM_GRAVITY) {
-    RCLCPP_WARN(get_logger(), "Rejecting unknown mode=%u", goal->mode);
+  if (goal->max_effort_nm > gravity_identification::kIdentificationEffortLimits[0]) {
+    RCLCPP_WARN(get_logger(), "Rejecting StartGravityID: max_effort_nm exceeds 28 Nm");
+    return rclcpp_action::GoalResponse::REJECT;
+  }
+  if (!gravity_identification::matches_preview(
+      goal->mode, goal->pose_set_id, wide_preview_, goal->max_effort_nm) ||
+    (goal->mode == MODE_URDF_90 &&
+    (goal->max_velocity_rad_s < 0.001F || goal->max_velocity_rad_s > 0.15F)))
+  {
+    RCLCPP_WARN(get_logger(), "Rejected identification mode, effort, wide speed or range preview for mode=%u", goal->mode);
     return rclcpp_action::GoalResponse::REJECT;
   }
   for (float value : {goal->settle_time_s, goal->capture_window_s, goal->max_effort_nm,
@@ -279,6 +299,9 @@ void GravityIdentificationNode::execute(const std::shared_ptr<GoalHandle> goal_h
   goal.max_effort_nm = goal_msg->max_effort_nm > 0.0F ? goal_msg->max_effort_nm : 10.0;
   goal.max_velocity_rad_s =
     goal_msg->max_velocity_rad_s > 0.0F ? goal_msg->max_velocity_rad_s : 0.15;
+  if (goal.mode == MODE_URDF_90) {
+    goal.max_velocity_rad_s = std::min(0.15, goal.max_velocity_rad_s);
+  }
   goal.command_timeout_ms =
     goal_msg->command_timeout_ms > 0.0F ? goal_msg->command_timeout_ms : 100.0;
   goal.lock_gripper = goal_msg->lock_gripper;
@@ -309,7 +332,7 @@ void GravityIdentificationNode::execute(const std::shared_ptr<GoalHandle> goal_h
       session_active_.store(false);
     };
 
-  if (!goal_msg->pose_set_id.empty()) {
+  if (goal.mode != MODE_URDF_90 && !goal_msg->pose_set_id.empty()) {
     // v1 only ships the builtin set; named sets are accepted as a soft ignore with warning.
     RCLCPP_WARN(
       get_logger(),
@@ -321,9 +344,14 @@ void GravityIdentificationNode::execute(const std::shared_ptr<GoalHandle> goal_h
   std::string message;
   // Check observability on the actual URDF before taking control. In particular,
   // a vertical base axis cannot provide a gravity scale, even with a full sweep.
-  const auto poses = builtin_poses();
+  std::vector<ArmValues> poses;
   std::vector<std::vector<double>> predicted(kArmDof);
   try {
+    poses = gravity_identification::gravity_poses(
+      pose_centers_, pose_amplitudes_, goal.mode == MODE_URDF_90 ? &wide_ranges_ : nullptr);
+    for (std::size_t i = 1; i < poses.size(); ++i) {
+      check_segment(poses[i - 1], poses[i], goal);
+    }
     for (const auto & pose : poses) {
       const auto torque = gravity_.compute(std::vector<double>(pose.begin(), pose.end()));
       for (std::size_t j = 0; j < kArmDof; ++j) {predicted[j].push_back(torque[j]);}
@@ -338,7 +366,7 @@ void GravityIdentificationNode::execute(const std::shared_ptr<GoalHandle> goal_h
     fail(preflight.message + "; select only observable axes, no motion started");
     return;
   }
-  if (!arm_session(goal, message)) {
+  if (!arm_session(goal, poses.front(), message)) {
     {
       std::lock_guard<std::mutex> lock(status_mutex_);
       armed = drive_boot_ != 0;
@@ -364,7 +392,7 @@ void GravityIdentificationNode::execute(const std::shared_ptr<GoalHandle> goal_h
       return;
     }
     PoseSample sample;
-    if (!settle_and_capture(goal, goal_handle, pose_index, pose_count, sample, message)) {
+    if (!settle_and_capture(poses[pose_index], goal, goal_handle, pose_index, pose_count, sample, message)) {
       fail(message);
       return;
     }
@@ -621,7 +649,9 @@ void GravityIdentificationNode::command_timer_callback()
   }
   const bool is_hold = command_mode_ == msg::JointCommand::MODE_HOLD;
   for (std::size_t i = 0; i < kArmDof; ++i) {
-    command.position[i] = static_cast<float>(command_position_[i]);
+    command.position[i] = command_wide_ ?
+      gravity_identification::wire_position(command_position_[i], wide_ranges_[i]) :
+      static_cast<float>(command_position_[i]);
     command.velocity[i] = static_cast<float>(command_velocity_[i]);
     command.kp[i] = static_cast<float>(is_hold ? hold_kp_[i] : track_kp_[i]);
     command.kd[i] = static_cast<float>(is_hold ? hold_kd_[i] : track_kd_[i]);
@@ -638,7 +668,8 @@ void GravityIdentificationNode::command_timer_callback()
   command_publisher_->publish(command);
 }
 
-bool GravityIdentificationNode::arm_session(const SessionGoal & goal, std::string & message)
+bool GravityIdentificationNode::arm_session(
+  const SessionGoal & goal, const ArmValues & first, std::string & message)
 {
   if (require_exclusive_bus_ && !exclusive_bus()) {
     message = "another command publisher is present; use state_only:=true";
@@ -653,6 +684,12 @@ bool GravityIdentificationNode::arm_session(const SessionGoal & goal, std::strin
     (goal.lock_gripper && !std::isfinite(gripper)))
   {
     message = "fresh stationary JointState required including the gripper when locked";
+    return false;
+  }
+  try {
+    check_segment(position, first, goal);
+  } catch (const std::exception & error) {
+    message = std::string("approach preflight failed: ") + error.what();
     return false;
   }
   {
@@ -678,6 +715,7 @@ bool GravityIdentificationNode::arm_session(const SessionGoal & goal, std::strin
     command_mode_ = msg::JointCommand::MODE_HOLD;
     gripper_locked_ = goal.lock_gripper;
     gripper_hold_position_ = gripper_locked_ ? gripper : 0.0;
+    command_wide_ = goal.mode == MODE_URDF_90;
     command_streaming_ = true;
   }
   // Never advance to TRACK until fresh feedback has acknowledged this session.
@@ -768,11 +806,17 @@ bool GravityIdentificationNode::move_to_pose(
     return false;
   }
 
-  double max_delta = 0.0;
-  for (std::size_t j = 0; j < kArmDof; ++j) {
-    max_delta = std::max(max_delta, std::abs(target[j] - start[j]));
+  const bool wide = goal.mode == MODE_URDF_90;
+  try {
+    check_segment(start, target, goal);
+  } catch (const std::exception & error) {
+    message = std::string("segment preflight failed: ") + error.what();
+    return false;
   }
-  const double duration = std::max(1.0, max_delta / std::max(goal.max_velocity_rad_s, 1e-3));
+  const double max_delta = gravity_identification::largest_delta(start, target);
+  // For the wide path the cubic peaks at 1.5 times the average speed.
+  const double duration = std::max(1.0, wide ? 1.5 * max_delta / goal.max_velocity_rad_s :
+    max_delta / std::max(goal.max_velocity_rad_s, 1e-3));
   const auto start_time = std::chrono::steady_clock::now();
 
   while (true) {
@@ -787,19 +831,27 @@ bool GravityIdentificationNode::move_to_pose(
     }
     const double elapsed = std::chrono::duration<double>(
       std::chrono::steady_clock::now() - start_time).count();
-    const double alpha = std::clamp(elapsed / duration, 0.0, 1.0);
+    if (wide && !gravity_identification::inside(current, wide_ranges_)) {
+      message = "measured position outside wide range during motion";
+      return false;
+    }
+    const double progress = std::clamp(elapsed / duration, 0.0, 1.0);
+    const double alpha = wide ? gravity_identification::smooth_fraction(progress) : progress;
+    const double rate = wide ? gravity_identification::smooth_rate(progress) : 1.0;
     std::array<double, kArmDof> command_position{};
     std::array<double, kArmDof> command_velocity{};
     for (std::size_t j = 0; j < kArmDof; ++j) {
-      command_position[j] = start[j] + alpha * (target[j] - start[j]);
+      command_position[j] = wide && progress >= 1.0 ?
+        target[j] : start[j] + alpha * (target[j] - start[j]);
       command_velocity[j] = alpha >= 1.0 ? 0.0 :
-        clamp_abs((target[j] - start[j]) / duration, goal.max_velocity_rad_s);
+        clamp_abs(rate * (target[j] - start[j]) / duration, goal.max_velocity_rad_s);
     }
 
     std::vector<double> model;
     try {
       model = gravity_.compute(
         std::vector<double>(command_position.begin(), command_position.end()));
+      check_model_effort(model, goal.max_effort_nm);
     } catch (const std::exception & error) {
       message = std::string("gravity model failed: ") + error.what();
       return false;
@@ -809,12 +861,6 @@ bool GravityIdentificationNode::move_to_pose(
       model_effort[j] = model[j];
     }
     const auto limited = clamp_effort(model_effort, goal.max_effort_nm);
-    for (std::size_t j = 0; j < kArmDof; ++j) {
-      if (!std::isfinite(limited[j]) || std::abs(limited[j]) > 10.0 + 1e-6) {
-        message = "effort cap |tau|>10 Nm on joint" + std::to_string(j + 1);
-        return false;
-      }
-    }
     publish_track_command(command_position, command_velocity, limited, goal.lock_gripper);
     publish_feedback(
       goal_handle, GravityIdentification::Feedback::PHASE_MOVING, pose_index, pose_count,
@@ -839,6 +885,7 @@ bool GravityIdentificationNode::move_to_pose(
 }
 
 bool GravityIdentificationNode::settle_and_capture(
+  const ArmValues & target,
   const SessionGoal & goal,
   const std::shared_ptr<GoalHandle> & goal_handle,
   uint16_t pose_index,
@@ -878,6 +925,10 @@ bool GravityIdentificationNode::settle_and_capture(
       message = "lost joint state during settle or capture";
       return false;
     }
+    if (goal.mode == MODE_URDF_90 && !gravity_identification::inside(reading.position, wide_ranges_)) {
+      message = "measured position outside wide range during static capture";
+      return false;
+    }
     if (stamp == last_stamp) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
       continue;
@@ -894,6 +945,7 @@ bool GravityIdentificationNode::settle_and_capture(
     try {
       const auto model = gravity_.compute(
         std::vector<double>(reading.position.begin(), reading.position.end()));
+      check_model_effort(model, goal.max_effort_nm);
       for (std::size_t j = 0; j < kArmDof; ++j) {
         if (!std::isfinite(model[j])) {throw std::runtime_error("nonfinite model torque");}
         reading.model_effort[j] = model[j];
@@ -902,8 +954,11 @@ bool GravityIdentificationNode::settle_and_capture(
       message = std::string("gravity model failed: ") + error.what();
       return false;
     }
+    // The timer may not have sent the last interpolation point yet. Keep
+    // the wide target through settling, but fit the measured position.
     publish_track_command(
-      reading.position, {}, clamp_effort(reading.model_effort, goal.max_effort_nm), goal.lock_gripper);
+      goal.mode == MODE_URDF_90 ? target : reading.position, {},
+      clamp_effort(reading.model_effort, goal.max_effort_nm), goal.lock_gripper);
     if (!still) {
       quiet_since = {};
     } else if (quiet_since == Clock::time_point{}) {
@@ -1004,6 +1059,10 @@ bool GravityIdentificationNode::write_yaml_file(
   out << "identified_at: \"" << iso8601_now_local() << "\"\n";
   out << "source_action: StartGravityID\n";
   out << "mode: full_arm_gravity\n";
+  if (goal.mode == MODE_URDF_90) {
+    out << "pose_set: URDF_90\n";
+    out << "range_preview: \"" << wide_preview_ << "\"\n";
+  }
   out << "joint_mask: " << goal.joint_mask << "\n";
   out << "joints: [joint1, joint2, joint3, joint4, joint5, joint6]\n";
   out << "gravity_scales: [";
@@ -1177,38 +1236,27 @@ bool GravityIdentificationNode::deactivate_competing_controllers(std::string & m
   return true;
 }
 
-std::vector<std::array<double, kArmDof>> GravityIdentificationNode::builtin_poses() const
+void GravityIdentificationNode::check_model_effort(
+  const std::vector<double> & effort, double maximum) const
 {
-  // 12 conservative poses; proximal (DM4340P) vs distal (DM4310) use different amplitudes.
-  const auto & a = pose_amplitudes_;
-  const auto & c = pose_centers_;
-  const std::vector<std::array<double, kArmDof>> signs = {
-    {+1, +1, +1, +1, +1, +1},
-    {-1, +1, +1, -1, +1, -1},
-    {+1, -1, +1, +1, -1, +1},
-    {-1, -1, +1, -1, -1, -1},
-    {+1, +1, -1, +1, +1, -1},
-    {-1, +1, -1, -1, +1, +1},
-    {+1, -1, -1, +1, -1, -1},
-    {-1, -1, -1, -1, -1, +1},
-    {+1, +0, +1, -1, +0, +1},
-    {-1, +0, -1, +1, +0, -1},
-    {+0, +1, +0, +1, -1, +0},
-    {+0, -1, +0, -1, +1, +0},
-  };
-  std::vector<std::array<double, kArmDof>> poses;
-  poses.reserve(signs.size());
-  // Soft joint limits (inside URDF hard limits).
-  const std::array<double, kArmDof> lower = {-1.2, -1.6, -1.8, -1.0, -1.0, -1.5};
-  const std::array<double, kArmDof> upper = {1.2, -0.15, -0.15, 1.0, 1.0, 1.5};
-  for (const auto & sign : signs) {
-    std::array<double, kArmDof> pose{};
-    for (std::size_t j = 0; j < kArmDof; ++j) {
-      pose[j] = std::clamp(c[j] + sign[j] * a[j], lower[j], upper[j]);
+  for (std::size_t j = 0; j < kArmDof; ++j) {
+    const double limit = gravity_identification::effort_limit(j, effort_limits_[j], maximum);
+    if (!std::isfinite(effort.at(j)) || std::abs(effort[j]) > limit) {
+      throw std::runtime_error("gravity effort limit on joint" + std::to_string(j + 1) +
+        ": model " + std::to_string(effort[j]) + " Nm, limit " + std::to_string(limit) + " Nm");
     }
-    poses.push_back(pose);
   }
-  return poses;
+}
+
+void GravityIdentificationNode::check_segment(
+  const ArmValues & start, const ArmValues & target, const SessionGoal & goal)
+{
+  gravity_identification::preflight_segment(
+    start, target, goal.mode == MODE_URDF_90 ? &wide_ranges_ : nullptr,
+    [this, &goal](const ArmValues & q) {
+      if (abort_requested_.load()) {throw std::runtime_error(abort_reason());}
+      check_model_effort(gravity_.compute(std::vector<double>(q.begin(), q.end())), goal.max_effort_nm);
+    });
 }
 
 std::array<double, kArmDof> GravityIdentificationNode::clamp_effort(
@@ -1216,9 +1264,8 @@ std::array<double, kArmDof> GravityIdentificationNode::clamp_effort(
 {
   std::array<double, kArmDof> out{};
   for (std::size_t j = 0; j < kArmDof; ++j) {
-    const double joint_cap = std::min(effort_limits_[j], max_effort_nm);
-    const double hard_cap = std::min(joint_cap, 10.0);
-    out[j] = clamp_abs(effort[j], hard_cap);
+    const double limit = gravity_identification::effort_limit(j, effort_limits_[j], max_effort_nm);
+    out[j] = gravity_identification::bounded_effort(effort[j], limit);
   }
   return out;
 }

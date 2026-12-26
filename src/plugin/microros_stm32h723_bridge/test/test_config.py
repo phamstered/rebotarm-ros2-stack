@@ -417,6 +417,8 @@ def test_gravity_identification_action_contract():
     definition = (PACKAGE_ROOT / 'action' / 'GravityIdentification.action').read_text()
     assert 'uint8 MODE_FULL_ARM_GRAVITY=0' in definition
     assert 'uint8 MODE_PAYLOAD_SUBMODE=1' in definition
+    assert 'uint8 MODE_URDF_90=2' in definition
+    assert 'uint8 MODE_EXTENDED_EFFORT=3' in definition
     assert 'uint32 DEFAULT_JOINT_MASK=63' in definition
     assert 'uint8 PHASE_FAILED=10' in definition
     assert 'float32[] gravity_scales' in definition
@@ -453,6 +455,7 @@ def test_gravity_identification_orchestrator_is_wired():
     node_params = params['gravity_identification']['ros__parameters']
     assert node_params['command_topic'] == '/stm32/joint_commands'
     assert node_params['state_topic'] == '/stm32/joint_states'
+    assert node_params['effort_limits'] == [28.0] * 3 + [10.0] * 3
     assert len(node_params['pose_amplitudes']) == 6
     assert node_params['pose_amplitudes'][0] != node_params['pose_amplitudes'][3]
     gc = controllers['gravity_compensation_controller']['ros__parameters']

@@ -131,6 +131,16 @@ std::vector<double> GravityCompensation::compute_point_mass_gravity_sensitivity(
   return result;
 }
 
+std::pair<double, double> GravityCompensation::revolute_limits(std::size_t index) const
+{
+  const auto & model = impl_->model;
+  const auto & joint = model.joints.at(impl_->model_joint_ids.at(index));
+  if (joint.shortname().find("JointModelR") != 0 || joint.nq() != 1) {
+    throw std::invalid_argument("wide gravity sweep requires bounded revolute joints");
+  }
+  return {model.lowerPositionLimit[joint.idx_q()], model.upperPositionLimit[joint.idx_q()]};
+}
+
 bool GravityCompensation::initialized() const noexcept
 {
   return impl_->ready;
