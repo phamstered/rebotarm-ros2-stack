@@ -1,0 +1,65 @@
+# 应用重力与摩擦力辨识结果
+
+[Debug Desk 的辨识工作区](https://phamstered.github.io/rebotarm-debug-desk/gravity-identification) 导出 JSON 报告后，可在 Jetson 上预览并选择关节。工具只更新 `gravity_compensation_controller` 的运行时参数，不启动控制模式、不激活控制器、不下发运动，也不改写启动 YAML 或 STM32 参数。
+
+**改动已激活控制器的参数会改变下一控制周期的力矩。** 应先停止其他操作，支撑机械臂、清空工作空间并准备急停。验证机器人、负载、URDF、零点和 ROS 域与采样时一致。优先在控制器已配置、尚未激活时更新。使用已激活控制器时须确认机械臂静止并持续观察反馈。不要在辨识激励、拖动或执行轨迹过程中调参。
+
+## 自动往返采样
+
+先构建并加载含 `microros_stm32h723_bridge/friction_sweep.hpp` 的工作区，再重新编译并重启 Desk Bridge。新 Bridge 通过 hello 的 `friction_sweep_supported` 声明能力。缺少该头文件的构建仍可用于被动采样，但不能执行自动往返。Runtime 独占模式不提供此入口。
+
+1. 在原生 Debug Desk 选择受管 **MIT Trajectory**，确认标准六轴 JTC 已激活、实测位置、速度和力矩完整，六轴停稳。确认测试轴与两侧限位的距离都至少为 0.13 rad。请使用与计划补偿时相同的负载和模型。
+2. 在「重力与摩擦力辨识 → 摩擦力辨识」选择一轴。此任务使用关节轨迹插值，没有避障规划。现场核查支撑、整段行程、夹爪及工具净空和急停。只有在确认后才启动。
+3. 其余五轴保持实测初始目标。测试轴先减小 0.12 rad，然后依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间往返，最后返回起点。轨迹含 25 个位置和速度节点，变速段各 0.4 秒，整个任务轨迹长约 16.7 秒。Bridge 检查完整插值路径和驱动状态，继续使用直接轨迹的租约、取消及停稳核验。
+4. 等待可核验的完成反馈。Desk 从实测运动的稳定段中配对，按相近姿态和速率计算正反向力矩半差。检查配对数、速度跨度、散点和残差，成功后导出参数报告。中止或停止未确认时不要开始下一次动作。一次自动往返只采一个轴，换轴前先导出。
+
+自动重力任务另需独占命令通道，使用[单独的启动流程](./gravity-identification)。两种自动任务不能同时执行。
+
+## 预览和应用
+
+先安装当前控制栈并加载工作空间环境。以下示例假设已将报告复制到 Jetson 当前目录。默认离线预览，`--joints` 必填，按关节名列出要改的轴。
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 run microros_stm32h723_bridge apply_identification.py --report gravity.json --joints joint2 joint3
+ros2 run microros_stm32h723_bridge apply_identification.py --report friction.json --joints joint2
+```
+
+核对有效样本数、跨度、残差与参数是否可信。报告格式为 `rebotarm.identification.v1`，要求 `joint1` 至 `joint6` 顺序完整。含错误的轴不能选用。重力项需要正的 `scale` 和有限的 `bias_nm`。摩擦项需要至少 6 对样本和 0.05 rad/s 速度跨度，`coulomb_nm` 和 `viscous_nm_s_rad` 非负且至少一项非零。两种拟合的 `rmse_nm` 都应有限且非负。自动重力任务可能不提供跨度，未参与拟合的轴不会作为更新来源。
+
+仅 `source=live` 报告可写入，`example` 和 `import` 只供预览。来源是文件中的声明，无法证明报告确实来自当前设备。只使用亲自核验的采样文件。完成现场安全确认后，在相同命令末尾加 `--apply --confirm ARMED`。一次只更新一种补偿。应用摩擦参数时会同时开启选中轴的摩擦补偿。
+
+```bash
+ros2 run microros_stm32h723_bridge apply_identification.py \
+  --report friction.json --joints joint2 --apply --confirm ARMED
+```
+
+工具核对根命名空间下唯一的 Manager 和控制器节点、控制器类型、生命周期状态、关节顺序及参数类型，再从当前值合并选中轴。打印的 `before` 和 `request` 可用于复核，请保留原值。通过 `set_parameters_atomically` 提交后，再从参数服务回读全部相关数组。只有值一致才输出 `verified`。该结果仅表明参数已读回，无法证明控制器已激活、力矩已输出或拟合准确。若发生超时或读回不符，先核对实际参数与硬件状态，工具不会自动重试写入。
+
+## 关闭或恢复
+
+以下同样默认只预览。现场确认后追加 `--apply --confirm ARMED` 执行。
+
+```bash
+ros2 run microros_stm32h723_bridge apply_identification.py --disable-friction --joints joint2
+ros2 run microros_stm32h723_bridge apply_identification.py --reset-gravity --joints joint2 joint3
+```
+
+`--disable-friction` 只关闭选中轴开关，保留其系数。`--reset-gravity` 将选中轴恢复为模型比例 1、偏置 0。恢复过去的自定义辨识值需重新应用已核验的旧报告。同一实例停用后再激活仍保留参数，重启重新加载启动配置。更新工具与控制器须配套，缺少原子校验参数的旧版控制器会被拒绝。
+
+## 控制器行为
+
+默认配置位于 `microros_stm32h723_bridge/config/arm_controllers.yaml`。按轴从位置计算 Pinocchio 重力力矩，从**实测速度**计算与运动方向一致的摩擦前馈。夹爪不参与。控制器只占用六轴 effort 命令接口，POS_VEL 不使用该控制器。旧 YAML 没有摩擦参数时沿用纯重力输出。控制器需要共享的 position 和 velocity 状态接口，随仓库提供的 MicroRosSystem 已具备这两项。
+
+| 参数 | 默认值 | 含义 |
+| --- | --- | --- |
+| `gravity_scales` | 1 | 非负模型比例 |
+| `torque_biases` | 0 | 重力偏置，N·m |
+| `friction_enabled` | false | 逐轴开关 |
+| `friction_coulomb_nm` | 0 | 非负库仑摩擦项，N·m |
+| `friction_viscous_nm_s_rad` | 0 | 非负黏性系数，N·m·s/rad |
+
+开启时，速度绝对值不超过 0.02 rad/s 的区间不补摩擦。达到 0.08 rad/s 时完全接入。两者之间使用三次平滑函数，先把库仑项与黏性项之和限制到 0.3 N·m，再乘渐变系数及速度符号。此上限只约束摩擦增量。总前馈仍受较小的配置限值和 [MIT 逐轴限幅](./controllers) 约束，零限幅保持为零，静止时仍可输出重力补偿。
+
+参数数组须等长并与关节逐一对应，浮点值须有限。工具向同一次原子请求附带读取时的原值。重力请求中 `expected_gravity_params` 为原比例数组后接原偏置数组。摩擦请求中 `expected_friction_params` 为原库仑数组、原黏性数组和原开关数组依次拼接，开关按 0.0 或 1.0 表示。期间若该组任一轴发生变化，控制器会拒绝整个请求，需重新核对。摩擦三组数组和原值校验必须一同提交。兼容已有的单独重力参数调试接口，辨识工具始终使用带原值校验的完整组。

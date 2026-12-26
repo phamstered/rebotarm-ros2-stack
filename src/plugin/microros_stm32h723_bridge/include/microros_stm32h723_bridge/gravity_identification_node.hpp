@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <cstdint>
 #include <memory>
@@ -14,6 +15,8 @@
 #include "microros_stm32h723_bridge/gravity_identification_constants.hpp"
 #include "microros_stm32h723_bridge/gravity_identification_fit.hpp"
 #include "microros_stm32h723_bridge/action/gravity_identification.hpp"
+#include "microros_stm32h723_bridge/motor_mode_gate.hpp"
+#include "microros_stm32h723_bridge/msg/motor_control_status.hpp"
 #include "microros_stm32h723_bridge/msg/hardware_status.hpp"
 #include "microros_stm32h723_bridge/msg/joint_command.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -65,7 +68,12 @@ private:
 
   void joint_state_callback(const sensor_msgs::msg::JointState::SharedPtr message);
   void status_callback(const msg::HardwareStatus::SharedPtr message);
+  void drive_callback(const msg::MotorControlStatus::SharedPtr message);
   void command_timer_callback();
+  void request_abort(const std::string & reason);
+  std::string abort_reason();
+  bool drive_ready_locked(MotorModeGate::Snapshot & snapshot, std::string & reason);
+  bool exclusive_bus();
 
   bool arm_session(const SessionGoal & goal, std::string & message);
   void disarm_session();
@@ -75,12 +83,6 @@ private:
     const std::array<double, gravity_identification::kArmDof> & velocity,
     const std::array<double, gravity_identification::kArmDof> & effort,
     bool include_gripper_hold);
-  bool wait_until(
-    double timeout_s,
-    const std::function<bool()> & predicate,
-    const std::shared_ptr<GoalHandle> & goal_handle,
-    uint8_t phase,
-    const std::string & waiting_message);
   bool move_to_pose(
     const std::array<double, gravity_identification::kArmDof> & target,
     const SessionGoal & goal,
@@ -121,24 +123,35 @@ private:
     std::array<double, gravity_identification::kArmDof> & position,
     std::array<double, gravity_identification::kArmDof> & velocity,
     std::array<double, gravity_identification::kArmDof> & effort,
-    double max_age_s) const;
+    double max_age_s, int64_t * stamp = nullptr, double * gripper = nullptr,
+    int64_t * last_motion = nullptr) const;
 
   GravityCompensation gravity_;
   rclcpp_action::Server<GravityIdentification>::SharedPtr action_server_;
   rclcpp::Publisher<msg::JointCommand>::SharedPtr command_publisher_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr state_subscription_;
   rclcpp::Subscription<msg::HardwareStatus>::SharedPtr status_subscription_;
+  rclcpp::Subscription<msg::MotorControlStatus>::SharedPtr drive_subscription_;
   rclcpp::TimerBase::SharedPtr command_timer_;
   mutable std::mutex state_mutex_;
   std::array<double, gravity_identification::kArmDof> latest_position_{};
   std::array<double, gravity_identification::kArmDof> latest_velocity_{};
   std::array<double, gravity_identification::kArmDof> latest_effort_{};
-  rclcpp::Time latest_state_stamp_{0, 0, RCL_ROS_TIME};
+  int64_t latest_state_stamp_{0};
+  int64_t last_motion_stamp_{0};
+  double latest_gripper_{0};
+  std::chrono::steady_clock::time_point state_receipt_{};
   bool state_valid_{false};
 
   mutable std::mutex status_mutex_;
   msg::HardwareStatus latest_status_;
   bool status_valid_{false};
+  MotorModeGate drive_gate_;
+  uint64_t drive_boot_{0};
+  uint32_t drive_epoch_{0};
+  uint32_t first_hold_{0};
+  int64_t latest_status_stamp_{0};
+  std::chrono::steady_clock::time_point status_receipt_{};
 
   std::mutex command_mutex_;
   uint8_t command_mode_{msg::JointCommand::MODE_HOLD};
@@ -152,6 +165,7 @@ private:
 
   std::atomic<bool> session_active_{false};
   std::atomic<bool> abort_requested_{false};
+  std::mutex abort_mutex_;
   std::string abort_reason_;
   uint32_t active_joint_mask_{gravity_identification::DEFAULT_JOINT_MASK};
 
@@ -163,12 +177,13 @@ private:
   std::string default_yaml_path_;
   std::string controller_manager_name_;
   bool require_exclusive_bus_{true};
-  bool attempt_controller_switch_{true};
+  bool attempt_controller_switch_{false};
   double command_period_s_{0.02};
   double position_tolerance_rad_{0.03};
   double velocity_settle_threshold_{0.02};
   double minimum_model_span_nm_{0.15};
   double state_max_age_s_{0.25};
+  double capture_drift_rad_{0.01};
   std::array<double, gravity_identification::kArmDof> effort_limits_{
     10.0, 10.0, 10.0, 6.0, 6.0, 6.0};
   std::array<double, gravity_identification::kArmDof> track_kp_{

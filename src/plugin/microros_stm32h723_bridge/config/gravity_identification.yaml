@@ -6,14 +6,17 @@ gravity_identification:
     command_topic: /stm32/joint_commands
     state_topic: /stm32/joint_states
     status_topic: /stm32/status
+    motor_control_status_topic: /stm32/motor_control_status
     default_yaml_path: ~/.rebotarm/gravity_id_latest.yaml
     controller_manager_name: /controller_manager
     require_exclusive_bus: true
-    attempt_controller_switch: true
+    # Use state_only:=true. Do not switch a live controller on startup.
+    attempt_controller_switch: false
     command_period_s: 0.02
     position_tolerance_rad: 0.03
     velocity_settle_threshold: 0.02
     minimum_model_span_nm: 0.15
+    capture_drift_rad: 0.01
     state_max_age_s: 0.25
     # |effort| hard-capped at 10 Nm in code; per-joint soft limits below.
     # Proximal DM4340P (j1-3) vs distal DM4310 (j4-6).

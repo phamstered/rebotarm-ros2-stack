@@ -66,7 +66,7 @@ features:
 3. [控制栈与后端](./controllers) — Gazebo / CAN / micro-ROS 与控制器矩阵
 4. [CI 说明](./ci) — GitHub Actions 覆盖范围
 5. [ros2_control 关联机制](./ros2_control_association) — controller ↔ hardware 接口匹配
-6. [一键重力 / 参数辨识（设计）](./gravity-identification) — StartGravityID action 与固件 HOLD 契约
+6. [自动重力辨识](./gravity-identification) 和 [摩擦辨识与补偿](./identification-compensation) — 运动前提、报告应用、限幅和恢复
 7. [数据采集质量清单](./data-collection) — stamp 预检、`/stm32/status`、HOLD/fault 11 门禁
 
 ## 本机预览文档

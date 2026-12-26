@@ -1,14 +1,11 @@
-"""Launch /StartGravityID orchestrator next to STM32 arm bring-up.
+"""Start the /StartGravityID server. Launching alone sends no commands.
 
-Recommended pairing on Jetson (exclusive bus):
-  1) Bring up micro-ROS agent + arm in state_only (or stop CM writers) so
-     MicroRosSystem is not publishing /stm32/joint_commands.
-  2) ros2 launch microros_stm32h723_bridge gravity_identification.launch.py
-  3) ros2 action send_goal /StartGravityID \\
-       microros_stm32h723_bridge/action/GravityIdentification \\
-       "{joint_mask: 0, mode: 0, write_yaml: true, hot_reload: false, lock_gripper: true}"
-
-Abort → HOLD (not DISABLE). PAYLOAD mode (1) is rejected in v1.
+Use a supported arm, an available emergency stop and state_only:=true.
+Check verified DISABLE, seven MIT readbacks and exclusive command access.
+The supplied URDF and poses support joint_mask 30 (J2 through J5).
+The fit mask does not restrict motion. V1 commands address all seven drives.
+Cancel requests HOLD. Verify physical stopping and arrange safe handover
+before the firmware watchdog expires. See docs/gravity-identification.md.
 """
 
 from launch import LaunchDescription

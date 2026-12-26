@@ -8,6 +8,7 @@
 
 #include "controller_interface/controller_interface.hpp"
 #include "microros_stm32h723_bridge/gravity_compensation.hpp"
+#include "microros_stm32h723_bridge/identification_compensation.hpp"
 #include "rclcpp/node_interfaces/node_parameters_interface.hpp"
 
 namespace microros_stm32h723_bridge
@@ -35,11 +36,11 @@ private:
   GravityCompensation gravity_;
   std::vector<std::string> joints_;
   std::mutex gains_mutex_;
-  std::vector<double> gravity_scales_;
-  std::vector<double> torque_biases_;
+  CompensationGains gains_;
   std::vector<double> effort_limits_;
   // Sized at configuration. Only update() writes these buffers.
-  std::vector<double> positions_, gravity_effort_, scales_, biases_;
+  CompensationGains snapshot_;
+  std::vector<double> positions_, gravity_effort_;
   std::string model_urdf_path_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr parameter_callback_handle_;
 };
