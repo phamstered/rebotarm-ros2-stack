@@ -101,7 +101,7 @@ class Manager:
             writes = 17
         lease = int(active and ((self.drive == 'POS_VEL') != self.unexpected_lease))
         return SimpleNamespace(success=True, message=json.dumps(dict(
-            manager_pid=self.pid, managed=True, drive_mode=self.drive, motion_inhibited=self.inhibit,
+            identification=getattr(self, 'preset', 'none'), manager_pid=self.pid, managed=True, drive_mode=self.drive, motion_inhibited=self.inhibit,
             active=active, ready=active, inactive_write_cycles=writes, lease_id=lease, joint_mask=self.mask,
             hold_for_switch=self.hold_for_switch,
             first_pos_vel_ack=active and self.ack and self.drive == 'POS_VEL',
@@ -250,3 +250,29 @@ def test_never_wait_for_replacement_manager_before_write(reason):
         activation.call(Manager(), client, object(), activation.time.monotonic() + 1)
     client.call_async.assert_not_called()
     client.wait_for_service.assert_not_called()
+
+
+@pytest.mark.parametrize('preset', ['gravity', 'friction'])
+def test_identification_activates_one_verified_group(manager, preset):
+    manager.drive, manager.mask, manager.preset = 'MIT', 127, preset
+    activation.activate(manager, manager.pid, 'MIT', True, True, identification=preset)
+    expected = {'joint_state_broadcaster', 'gravity_id_arm_controller',
+                'gravity_id_gripper_controller', 'gravity_identification_controller'}
+    if preset == 'gravity':
+        assert manager.switches == [expected]
+        assert 'arm_trajectory_controller' not in manager.controllers
+        assert 'gravity_compensation_controller' not in manager.controllers
+    else:
+        assert manager.switches == [{'joint_state_broadcaster', 'arm_trajectory_controller',
+                                    'gripper_trajectory_controller', 'gravity_compensation_controller'}]
+    assert len(manager.requests) == 1
+
+
+def test_identification_refuses_stale_hardware_and_wrong_group(manager):
+    manager.drive, manager.mask = 'MIT', 127
+    with pytest.raises(RuntimeError, match='unexpected session'):
+        activation.activate(manager, manager.pid, 'MIT', True, True, identification='gravity')
+    for options in [('MIT', True, False), ('POS_VEL', False, True), ('MIT', False, True)]:
+        with pytest.raises(ValueError):
+            activation.activate(manager, manager.pid, *options, identification='gravity')
+    assert not manager.requests and not manager.controllers

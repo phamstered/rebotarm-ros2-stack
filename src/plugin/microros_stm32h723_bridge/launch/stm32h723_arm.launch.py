@@ -24,6 +24,11 @@ def validate_trajectory_drive(context):
     if profile != 'custom' and (profile not in expected or
             (drive, gravity) != expected[profile] or position != 'trajectory' or calibration):
         raise ValueError('Trajectory profile conflicts with drive/gravity/controller configuration')
+    preset = LaunchConfiguration('identification', default='none').perform(context)
+    if preset not in ('none', 'gravity', 'friction') or (preset != 'none' and (
+            profile != 'trajectory_mit' or LaunchConfiguration('state_only').perform(context) != 'false'
+            or (preset == 'gravity' and LaunchConfiguration('enable_gripper').perform(context) != 'true'))):
+        raise ValueError('identification requires managed MIT, gravity identification requires gripper')
     speed = float(LaunchConfiguration('pos_vel_velocity_limit').perform(context))
     rate = LaunchConfiguration('control_rate_hz', default='100').perform(context)
     if rate not in ('100', '200', '250') or (rate != '100' and (drive == 'legacy' or calibration)):
@@ -43,6 +48,12 @@ def controller_files(context, base):
     # ROS loads these files in order, including for controllers spawned later.
     if LaunchConfiguration('trajectory_drive_mode').perform(context) != 'MIT':
         return [base]
+    if LaunchConfiguration('identification', default='none').perform(context) == 'gravity':
+        # No general-purpose position or effort controller in this profile.
+        dedicated = base.with_name('arm_gravity_id.yaml')
+        if not dedicated.is_file():
+            raise FileNotFoundError(f'Missing identification parameters: {dedicated}')
+        return [dedicated]
     overlay = base.with_name('arm_trajectory_mit.yaml')
     if not overlay.is_file():
         raise FileNotFoundError(f'Missing MIT trajectory parameters: {overlay}')
@@ -119,6 +130,7 @@ def generate_launch_description():
             FindExecutable(name='xacro'), ' ', xacro_file,
             ' gains_file:=', gains_file,
             ' enable_gripper:=', enable_gripper,
+            ' identification:=', LaunchConfiguration('identification'),
             ' trajectory_drive_mode:=', LaunchConfiguration('trajectory_drive_mode'),
             ' pos_vel_velocity_limit:=', LaunchConfiguration('pos_vel_velocity_limit'),
             ' require_motor_control_status:=', LaunchConfiguration('require_motor_control_status'),
@@ -197,12 +209,14 @@ def generate_launch_description():
             return [Node(
                 package='microros_stm32h723_bridge', executable='activate_pos_vel.py',
                 arguments=[str(event.pid), drive, str(gravity).lower(),
-                           enable_gripper.perform(context).lower()], output='screen')]
+                           enable_gripper.perform(context).lower(),
+                           '--identification', LaunchConfiguration('identification')], output='screen')]
 
         return [RegisterEventHandler(OnProcessStart(target_action=manager, on_start=after_start)), manager]
 
     actions = [
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument('identification', default_value='none', choices=['none', 'gravity', 'friction']),
         DeclareLaunchArgument('trajectory_profile', default_value='custom',
                               choices=['custom', 'trajectory_mit', 'trajectory_pos_vel']),
         DeclareLaunchArgument(

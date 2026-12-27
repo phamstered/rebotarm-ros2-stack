@@ -592,3 +592,18 @@ def test_discovery_never_uses_a_new_deadline_or_a_replacement_manager(monkeypatc
                                             'invalid': 'invalid DISABLE'}[problem]):
         peer.discover_feedback(deadline)
     assert graph.now <= deadline and not graph.writes
+
+
+def test_gravity_id_shutdown_accepts_only_its_own_group(monkeypatch):
+    graph = Graph(monkeypatch)
+    graph.runtime['identification'] = 'gravity'
+    with pytest.raises(RuntimeError, match='unexpected controller'):
+        shutdown.drain(graph.peer)
+    assert not graph.writes
+    graph = Graph(monkeypatch)
+    graph.runtime['identification'] = 'gravity'
+    graph.controllers = {n: Obj(name=n, type=t, state='active')
+                         for n, t in shutdown.GRAVITY_ID_CONTROLLERS.items()}
+    assert shutdown.drain(graph.peer) == list(shutdown.GRAVITY_ID_CONTROLLERS)
+    assert not graph.controllers
+    assert graph.writes[-1][1].name == 'joint_state_broadcaster'

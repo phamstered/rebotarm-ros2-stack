@@ -141,6 +141,9 @@ class Peer:
             setattr(response, key, value)
         return response
 
+    def feedback_effort(self):
+        return [0.] * len(self.feedback_indices)
+
     def tick(self):
         old = list(self.model.position)
         self.model.tick(time.monotonic())
@@ -171,7 +174,7 @@ class Peer:
             joints.position[0] = self.feedback_position_override
         if self.feedback_velocity_override is not None:
             joints.velocity[0] = self.feedback_velocity_override
-        joints.effort = [0.] * len(self.feedback_indices)
+        joints.effort = self.feedback_effort()
         if self.compact:
             self.feedback_sequence = ((self.feedback_sequence + 1) & 0xffffffff) or 1
             self.joint_pub.publish(CompactJointState(

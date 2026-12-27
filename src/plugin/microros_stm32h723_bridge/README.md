@@ -11,11 +11,18 @@ per-axis effort limits in `config/arm_controllers.yaml`. See
 for applying selected rows of a live Desk report and checking the readback.
 
 [Automatic gravity identification](../../../docs/gravity-identification.md)
-uses a separate `/StartGravityID` Action with all-axis V1 MIT control. Use an
-exclusive `state_only:=true` setup with verified DISABLE feedback. The fit mask
-selects the reported coefficients only. All six arm joints move and V1 addresses
-the gripper as well. The supplied model and poses support J2–J5 (mask 30).
-The separate automatic friction sweep uses managed MIT trajectory control.
+uses the managed MIT profile with `identification:=gravity` and a gripper.
+The effort-only `gravity_identification_controller` owns the `~/identify` action,
+checks the goal-specific lease, and sends one pose at a time to a dedicated
+arm JTC. Only MicroRosSystem writes masked MIT commands. The gripper JTC holds
+position. All six arm axes move regardless of the fit mask. Use J2–J5 (mask 30)
+with the supplied model. Activation alone does not start a trial. Completion
+does not apply parameters. The separate V1 `/StartGravityID` action still
+requires exclusive `state_only:=true` with verified DISABLE. Do not run both.
+
+The friction preset (`identification:=friction`) uses the standard managed MIT
+trajectory and compensation controllers. Switching either preset requires a
+supported, verified stop and a fresh manager. No automatic MoveIt or sweep starts.
 The original `friction_sweep` API requires symmetric travel. For a confirmed
 small sweep, `friction_sweep_directional` verifies the direction against the
 measured start and URDF limits. It keeps the symmetric plan if both directions

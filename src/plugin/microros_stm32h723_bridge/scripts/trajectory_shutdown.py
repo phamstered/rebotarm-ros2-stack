@@ -28,6 +28,14 @@ CONTROLLERS = {
 }
 
 
+GRAVITY_ID_CONTROLLERS = {
+    'gravity_id_arm_controller': JTC,
+    'gravity_id_gripper_controller': JTC,
+    'gravity_identification_controller': PACKAGE + '/GravityIdentificationController',
+    'joint_state_broadcaster': CONTROLLERS['joint_state_broadcaster'],
+}
+
+
 def manager_identity(pid, proc=Path('/proc')):
     """Bind a PID to an installed manager and its profile launch, including start times."""
     manager = proc / str(pid)
@@ -198,10 +206,19 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
     allowed_active = {'joint_state_broadcaster', 'arm_trajectory_controller', 'gripper_trajectory_controller'}
     if drive == 'MIT':
         allowed_active.add('gravity_compensation_controller')
+    preset = runtime.get('identification', 'none')
+    if preset not in ('none', 'gravity', 'friction') or (preset != 'none' and drive != 'MIT'):
+        raise RuntimeError('invalid identification drive')
+    expected = CONTROLLERS
+    if preset == 'gravity':
+        if runtime['joint_mask'] != 127:
+            raise RuntimeError('gravity identification requires all seven axes')
+        expected = GRAVITY_ID_CONTROLLERS
+        allowed_active = set(expected)
     states = {}
     for entry in controllers:
         name = entry.name
-        if (name in states or name not in CONTROLLERS or entry.type != CONTROLLERS[name] or
+        if (name in states or name not in expected or entry.type != expected[name] or
                 entry.state not in ('active', 'inactive', 'unconfigured') or
                 (name == 'gripper_trajectory_controller' and runtime['joint_mask'] != 127) or
                 (entry.state == 'active' and (name not in allowed_active or not runtime['active']))):
@@ -216,7 +233,10 @@ def drain(peer, *, before=None):
     session, states = peer.snapshot()
     if before:
         before(peer.runtime, states)
-    order = [name for name in CONTROLLERS if name in states]
+    order = [name for name in {**GRAVITY_ID_CONTROLLERS, **CONTROLLERS} if name in states and
+             name != 'joint_state_broadcaster']
+    if 'joint_state_broadcaster' in states:
+        order.append('joint_state_broadcaster')
     active = [name for name in order if states[name] == 'active']
 
     def confirm():

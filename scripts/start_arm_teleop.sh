@@ -16,6 +16,7 @@ START_CONTROLLER="true"
 POSITION_CONTROLLER="teleop"
 TRAJECTORY_DRIVE="legacy"
 TRAJECTORY_PROFILE=""
+IDENTIFICATION=none
 LAUNCH_FILE="stm32h723_arm.launch.py"
 POS_VEL_SPEED="0.2"
 CONTROL_RATE_HZ=100
@@ -45,6 +46,7 @@ usage() {
     echo "  --position-controller=teleop|trajectory|teaching|none  Select the position controller (default: teleop)."
     echo "  --profile=trajectory_mit|trajectory_pos_vel  Fixed JTC + gravity / JTC without effort profile."
     echo "  --trajectory-drive=legacy|MIT|POS_VEL  Explicit managed trajectory drive (default: legacy)."
+    echo "  --identification=gravity|friction  Cold MIT preset. Gravity requires --gripper=true."
     echo "  --control-rate-hz=100|200|250   Managed trajectory manager Hz. Default 100."
     echo "  --pos-vel-speed=N  Positive motor-side speed cap in rad/s (default: 0.2)."
     echo "  --support-confirmed=true  On-site support confirmed; managed drive requires prior verified DISABLE and --clean=false."
@@ -103,6 +105,9 @@ for argument in "$@"; do
             ;;
         --profile=*)
             TRAJECTORY_PROFILE="${argument#*=}"
+            ;;
+        --identification=*)
+            IDENTIFICATION="${argument#*=}"
             ;;
         --trajectory-drive=*)
             TRAJECTORY_DRIVE="${argument#*=}"
@@ -199,6 +204,17 @@ if [[ -n "$TRAJECTORY_PROFILE" ]]; then
     echo "Trajectory profile: $TRAJECTORY_PROFILE (drive=$TRAJECTORY_DRIVE gravity=$ENABLE_GRAVITY_CONTROLLER)"
 fi
 
+case "$IDENTIFICATION" in
+    none) ;;
+    gravity|friction)
+        if [[ "$TRAJECTORY_PROFILE" != trajectory_mit ||
+              ( "$IDENTIFICATION" == gravity && "$ENABLE_GRIPPER" != true ) ]]; then
+            echo "ERROR: identification requires --profile=trajectory_mit, gravity also requires --gripper=true." >&2
+            exit 2
+        fi ;;
+    *) echo "ERROR: unknown identification preset." >&2; exit 2 ;;
+esac
+
 case "$CONTROL_RATE_HZ" in
     100) ;;
     200|250)
@@ -293,6 +309,11 @@ if [[ "$ENABLE_GRAVITY_CONTROLLER" == "true" ]]; then
     SELECTED_EFFORT_CONTROLLER="gravity_compensation_controller"
 elif [[ "$ENABLE_JOINT4_CALIBRATION" == "true" ]]; then
     SELECTED_EFFORT_CONTROLLER="joint4_calibration_controller"
+fi
+
+if [[ "$IDENTIFICATION" == gravity ]]; then
+    GRIPPER_CONTROLLER=gravity_id_gripper_controller
+    SELECTED_EFFORT_CONTROLLER=gravity_identification_controller
 fi
 
 if [[ ! "$DOMAIN_ID" =~ ^[0-9]+$ ]]; then
@@ -808,6 +829,7 @@ elif [[ "$START_CONTROLLER" == "true" ]]; then
         "$LAUNCH_FILE" \
         position_controller:="$POSITION_CONTROLLER" \
         trajectory_drive_mode:="$TRAJECTORY_DRIVE" \
+        identification:="$IDENTIFICATION" \
         control_rate_hz:="$CONTROL_RATE_HZ" \
         pos_vel_velocity_limit:="$POS_VEL_SPEED" \
         enable_gravity_controller:="$ENABLE_GRAVITY_CONTROLLER" \
@@ -873,12 +895,15 @@ fi
 if [[ "$ENABLE_GRIPPER" == "true" && "$GRIPPER_CONTROLLER" != "none" ]]; then
     ACTIVE_COMMAND_CONTROLLERS+=("$GRIPPER_CONTROLLER")
 fi
-controller_deadline=$((SECONDS + CONTROLLER_START_TIMEOUT))
-controller_list=""
-while (( SECONDS < controller_deadline )); do
-    if controller_list="$(
-            read_manager controllers list_controllers 2>&1
-        )" && \
+selected_controllers_ready() {
+    if [[ "$IDENTIFICATION" == gravity ]]; then
+        local name
+        for name in joint_state_broadcaster gravity_id_arm_controller gravity_id_gripper_controller gravity_identification_controller; do
+            controller_has_state "$name" active "$controller_list" || return 1
+        done
+        ! grep -Eq '^(arm_trajectory|gripper_trajectory|arm_teleop|gripper_teleop|vla_position|joint4_calibration|gravity_compensation)_controller[[:space:]].*[[:space:]]active[[:space:]]*$' <<<"$(strip_ansi <<<"$controller_list")"
+        return
+    fi
         controller_has_state joint_state_broadcaster active "$controller_list" && \
         { [[ "$POSITION_CONTROLLER" == "none" || "$POSITION_CONTROLLER" == "teaching" ]] || \
           controller_has_state arm_teleop_controller "$TELEOP_STATE" "$controller_list"; } && \
@@ -886,7 +911,15 @@ while (( SECONDS < controller_deadline )); do
           controller_has_state arm_trajectory_controller "$TRAJECTORY_STATE" "$controller_list"; } && \
         controller_has_state gravity_compensation_controller "$GRAVITY_STATE" "$controller_list" && \
         controller_has_state joint4_calibration_controller "$CALIBRATION_STATE" "$controller_list" && \
-        gripper_controller_matches "$controller_list"; then
+        gripper_controller_matches "$controller_list"
+}
+controller_deadline=$((SECONDS + CONTROLLER_START_TIMEOUT))
+controller_list=""
+while (( SECONDS < controller_deadline )); do
+    if controller_list="$(
+            read_manager controllers list_controllers 2>&1
+        )" && \
+        selected_controllers_ready; then
         break
     fi
     if [[ "$TRAJECTORY_DRIVE" != legacy ]]; then
@@ -901,14 +934,7 @@ while (( SECONDS < controller_deadline )); do
     fi
 done
 controller_list="$(strip_ansi <<<"$controller_list")"
-if ! controller_has_state joint_state_broadcaster active "$controller_list" || \
-    { [[ "$POSITION_CONTROLLER" != "none" && "$POSITION_CONTROLLER" != "teaching" ]] && \
-      ! controller_has_state arm_teleop_controller "$TELEOP_STATE" "$controller_list"; } || \
-    { [[ "$POSITION_CONTROLLER" != "none" && "$POSITION_CONTROLLER" != "teaching" ]] && \
-      ! controller_has_state arm_trajectory_controller "$TRAJECTORY_STATE" "$controller_list"; } || \
-    ! controller_has_state gravity_compensation_controller "$GRAVITY_STATE" "$controller_list" || \
-    ! controller_has_state joint4_calibration_controller "$CALIBRATION_STATE" "$controller_list" || \
-    ! gripper_controller_matches "$controller_list"; then
+if ! selected_controllers_ready; then
     echo "$controller_list" >&2
     echo "ERROR: selected arm controllers were not ready within $CONTROLLER_START_TIMEOUT seconds." >&2
     echo "If the output contains !rclpy.ok(), run: ros2 daemon stop && ros2 daemon start" >&2
@@ -976,7 +1002,7 @@ if [[ "$ENABLE_GRIPPER" == "true" && "$GRIPPER_CONTROLLER" != "none" ]] && \
         <<<"$hardware_interfaces"; then
     interfaces_valid="false"
 fi
-if [[ "$ENABLE_GRIPPER" == "true" && "$GRIPPER_CONTROLLER" == "gripper_trajectory_controller" ]] && \
+if [[ "$ENABLE_GRIPPER" == "true" && "$POSITION_CONTROLLER" == "trajectory" ]] && \
     ! grep -Eq "gripper_finger_left_joint/velocity \[available\] \[claimed\]" <<<"$hardware_interfaces"; then
     interfaces_valid="false"
 fi
@@ -1115,6 +1141,7 @@ if [[ "$POSITION_CONTROLLER" == "teleop" ]]; then
 else
     echo "Controller self-check passed:"
     echo "  position_controller=$POSITION_CONTROLLER trajectory_drive=$TRAJECTORY_DRIVE pos_vel_speed=$POS_VEL_SPEED control_rate_hz=$CONTROL_RATE_HZ"
+    echo "  identification=$IDENTIFICATION effort_controller=$SELECTED_EFFORT_CONTROLLER"
     echo "  gravity_controller=$ENABLE_GRAVITY_CONTROLLER"
     echo "  joint4_calibration_controller=$ENABLE_JOINT4_CALIBRATION"
     echo "  -> ros2_control MicroRosSystem -> $STM32_COMMAND_TOPIC"

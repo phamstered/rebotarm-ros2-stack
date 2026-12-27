@@ -14,7 +14,7 @@ bool MicroRosSystem::stopped_session_locked(
   uint32_t sequence, MotorModeGate::Snapshot & current) const
 {
   const auto now = MotorModeGate::Clock::now();
-  if (!managed_drive_ || active_.load() || activation_in_progress_.load() ||
+  if (identification_ != "none" || !managed_drive_ || active_.load() || activation_in_progress_.load() ||
     !disable_requested_.load() || !disable_sequence_ || !sequence ||
     session_fault_.load() || motor_boot_changed_ || !drive_boot_id_ || !drive_epoch_ ||
     position_claimed_mask_.load() || velocity_claimed_mask_.load() || effort_claimed_mask_.load() ||
