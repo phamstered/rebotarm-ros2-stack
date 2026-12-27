@@ -4,7 +4,7 @@
 
 ## 受管辨识模式
 
-桌面的 **重力辨识 · MIT** 和 **摩擦辨识 · MIT** 均复用受管 MIT 硬件。进入、退出或重建这两个预设需先支撑并核实输出关闭，完整重建控制会话，不使用常驻 Manager 热切换。选择预设不会发运动命令，激活后不自动启动 MoveIt。若原任务尚未终止，先取消并核验实际停稳。
+桌面的 **重力辨识 · MIT** 和 **摩擦辨识 · MIT** 均复用受管 MIT 硬件。进入、退出或重建这两个预设需先支撑并核实输出关闭，完整重建控制会话，不使用常驻 Manager 热切换。选择预设不会发运动命令。重力预设不启动 MoveIt。摩擦预设由桌面启动或复用 MoveIt，供 Bridge 读取模型和关节限位。往返由标准 JTC 直接执行，不做碰撞规划。若原任务尚未终止，先取消并核验实际停稳。
 
 `scripts/start_arm_teleop.sh` 仅在 `--profile=trajectory_mit` 下接受 `--identification=gravity` 或 `--identification=friction`，默认 `none`。沿用 `--clean=false` 和 `--support-confirmed=true` 的前提。重力预设还要求 `--gripper=true`。只读驱动状态的 `identification` 必须与目标预设一致，随后校验专用或常规控制器组合。退出时 `trajectory_shutdown.py` 根据该字段限定可卸载的控制器，先核验 DISABLE。操作细节见[重力辨识](./gravity-identification)和[摩擦辨识](./identification-compensation)。
 
