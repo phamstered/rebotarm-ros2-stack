@@ -118,12 +118,67 @@ struct Reading
   ArmValues position{}, velocity{}, measured{}, model{};
 };
 
+// Keep the measured snapshot for both live feedback and the terminal result.
+// Never derive a correction trajectory or adjust the requested pose here.
+struct PoseError
+{
+  ArmValues measured, target;
+  double tolerance;
+
+  double maximum() const
+  {
+    double error = 0.;
+    for (std::size_t j = 0; j < kArmDof; ++j) {
+      const auto delta = std::abs(measured[j] - target[j]);
+      if (!std::isfinite(delta)) {throw std::runtime_error("姿态角度无效");}
+      error = std::max(error, delta);
+    }
+    return error;
+  }
+
+  std::string detail(std::size_t pose) const
+  {
+    std::string detail = "第 " + std::to_string(pose + 1) + " 姿，采样容差 " +
+      std::to_string(tolerance) + " rad";
+    for (std::size_t j = 0; j < kArmDof; ++j) {
+      const auto delta = std::abs(measured[j] - target[j]);
+      if (delta <= tolerance) {continue;}
+      detail += "\nJ" + std::to_string(j + 1) + " 目标 " + std::to_string(target[j]) +
+        "，实测 " + std::to_string(measured[j]) + "，偏差 " + std::to_string(delta) + " rad";
+    }
+    return detail;
+  }
+};
+
 // Source time, never executor ticks, earns settling and capture credit.
 struct Capture
 {
   double quiet_since{}, first{}, last{};
   ArmValues reference{};
   std::vector<Reading> samples;
+
+  std::optional<PoseError> waiting;
+
+  // JTC success and the sampling window are separate. Out-of-band samples
+  // before capture earn no settling time. A live window must never restart.
+  bool at_pose(const PoseError & error, std::size_t pose, bool timed_out)
+  {
+    const auto maximum = error.maximum();
+    if (maximum > error.tolerance) {
+      if (first || maximum > 0.1) {
+        const std::string reason = first ? "采样中偏离目标" : "换姿后位置偏差超过 0.1 rad";
+        throw std::runtime_error(reason + "。" + error.detail(pose));
+      }
+      waiting = error;
+      quiet_since = 0;
+      last = 0;
+    }
+    if (timed_out && waiting) {
+      throw std::runtime_error("换姿后等待到位超时（5 秒）。" + waiting->detail(pose));
+    }
+    if (maximum <= error.tolerance) {waiting.reset();}
+    return !waiting;
+  }
 
   bool append(const Reading & r, double speed, double drift, double settle, double window)
   {

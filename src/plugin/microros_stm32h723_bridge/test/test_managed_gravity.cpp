@@ -168,6 +168,56 @@ TEST(ManagedGravity, RejectsMissingMotionAndReusedOrDiscontinuousFrames)
   EXPECT_THROW(add(2.22), std::runtime_error);
 }
 
+TEST(ManagedGravity, WaitingForPositionNeverEarnsSettlingOrResetsAnActiveCapture)
+{
+  gi::ArmValues target{};
+  gi::Reading r;
+  r.stamp = 1;
+  gi::Capture capture;
+  const auto check = [&](double q, bool expired = false) {
+      r.position[3] = q;
+      return capture.at_pose({r.position, target, .03}, 0, expired);
+    };
+  EXPECT_TRUE(check(.03));
+  EXPECT_FALSE(capture.append(r, .02, .01, .25, .2));
+  for (const auto q : {.030001, -.05, .1}) {
+    EXPECT_FALSE(check(q));
+    EXPECT_TRUE(capture.samples.empty());
+    EXPECT_EQ(capture.quiet_since, 0.);
+  }
+  EXPECT_THROW(check(.100001), std::runtime_error);
+  EXPECT_THROW(check(.05, true), std::runtime_error);
+  EXPECT_THROW(check(0., true), std::runtime_error);
+  capture = {};
+  EXPECT_TRUE(check(-.03));
+  r.stamp = 1.8;
+  EXPECT_FALSE(capture.append(r, .02, .01, .25, .2));
+  r.stamp = 2.0;
+  EXPECT_FALSE(capture.append(r, .02, .01, .25, .2));
+  EXPECT_TRUE(capture.samples.empty());
+  r.stamp = 2.06;
+  EXPECT_FALSE(capture.append(r, .02, .01, .25, .2));
+  ASSERT_EQ(1u, capture.samples.size());
+  EXPECT_THROW(check(-.030001), std::runtime_error);
+  EXPECT_EQ(1u, capture.samples.size());
+}
+
+TEST(ManagedGravity, ArrivalReportsEveryOutOfBandJointAndOneBasedPose)
+{
+  const auto poses = gi::gravity_poses(gi::kCenters, gi::kAmplitudes, nullptr);
+  auto measured = poses.front();
+  measured[0] += .042;
+  measured[5] -= .05;
+  gi::PoseError error{measured, poses.front(), .03};
+  EXPECT_NEAR(error.maximum(), .05, 1e-9);
+  EXPECT_EQ(error.detail(0),
+    "第 1 姿，采样容差 0.030000 rad\n"
+    "J1 目标 0.450000，实测 0.492000，偏差 0.042000 rad\n"
+    "J6 目标 0.350000，实测 0.300000，偏差 0.050000 rad");
+  error.measured[2] = NAN;
+  EXPECT_THROW(error.maximum(), std::runtime_error);
+}
+
 TEST(ManagedGravity, RegressesOnlyIndependentPoseMedians)
 {
   gi::Observations obs;

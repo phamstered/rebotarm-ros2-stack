@@ -63,6 +63,56 @@ def check_friction(peer):
     print('PASS friction uses standard MIT JTC and compensation, no automatic sweep')
 
 
+def check_arrival(peer, action, lease):
+    # Position J1 inside the JTC goal band but outside the sampling band.
+    # Give the same fixture a permanent error, then one which clears itself.
+    for recover in (False, True):
+        events = []
+
+        def observe(message):
+            f = message.feedback
+            events.append((time.monotonic(), f.phase, f.pose_index, f.message))
+
+        handle = fixture.result(action.send_goal_async(goal(peer), feedback_callback=observe))
+        assert handle.accepted
+        future = handle.get_result_async()
+        deadline = time.monotonic() + 22
+        injected = canceled = False
+        released_at = None
+        try:
+            while not future.done():
+                now = time.monotonic()
+                assert now < deadline, events[-4:]
+                lease.publish(GoalInfo(goal_id=handle.goal_id, stamp=peer.node.get_clock().now().to_msg()))
+                if not injected and peer.model.position[0] >= .396 and any(e[1] == 3 for e in events):
+                    peer.feedback_position_override = .4
+                    injected = True
+                if recover and not released_at and any(e[1] == 4 and now - e[0] > .5 for e in events):
+                    peer.feedback_position_override = None
+                    released_at = now
+                if not canceled and any(e[1] == 5 for e in events):
+                    assert released_at
+                    assert fixture.result(handle.cancel_goal_async()).goals_canceling
+                    canceled = True
+                time.sleep(.02)
+            result = future.result()
+            waits = [e for e in events if e[1] == 4]
+            assert injected and waits and all(e[2] == 0 for e in events)
+            assert any('J1' in e[3] and '0.050000 rad' in e[3] for e in waits), waits
+            if recover:
+                assert canceled and result.status == GoalStatus.STATUS_CANCELED
+                assert min(e[0] for e in events if e[1] == 5) >= released_at + .22
+            else:
+                assert result.status == GoalStatus.STATUS_ABORTED and not canceled
+                assert time.monotonic() - waits[0][0] >= 4.8
+                assert '等待到位超时' in result.result.message and '第 1 姿' in result.result.message
+                assert 'J1 目标 0.450000，实测 0.400000，偏差 0.050000 rad' in result.result.message
+        finally:
+            peer.feedback_position_override = None
+        time.sleep(.4)
+    print('PASS bounded arrival wait, measured error diagnostic and fresh settling after convergence')
+
+
 def exercise(peer, full=False):
     action = ActionClient(peer.node, GravityIdentification, ACTION)
     lease = peer.node.create_publisher(GoalInfo, LEASE, 1)
@@ -137,6 +187,8 @@ def exercise(peer, full=False):
         time.sleep(.3)
         assert max(abs(a-b) for a,b in zip(q, peer.model.position)) < .0001
     print('PASS user cancel and lease expiry cancel only the active child, holding position')
+    if not peer.wide and not full:
+        check_arrival(peer, action, lease)
     if full:
         reply = monitor(send(goal(peer)), timeout=465 if peer.wide else 220)
         assert reply.status == GoalStatus.STATUS_SUCCEEDED and reply.result.success

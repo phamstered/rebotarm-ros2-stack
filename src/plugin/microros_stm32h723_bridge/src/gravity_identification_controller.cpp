@@ -71,7 +71,7 @@ struct Settings
 struct Session
 {
   std::shared_ptr<Handle> handle;
-  Clock::time_point deadline{}, last_feedback{}, last_lease{}, cancel_at{};
+  Clock::time_point deadline{}, arrival_deadline{}, last_feedback{}, last_lease{}, cancel_at{};
   int64_t lease_stamp{0};
   std::vector<ArmValues> poses;
   std::size_t pose{0};
@@ -249,6 +249,9 @@ private:
     f->pose_count = 12;
     f->active_joint_mask = task.handle->get_goal()->joint_mask;
     f->message = task.failure;
+    if (task.phase == PHASE_HOLD_SETTLE && task.capture.waiting) {
+      f->message = "等待到位，最多 5 秒，暂不采样。" + task.capture.waiting->detail(task.pose);
+    }
     for (std::size_t j = 0; j < kArmDof; ++j) {
       f->measured_effort_nm.push_back(latest_.measured[j]);
       f->model_effort_nm.push_back(latest_.model[j]);
@@ -341,10 +344,8 @@ private:
       }
     }
     if (task.phase != PHASE_HOLD_SETTLE && task.phase != PHASE_CAPTURING) {return;}
-    if (largest_delta(r.position, task.poses[task.pose]) > config.tolerance) {
-      fail("JTC 已结束，但实际姿态未达到辨识采样精度");
-      return;
-    }
+    const PoseError error{r.position, task.poses[task.pose], config.tolerance};
+    if (!task.capture.at_pose(error, task.pose, Clock::now() >= task.arrival_deadline)) {return;}
     if (task.capture.append(r, config.speed, config.drift, goal->settle_time_s, goal->capture_window_s)) {
       task.data.add_pose(task.capture);
       task.capture = {};
@@ -377,7 +378,8 @@ private:
       }
       task.phase = PHASE_HOLD_SETTLE;
       const auto goal = task.handle->get_goal();
-      task.deadline = Clock::now() + 5s + std::chrono::milliseconds(
+      task.arrival_deadline = Clock::now() + 5s;
+      task.deadline = task.arrival_deadline + std::chrono::milliseconds(
         static_cast<int64_t>(1000 * (goal->settle_time_s + goal->capture_window_s)));
     }
   }

@@ -25,6 +25,12 @@ supplied arm HOME on **all six axes** and within URDF hard limits. Only the
 first segment can enter the sampling range from outside. The start remains
 bound to the confirmed position within 0.003 rad. The 12 targets are unchanged.
 
+After JTC success the controller can wait up to 5 s for the measured pose to
+reach sampling accuracy (default 0.03 rad). It sends no extra trajectory.
+Feedback lists out-of-tolerance joints and their target and measured angles.
+Settling starts over after convergence. A persistent error aborts the trial,
+as does exceeding the 0.1 rad goal band or leaving tolerance during capture.
+
 The friction preset (`identification:=friction`) uses the standard managed MIT
 trajectory and compensation controllers. Switching either preset requires a
 supported, verified stop and a fresh manager. No automatic MoveIt or sweep starts.
