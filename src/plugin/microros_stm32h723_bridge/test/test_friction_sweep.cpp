@@ -218,6 +218,7 @@ TEST(FrictionSweep, TripleSweepsUseFixedBidirectionalPlateausAndReturn)
     EXPECT_LE(path.size(), 64u);
     EXPECT_DOUBLE_EQ(path.front().position, start);
     EXPECT_DOUBLE_EQ(path.front().time_s, 0.5);
+    EXPECT_NEAR(path.back().time_s, both ? 20.92857143 : offset ? 33.67777778 : 24.26363636, 1e-7);
     EXPECT_DOUBLE_EQ(path.back().position, start);
     EXPECT_DOUBLE_EQ(path.back().velocity, 0);
     const double first = both ? start - 0.12 : offset ? start - sign * 0.04 : start;
@@ -225,7 +226,7 @@ TEST(FrictionSweep, TripleSweepsUseFixedBidirectionalPlateausAndReturn)
     EXPECT_DOUBLE_EQ(path[transitions].position, first);
     size_t k = transitions;
     const auto speeds = both ? std::vector<double>{0.08, 0.14, 0.20} :
-      std::vector<double>{0.06, 0.11, 0.16};
+      std::vector<double>{0.06, offset ? 0.09 : 0.11, 0.16};
     for (double v : speeds) {
       for (size_t round = 0; round < rounds; ++round) {
         for (double end : {second, first}) {

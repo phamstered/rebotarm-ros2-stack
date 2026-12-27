@@ -142,7 +142,10 @@ inline std::vector<SweepPoint> friction_sweep_triple(
   const int direction = friction_direction(start, lower, upper);
   const bool offset = profile == "triple_negative_offset" || profile == "triple_positive_offset";
   const double first = offset ? start - direction * detail::short_end : start;
-  return detail::sweep_between(start, first, start + direction * radius, 2, {0.06, 0.11, 0.16});
+  // On the longer offset path the middle plateau can also form a
+  // well-separated pair with the fast plateau if slow feedback is noisy.
+  const double middle = offset ? 0.09 : 0.11;
+  return detail::sweep_between(start, first, start + direction * radius, 2, {0.06, middle, 0.16});
 }
 
 inline std::vector<SweepPoint> friction_sweep_wide(
