@@ -11,8 +11,57 @@ namespace microros_stm32h723_bridge::gravity_identification
 constexpr uint8_t kManaged = 4;
 constexpr uint8_t kManagedWide = 5;
 constexpr double kStartTolerance = 0.003;
+// The managed preset runs without move_group. Keep this reference in sync
+// with arm/home in rebotarm.srdf and the desktop preview. It is never a goal.
+constexpr ArmValues kManagedHome{0., -0.01, -0.01, 0., 0., 0.};
+constexpr double kHomeTolerance = 0.1;
 constexpr ArmValues kCenters{0., -0.70, -0.80, 0., 0., 0.};
 constexpr ArmValues kAmplitudes{0.45, 0.40, 0.45, 0.30, 0.25, 0.35};
+
+inline void require_home_start(const ArmValues & q)
+{
+  for (std::size_t j = 0; j < kArmDof; ++j) {
+    if (!(std::abs(q[j] - kManagedHome[j]) <= kHomeTolerance)) {
+      throw std::invalid_argument(
+        "J" + std::to_string(j + 1) + " 偏离 HOME 超过 0.1 rad，不能从大行程区间外起步");
+    }
+  }
+}
+
+// Admit the whole measured posture, never a mixture of per-joint exceptions.
+// Only the initial segment can span the gap from HOME to the sampling interval.
+inline ArmRanges wide_start_limits(
+  const ArmValues & from, const ArmRanges & hard, const ArmRanges & wide)
+{
+  if (!inside(from, hard)) {throw std::invalid_argument("实测起点超出 URDF 硬限位");}
+  if (inside(from, wide)) {return wide;}
+  if (!inside(kManagedHome, hard)) {throw std::invalid_argument("HOME 超出 URDF 硬限位");}
+  require_home_start(from);
+  auto limits = wide;
+  for (std::size_t j = 0; j < kArmDof; ++j) {
+    // Allow small encoder fluctuations while JTC takes over. Bound the
+    // outside edge once, without extending HOME or the URDF hard stops.
+    if (from[j] < wide[j].lower) {
+      limits[j].lower = std::max(
+        {from[j] - kStartTolerance, hard[j].lower, kManagedHome[j] - kHomeTolerance});
+    } else if (from[j] > wide[j].upper) {
+      limits[j].upper = std::min(
+        {from[j] + kStartTolerance, hard[j].upper, kManagedHome[j] + kHomeTolerance});
+    }
+  }
+  return limits;
+}
+
+// Close each entry as soon as the joint reaches its regular interval.
+inline bool in_wide_approach(
+  const ArmValues & q, const ArmRanges & wide, ArmRanges & limits)
+{
+  if (!inside(q, limits)) {return false;}
+  for (std::size_t j = 0; j < kArmDof; ++j) {
+    if (wide[j].contains(q[j])) {limits[j] = wide[j];}
+  }
+  return true;
+}
 
 inline std::optional<ArmValues> confirmed_start(const std::string & text)
 {

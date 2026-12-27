@@ -71,6 +71,8 @@ ros2_control 控制器层（controller_manager）
 
 [重力辨识](./gravity-identification)的受管模式下，Desk Bridge 将目标交给 `gravity_identification_controller`。该控制器独占六轴 effort，调用专用 JTC 换姿，按实测反馈拟合。MicroRosSystem 统一发送掩码 MIT 命令。独立的 `/StartGravityID` 只用于旧版独占环境。
 
+受管大行程由桌面预览、控制器独立复核。仅首段允许从[六轴 HOME 附近](./gravity-identification#大行程从-home-附近起步)直接进入采样区间。Bridge 传递已确认的实测起点和原范围，无需 MoveIt 提供在线 HOME，也不更改 JTC 容差。
+
 [自动摩擦辨识](./identification-compensation)使用插件安装的轨迹生成库，由 Desk Bridge 根据实测起点生成单轴轨迹并经当前受管 MIT JTC 下发。小行程默认两档，优先对称往返，只有一侧可用时核对起点和方向再生成单侧轨迹。可选三档由 Bridge 与轨迹库按已确认的起点、实际反馈和限位核对双侧、偏置或单侧方案。三档不与大行程混用。两条路径均可选大行程。重力节点按已加载的六轴 URDF、摩擦轨迹库按测试轴限位，分别重算有效范围并核对已确认的预览。桌面端从带源时间的 JointState 进行正反向配对。参数应用通过控制器的原子参数服务及回读完成，STM32 协议保持不变。
 
 硬件 `write()` 转发当轮控制器力矩并按协议槽位限幅，无轨迹积分补偿。常规重力前馈来自 `gravity_compensation_controller`，标定由独立的互斥控制器计算。显式 MIT HOLD 仍可逐帧更新重力，见 [控制器](./controllers#mit-前馈力矩与主动-hold)。

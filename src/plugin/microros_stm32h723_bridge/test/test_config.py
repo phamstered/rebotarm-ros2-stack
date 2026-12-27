@@ -650,3 +650,12 @@ def test_gravity_identification_has_dedicated_jtcs_and_unchanged_mit_constraints
         'update_rate', 'joint_state_broadcaster', 'gravity_identification_controller',
         'gravity_id_arm_controller', 'gravity_id_gripper_controller'}
     assert 'gravity_compensation_controller' not in profile
+
+
+def test_managed_gravity_home_matches_arm_reference_without_running_move_group():
+    srdf = PACKAGE_ROOT.parents[1] / 'rebotarm_moveit_config/config/rebotarm.srdf'
+    home = ET.parse(srdf).find("group_state[@name='home'][@group='arm']")
+    reference = {j.get('name'): float(j.get('value')) for j in home}
+    header = (PACKAGE_ROOT / 'include/microros_stm32h723_bridge/managed_gravity.hpp').read_text()
+    values = header.split('kManagedHome{', 1)[1].split('}', 1)[0]
+    assert [float(x) for x in values.split(',')] == [reference[f'joint{j}'] for j in range(1, 7)]
