@@ -107,12 +107,18 @@ def exercise(peer, full=False):
     assert not send(bad).accepted
     bad = goal(peer)
     bad.pose_set_id[1] = '0,0,0,0,0,0'
+    drift = goal(peer)
+    start = drift.pose_set_id[1].split(',')
+    start[0] = str(int(start[0]) + 4000)
+    drift.pose_set_id[1] = ','.join(start)
     limited = goal(peer)
     limited.max_effort_nm = .01
-    for g in (bad, goal(peer, 1), limited):
+    for g in (bad, drift, goal(peer, 1), limited):
         reply = monitor(send(g))
         assert reply.status == GoalStatus.STATUS_ABORTED and not reply.result.success
         assert not any(p == 3 for p, _ in phases)
+        if g is drift:
+            assert '起点已变化' in reply.result.message
     missing = send(goal(peer))
     assert missing.accepted and not send(goal(peer)).accepted
     assert fixture.result(missing.get_result_async(), 6).status == GoalStatus.STATUS_ABORTED
@@ -155,14 +161,19 @@ def main(gravity_test=exercise, friction_test=check_friction):
     parser = argparse.ArgumentParser()
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--wide', action='store_true', help='run the complete large-range gravity path')
+    parser.add_argument('--home-start', action='store_true',
+                        help='start wide gravity near HOME, add --wide for all 12 poses')
     parser.add_argument('--preset', choices=['gravity', 'friction'], default='gravity')
     args = parser.parse_args()
-    if args.preset == 'friction' and (args.full or args.wide):
-        parser.error('--wide and --full apply only to gravity')
+    if args.preset == 'friction' and (args.full or args.wide or args.home_start):
+        parser.error('--wide, --home-start and --full apply only to gravity')
     rclpy.init()
     peer = Peer(full_feedback=True, feedback_period=.004, status_period=.05)
-    peer.wide = args.wide
-    if args.wide:
+    peer.wide = args.wide or args.home_start
+    if args.home_start:
+        # A measured HOME start. J2 and J3 are both outside the sampling interval.
+        peer.model.position = [-.0700, -.0105, -.0280, .0181, .0143, -.0158, -1.]
+    elif args.wide:
         peer.model.position = [0., -.7, -.8, 0., 0., 0., -1.]
     log = tempfile.NamedTemporaryFile(mode='w+')
     process = None

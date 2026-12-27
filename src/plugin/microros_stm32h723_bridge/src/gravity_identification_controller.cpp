@@ -75,6 +75,7 @@ struct Session
   int64_t lease_stamp{0};
   std::vector<ArmValues> poses;
   std::size_t pose{0};
+  ArmRanges approach{};
   Observations data;
   Capture capture;
   std::shared_future<Motion::SharedPtr> sent;
@@ -147,10 +148,15 @@ public:
 private:
   bool is_wide() const {return session_->handle->get_goal()->mode == kManagedWide;}
 
-  void check_path(const ArmValues & from, const ArmValues & to)
+  ArmRanges check_path(const ArmValues & from, const ArmValues & to, bool first)
   {
     const auto limit = session_->handle->get_goal()->max_effort_nm;
-    preflight_segment(from, to, is_wide() ? &config.wide : &config.hard, [&](const ArmValues & q) {
+    auto bounds = is_wide() ? config.wide : config.hard;
+    if (first && is_wide()) {
+      if (!inside(to, config.wide)) {throw std::invalid_argument("首个目标超出大行程区间");}
+      bounds = wide_start_limits(from, config.hard, config.wide);
+    }
+    preflight_segment(from, to, &bounds, [&](const ArmValues & q) {
         const auto g = model.compute({q.begin(), q.end()});
         for (std::size_t j = 0; j < kArmDof; ++j) {
           if (!(std::abs(g[j]) <= effort_limit(j, config.limits[j], limit))) {
@@ -158,6 +164,7 @@ private:
           }
         }
       });
+    return bounds;
   }
 
   void check_start()
@@ -166,6 +173,7 @@ private:
     if (!target || largest_delta(latest_.position, *target) > kStartTolerance) {
       throw std::runtime_error("六轴起点已变化，请重新预览并确认");
     }
+    if (is_wide() && !inside(latest_.position, config.wide)) {require_home_start(*target);}
     if (!stationary(latest_.position, latest_.position, latest_.velocity, config.speed, config.drift)) {
       throw std::runtime_error("机械臂尚未停稳");
     }
@@ -178,8 +186,9 @@ private:
     task.poses = gravity_poses(kCenters, kAmplitudes, is_wide() ? &config.wide : nullptr);
     Observations prediction;
     auto from = latest_.position;
-    for (const auto & pose : task.poses) {
-      check_path(from, pose);
+    for (std::size_t i = 0; i < task.poses.size(); ++i) {
+      const auto & pose = task.poses[i];
+      check_path(from, pose, i == 0);
       from = pose;
       const auto g = model.compute({pose.begin(), pose.end()});
       for (std::size_t j = 0; j < kArmDof; ++j) {prediction.model[j].push_back(g[j]);}
@@ -212,7 +221,7 @@ private:
       throw std::runtime_error("上一采样姿态不再稳定，拒绝继续换姿");
     }
     const auto & to = task.poses.at(task.pose);
-    check_path(latest_.position, to);
+    task.approach = check_path(latest_.position, to, task.pose == 0);
     const auto ms = duration_ms(latest_.position, to, task.handle->get_goal()->max_velocity_rad_s);
     Move::Goal goal;
     goal.trajectory.joint_names = joints;
@@ -313,7 +322,15 @@ private:
     }
     if (!task.failure.empty() || delta == 0 || task.phase == PHASE_ARMING) {return;}
     const auto goal = task.handle->get_goal();
-    if (!inside(r.position, is_wide() ? config.wide : config.hard)) {
+    if (is_wide() && task.pose == 0 && task.phase == PHASE_ARMED) {
+      // Still at rest, before dispatch. Recheck HOME on the raw feedback.
+      wide_start_limits(r.position, config.hard, config.wide);
+    } else if (is_wide() && task.pose == 0 && task.phase == PHASE_MOVING) {
+      if (!in_wide_approach(r.position, config.wide, task.approach)) {
+        fail("实测位置超出首段进入路径");
+        return;
+      }
+    } else if (!inside(r.position, is_wide() ? config.wide : config.hard)) {
       fail("实测位置超出确认行程");
       return;
     }

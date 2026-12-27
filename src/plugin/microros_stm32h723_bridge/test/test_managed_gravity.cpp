@@ -6,6 +6,80 @@
 namespace gi = microros_stm32h723_bridge::gravity_identification;
 using Goal = microros_stm32h723_bridge::action::GravityIdentification::Goal;
 
+constexpr gi::ArmRanges kHard{{
+    {-2.8, 2.8}, {-3.14, 0}, {-3.14, 0}, {-1.87, 1.57}, {-1.57, 1.57}, {-3.14, 3.14}}};
+constexpr gi::ArmValues kMeasuredHome{-.0700, -.0105, -.0280, .0181, .0143, -.0158};
+
+TEST(ManagedGravity, OnlyCompleteHomeOrAnOrdinaryInRangePostureCanStartWide)
+{
+  const auto wide = gi::wide_ranges(kHard);
+  EXPECT_EQ(gi::kManagedHome, (gi::ArmValues{0, -.01, -.01, 0, 0, 0}));
+  for (std::size_t j = 0; j < gi::kArmDof; ++j) {
+    for (const double sign : {-1., 1.}) {
+      auto q = gi::kManagedHome;
+      q[j] += sign * .1;
+      EXPECT_NO_THROW(gi::require_home_start(q));
+      if (gi::inside(q, kHard)) {
+        EXPECT_TRUE(gi::inside(q, gi::wide_start_limits(q, kHard, wide)));
+      } else {
+        EXPECT_THROW(gi::wide_start_limits(q, kHard, wide), std::invalid_argument);
+      }
+      q[j] += sign * .000001;
+      EXPECT_THROW(gi::wide_start_limits(q, kHard, wide), std::invalid_argument);
+    }
+  }
+  for (auto q : {gi::ArmValues{0, -.01, -.8, 0, 0, 0}, gi::ArmValues{0, -.14, -.14, 0, 0, 0},
+    gi::ArmValues{0, .000001, -.01, 0, 0, 0}, gi::ArmValues{0, -.01, -.01, 0, NAN, 0}})
+  {
+    EXPECT_THROW(gi::wide_start_limits(q, kHard, wide), std::invalid_argument);
+  }
+  const auto ordinary = gi::wide_start_limits(gi::kCenters, kHard, wide);
+  EXPECT_EQ(gi::preview(ordinary), gi::preview(wide));
+  auto custom = kHard;
+  custom[1].upper = -.02;
+  auto q = kMeasuredHome;
+  q[1] = -.03;
+  EXPECT_THROW(gi::wide_start_limits(q, custom, gi::wide_ranges(custom)), std::invalid_argument);
+}
+
+TEST(ManagedGravity, HomeEntryStartsAtFeedbackAndClosesPerAxisBeforeSampling)
+{
+  const auto wide = gi::wide_ranges(kHard);
+  auto limits = gi::wide_start_limits(kMeasuredHome, kHard, wide);
+  EXPECT_FALSE(gi::inside(kMeasuredHome, wide));
+  EXPECT_DOUBLE_EQ(limits[0].upper, wide[0].upper);
+  EXPECT_DOUBLE_EQ(limits[1].lower, wide[1].lower);
+  auto q = kMeasuredHome;
+  q[1] += .0004;
+  EXPECT_TRUE(gi::in_wide_approach(q, wide, limits));
+  q[1] = kMeasuredHome[1] + .003001;
+  EXPECT_FALSE(gi::in_wide_approach(q, wide, limits));
+  q[1] = -.0001;
+  EXPECT_DOUBLE_EQ(gi::wide_start_limits(q, kHard, wide)[1].upper, 0.);
+  const auto poses = gi::gravity_poses(gi::kCenters, gi::kAmplitudes, &wide);
+  ASSERT_EQ(poses.size(), 12u);
+  for (const auto & pose : poses) {EXPECT_TRUE(gi::inside(pose, wide));}
+  auto feedback = limits;
+  std::vector<gi::ArmValues> path;
+  gi::preflight_segment(kMeasuredHome, poses.front(), &limits, [&](const auto & sample) {
+      EXPECT_TRUE(gi::inside(sample, kHard));
+      EXPECT_TRUE(gi::in_wide_approach(sample, wide, feedback));
+      path.push_back(sample);
+    });
+  ASSERT_GT(path.size(), 2u);
+  EXPECT_EQ(path.front(), kMeasuredHome);
+  EXPECT_EQ(path.back(), poses.front());
+  EXPECT_EQ(gi::preview(feedback), gi::preview(wide));
+  EXPECT_FALSE(gi::in_wide_approach(kMeasuredHome, wide, feedback));
+  q = kMeasuredHome;
+  q[1] = wide[1].upper;
+  EXPECT_TRUE(gi::in_wide_approach(q, wide, limits));
+  q[1] += .000001;
+  EXPECT_FALSE(gi::in_wide_approach(q, wide, limits));
+  EXPECT_THROW(gi::preflight_segment(kMeasuredHome, poses[0], &wide, [](auto) {}),
+    std::invalid_argument);
+}
+
 TEST(ManagedGravity, RequiresBoundManagedRouteAndConfirmedStart)
 {
   Goal goal;

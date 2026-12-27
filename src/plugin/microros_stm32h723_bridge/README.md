@@ -20,6 +20,11 @@ with the supplied model. Activation alone does not start a trial. Completion
 does not apply parameters. The separate V1 `/StartGravityID` action still
 requires exclusive `state_only:=true` with verified DISABLE. Do not run both.
 
+Managed wide gravity also admits a measured start within 0.1 rad of the
+supplied arm HOME on **all six axes** and within URDF hard limits. Only the
+first segment can enter the sampling range from outside. The start remains
+bound to the confirmed position within 0.003 rad. The 12 targets are unchanged.
+
 The friction preset (`identification:=friction`) uses the standard managed MIT
 trajectory and compensation controllers. Switching either preset requires a
 supported, verified stop and a fresh manager. No automatic MoveIt or sweep starts.
