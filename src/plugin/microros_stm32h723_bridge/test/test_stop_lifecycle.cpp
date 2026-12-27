@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <limits>
 #include <cmath>
+#include <unistd.h>
 #include "microros_stm32h723_bridge/mit_effort_limits.hpp"
 #include "microros_stm32h723_bridge/micro_ros_system.hpp"
 
@@ -255,7 +256,124 @@ struct MicroRosSystemTestAccess
   }
 
   static std::shared_ptr<rclcpp::Node> node(MicroRosSystem & system) {return system.node_;}
+
+  static void check_retired_gravity(MicroRosSystem & s)
+  {
+    using Result = hardware_interface::return_type;
+    using Permit = srv::PrepareGravityRelease;
+    prepare(s);
+    s.set_state(rclcpp_lifecycle::State(2, "inactive"));
+    s.managed_drive_ = true;
+    s.identification_ = "gravity";
+    s.motion_inhibited_ = true;
+    s.rearm_ = MicroRosSystem::Rearm::Blocked;
+    s.first_hold_ack_ = true;
+    s.publish_timing_.last_seq = 123;
+    s.drive_boot_id_ = 31;
+    s.drive_epoch_ = 9;
+    s.position_claimed_mask_ = s.velocity_claimed_mask_ = 0x7f;
+    s.effort_claimed_mask_ = 0x3f;
+    const auto now = MotorModeGate::Clock::now();
+    s.status_received_at_ = now;
+    s.status_received_ = true;
+    s.status_.header.stamp = s.node_->now();
+    s.status_.mode = 3;
+    s.status_.active_joint_mask = 127;
+    s.status_.last_command_sequence = 4;
+    MotorModeGate::Snapshot m;
+    m.protocol_version = 4; m.boot_id = 32; m.control_epoch = 1;
+    m.mode = 3; m.disabled_verified = true; m.last_command_sequence = 4; m.verified_joint_mask = 127;
+    m.source_stamp = s.node_->now().nanoseconds();
+    s.motor_mode_gate_.observe(m, now);
+    Permit::Request req;
+    req.manager_pid = ::getpid(); req.previous_boot_id = 31; req.previous_control_epoch = 9;
+    req.last_publish_seq = 123; req.boot_id = 32; req.control_epoch = 1; req.disable_sequence = 4;
+    auto permit = [&](const Permit::Request & r) {
+        auto reply = std::make_shared<Permit::Response>();
+        s.prepare_gravity_release(std::make_shared<Permit::Request>(r), reply);
+        return reply->success;
+      };
+    std::vector<std::string> stop;
+    for (const auto & joint : s.joint_names_) {
+      stop.push_back(joint + "/position");
+      stop.push_back(joint + "/velocity");
+      if (joint != s.joint_names_.back()) {stop.push_back(joint + "/effort");}
+    }
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    auto bad = req; bad.manager_pid++;
+    EXPECT_FALSE(permit(bad));
+    bad = req; bad.previous_control_epoch++;
+    EXPECT_FALSE(permit(bad));
+    bad = req; bad.boot_id = req.previous_boot_id;
+    EXPECT_FALSE(permit(bad));
+    bad = req; bad.disable_sequence = 0;
+    EXPECT_FALSE(permit(bad));
+    s.motion_inhibited_ = false;
+    EXPECT_FALSE(permit(req));
+    s.motion_inhibited_ = true;
+    s.status_received_at_ = now - std::chrono::seconds(1);
+    EXPECT_FALSE(permit(req));
+    s.status_received_at_ = now;
+    auto update = [&](MotorModeGate::Snapshot frame) {
+        frame.source_stamp = ++m.source_stamp;
+        s.motor_mode_gate_.observe(frame, now);
+      };
+    auto invalid = m; invalid.enabled_joint_mask = 1; update(invalid);
+    EXPECT_FALSE(permit(req));
+    invalid = m; invalid.disabled_verified = false; update(invalid);
+    EXPECT_FALSE(permit(req));
+    invalid = m; invalid.verified_joint_mask = 63; update(invalid);
+    EXPECT_FALSE(permit(req));
+    invalid = m; invalid.lease_id = 2; update(invalid);
+    EXPECT_FALSE(permit(req));
+    invalid = m; invalid.switching = true; update(invalid);
+    EXPECT_FALSE(permit(req));
+    invalid = m; invalid.fault_code = 1; update(invalid);
+    EXPECT_FALSE(permit(req));
+    update(m);
+    ASSERT_TRUE(permit(req));
+    EXPECT_EQ(s.prepare_command_mode_switch({"joint1/position"}, stop), Result::ERROR);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    ASSERT_TRUE(permit(req));
+    auto partial = stop; partial.pop_back();
+    EXPECT_EQ(s.prepare_command_mode_switch({}, partial), Result::ERROR);
+    ASSERT_TRUE(permit(req));
+    partial.push_back(stop.front());
+    EXPECT_EQ(s.prepare_command_mode_switch({}, partial), Result::ERROR);
+    ASSERT_TRUE(permit(req));
+    s.set_state(rclcpp_lifecycle::State(3, "active"));
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    s.set_state(rclcpp_lifecycle::State(2, "inactive"));
+    ASSERT_TRUE(permit(req));
+    s.gravity_release_deadline_ = now;
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    ASSERT_TRUE(permit(req));
+    ASSERT_EQ(s.prepare_command_mode_switch({}, stop), Result::OK);
+    s.status_.last_command_sequence++;
+    EXPECT_EQ(s.perform_command_mode_switch({}, stop), Result::ERROR);
+    s.status_.last_command_sequence--;
+    ASSERT_TRUE(permit(req));
+    s.publish_timing_.last_seq++;
+    EXPECT_EQ(s.perform_command_mode_switch({}, stop), Result::ERROR);
+    s.publish_timing_.last_seq--;
+    ASSERT_TRUE(permit(req));
+    ASSERT_EQ(s.prepare_command_mode_switch({}, stop), Result::OK);
+    EXPECT_EQ(s.perform_command_mode_switch({}, stop), Result::OK);
+    EXPECT_EQ(s.position_claimed_mask_, 0U);
+    EXPECT_EQ(s.velocity_claimed_mask_, 0U);
+    EXPECT_EQ(s.effort_claimed_mask_, 0U);
+    EXPECT_FALSE(permit(req));
+    EXPECT_TRUE(s.motion_inhibited_);
+    EXPECT_FALSE(s.disable_requested_);
+    EXPECT_EQ(s.prepare_command_mode_switch({"joint1/position"}, {}), Result::ERROR);
+  }
 };
+
+TEST(MotorModeAdmission, RetiredGravityRequiresExplicitBoundReceiptAndCompleteRelease)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::check_retired_gravity(system);
+}
 
 TEST(MotorModeAdmission, PublishTimingIsSessionScopedAndSurvivesSequenceWrap)
 {

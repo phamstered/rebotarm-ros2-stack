@@ -240,6 +240,11 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
       prepare_drive_service_ = node_->create_service<srv::PrepareTrajectoryDrive>(
         "~/prepare_trajectory_drive",
         std::bind(&MicroRosSystem::prepare_trajectory_drive, this, std::placeholders::_1, std::placeholders::_2));
+      if (identification_ == "gravity") {
+        gravity_release_service_ = node_->create_service<srv::PrepareGravityRelease>(
+          "~/prepare_gravity_release",
+          std::bind(&MicroRosSystem::prepare_gravity_release, this, std::placeholders::_1, std::placeholders::_2));
+      }
     }
     switch_hold_service_ = node_->create_service<std_srvs::srv::Trigger>(
       "~/hold_for_switch",
@@ -309,14 +314,8 @@ hardware_interface::return_type MicroRosSystem::prepare_command_mode_switch(
   // particular never drop or swap its effort owner while the arm is loaded.
   if (identification_ == "gravity" && !stop_interfaces.empty()) {
     std::scoped_lock lock(status_mutex_, motor_control_mutex_);
-    const auto now = MotorModeGate::Clock::now();
-    if (!disable_requested_.load() || !disable_sequence_ || !status_received_ ||
-      now - status_received_at_ >= motor_control_status_timeout_ ||
-      status_.fault_code || status_.mode != msg::HardwareStatus::MODE_DISABLE ||
-      static_cast<int32_t>(status_.last_command_sequence - disable_sequence_) < 0 ||
-      static_cast<int32_t>(sequence_ - status_.last_command_sequence) < 0 ||
-      !motor_mode_gate_.confirms_disable(disable_sequence_, sequence_, now, motor_control_status_timeout_))
-    {
+    if (!gravity_release_allowed_locked(start_interfaces, stop_interfaces)) {
+      gravity_release_deadline_ = {};
       return hardware_interface::return_type::ERROR;
     }
   }
@@ -384,6 +383,10 @@ hardware_interface::return_type MicroRosSystem::perform_command_mode_switch(
     hardware_interface::return_type::OK)
   {
     return hardware_interface::return_type::ERROR;
+  }
+  if (identification_ == "gravity" && !stop_interfaces.empty()) {
+    std::lock_guard<std::mutex> lock(motor_control_mutex_);
+    gravity_release_deadline_ = {};
   }
   auto positions = position_claimed_mask_.load();
   auto velocities = velocity_claimed_mask_.load();

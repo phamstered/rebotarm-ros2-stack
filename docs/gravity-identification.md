@@ -40,6 +40,8 @@
 
 ### 受管接口
 
+若 STM32 重启并导致驱动中断，旧任务不能恢复。确认机械臂受支撑、夹爪可释放后，使用桌面「强制退出并恢复初始状态」。新启动需提供有效关闭回执，旧插件须已禁止运动。详见[重力辨识组的跨重启释放](./trajectory-shutdown#重力辨识组的跨重启释放)。关闭与释放过程不回零、不自动启动新任务。
+
 Action 为 `/gravity_identification_controller/identify`，沿用 `GravityIdentification` 消息。常规行程为 `mode=4`，`pose_set_id` 第一项固定为 `STANDARD_12_V1`。大行程为 `mode=5`，第一项为下文六轴范围预览。第二项都是已确认的 J1–J6 起点，单位为整数微弧度，以逗号连接。只接受 `lock_gripper=true`、`write_yaml=false`、`hot_reload=false` 和空输出路径。任务轴掩码须在 1–63 之间。
 
 Bridge 根据已接受的 ROS 目标 UUID 在 `/gravity_identification_controller/lease` 发送带时戳的 `action_msgs/msg/GoalInfo`。首个租约须在 3 秒内到达，之后超过 1 秒未续约会中止，其他目标、重复或过期的时间戳不能续约。桌面停止续约时 Bridge 也会取消任务。受管控制器不发布 V1 指令，不接受旧模式编号。直接发送单次 Action 不能替代桌面的租约和确认流程。

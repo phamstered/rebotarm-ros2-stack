@@ -30,6 +30,7 @@ find_package(rclcpp_action REQUIRED)
 find_package(controller_manager_msgs REQUIRED)
 find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
+find_package(lifecycle_msgs REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(action_msgs REQUIRED)
 find_package(control_msgs REQUIRED)
@@ -49,6 +50,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/MotorControlStatus.msg"
   "srv/MotorControl.srv"
   "srv/PrepareTrajectoryDrive.srv"
+  "srv/PrepareGravityRelease.srv"
   "msg/VlaJointChunk.msg"
   "action/GravityIdentification.action"
   DEPENDENCIES std_msgs action_msgs builtin_interfaces
@@ -58,6 +60,7 @@ set(HARDWARE_LIBRARY ${PROJECT_NAME}_hardware)
 add_library(${HARDWARE_LIBRARY} SHARED
   src/micro_ros_system.cpp
   src/drive_activation.cpp
+  src/gravity_release.cpp
   src/plugin_export.cpp
 )
 target_include_directories(${HARDWARE_LIBRARY} PUBLIC
@@ -65,6 +68,7 @@ target_include_directories(${HARDWARE_LIBRARY} PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 ament_target_dependencies(${HARDWARE_LIBRARY}
+  lifecycle_msgs
   rcl_interfaces
   hardware_interface
   pluginlib
@@ -270,9 +274,12 @@ if(BUILD_TESTING)
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py)
   add_test(NAME managed_gravity_home_lifecycle
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --home-start)
+  add_test(NAME managed_gravity_reset_lifecycle
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --reset)
   add_test(NAME managed_friction_lifecycle
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --preset friction)
   set_tests_properties(managed_gravity_lifecycle managed_gravity_home_lifecycle managed_friction_lifecycle
+    managed_gravity_reset_lifecycle
     PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE
     ENVIRONMENT "ROS_DOMAIN_ID=203;ROS_LOCALHOST_ONLY=1;FASTRTPS_DEFAULT_PROFILES_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../../joint_state_relay/config/fastdds_udp.xml")
   ament_add_gtest(test_gravity_identification_fit test/test_gravity_identification_fit.cpp)

@@ -22,6 +22,7 @@
 #include "microros_stm32h723_bridge/trajectory_drive.hpp"
 #include "microros_stm32h723_bridge/msg/motor_control_status.hpp"
 #include "microros_stm32h723_bridge/srv/motor_control.hpp"
+#include "microros_stm32h723_bridge/srv/prepare_gravity_release.hpp"
 #include "microros_stm32h723_bridge/srv/prepare_trajectory_drive.hpp"
 #include "microros_stm32h723_bridge/motor_mode_gate.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
@@ -87,6 +88,13 @@ private:
   bool motor_control_ready(const char * inhibit_stage = nullptr);
   bool activate_managed_drive(uint32_t previous_stop);
   bool stopped_session_locked(uint32_t sequence, MotorModeGate::Snapshot & snapshot) const;
+  void prepare_gravity_release(
+    const std::shared_ptr<srv::PrepareGravityRelease::Request> request,
+    std::shared_ptr<srv::PrepareGravityRelease::Response> response);
+  bool gravity_reset_proof_locked(
+    const srv::PrepareGravityRelease::Request & request, MotorModeGate::Clock::time_point now) const;
+  bool gravity_release_allowed_locked(
+    const std::vector<std::string> & start, const std::vector<std::string> & stop);
   void prepare_trajectory_drive(
     const std::shared_ptr<srv::PrepareTrajectoryDrive::Request> request,
     std::shared_ptr<srv::PrepareTrajectoryDrive::Response> response);
@@ -174,6 +182,7 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr timing_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr trajectory_drive_service_;
   rclcpp::Service<srv::PrepareTrajectoryDrive>::SharedPtr prepare_drive_service_;
+  rclcpp::Service<srv::PrepareGravityRelease>::SharedPtr gravity_release_service_;
   std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
   std::thread executor_thread_;
 
@@ -215,6 +224,10 @@ private:
   Rearm rearm_{Rearm::Cold};
   uint32_t prepared_sequence_{0};
   MotorModeGate::Clock::time_point preparation_deadline_{};
+  // Only for dropping all claims of an inhibited, superseded gravity session.
+  // Guarded by motor_control_mutex_. Never grants activation or a command.
+  srv::PrepareGravityRelease::Request gravity_release_{};
+  MotorModeGate::Clock::time_point gravity_release_deadline_{};
   std::atomic<bool> session_fault_{false};
   // Established only by the explicit activation transaction, never by readback alone.
   uint64_t drive_source_id_{0};

@@ -24,6 +24,12 @@ EXPECTED = {'joint_state_broadcaster', 'gravity_id_arm_controller',
 
 
 class Peer(fixture.Peer):
+    feedback_paused = False
+
+    def tick(self):
+        if not self.feedback_paused:
+            super().tick()
+
     def feedback_effort(self):
         # Known mock-only scale and bias for all observable joints.
         if self.frames:
@@ -208,6 +214,44 @@ def exercise(peer, full=False):
     action.destroy()
 
 
+def reset_shutdown(peer, command):
+    """Reproduce read timeout + replacement of the MCU, without stopping via the old plugin."""
+    def runtime():
+        return json.loads(peer.trigger('trajectory_drive_status'))
+
+    peer.feedback_paused = True
+    fixture.wait_until(lambda: runtime()['motion_inhibited'], 5, 'inhibit on feedback loss')
+    time.sleep(.2)
+    frozen = runtime()
+    sent = len(peer.frames)
+
+    def reboot():
+        positions = list(peer.model.position)
+        peer.model = fixture.MotorControlSim(boot_id=peer.model.boot_id + 1, supported_mask=127)
+        peer.model.position = positions
+        peer.feedback_paused = False
+
+    fixture.result(peer.executor.create_task(reboot))
+
+    def refuse(args, reason):
+        reply = subprocess.run(command + args, capture_output=True, text=True, timeout=25)
+        assert reply.returncode and reason in reply.stdout + reply.stderr, reply
+
+    refuse(['--recover-reset'], 'sequence=0')
+    # Only the synthetic MCU receives this explicit external receipt.
+    fixture.result(peer.executor.create_task(
+        lambda: peer.model.command_v1({'sequence': 1, 'mode': 3}, time.monotonic())))
+    fixture.wait_until(lambda: peer.model.disabled_verified and not peer.model.enabled_joint_mask)
+    refuse([], '强制退出')
+    subprocess.run(command + ['--recover-reset'], check=True, timeout=25)
+    end = runtime()
+    assert end['motion_inhibited'] and not end['ready'] and not end['prepared']
+    assert end['last_publish_seq'] == frozen['last_publish_seq'] and len(peer.frames) == sent
+    assert not peer.stops and not peer.errors and peer.model.last_command_sequence == 1
+    assert peer.model.disabled_verified and not peer.model.enabled_joint_mask
+    print('PASS inhibited gravity recovery used external proof, no new motion or DISABLE frames')
+
+
 def main(gravity_test=exercise, friction_test=check_friction):
     """Use the same isolated setup and teardown for optional Bridge stimuli."""
     parser = argparse.ArgumentParser()
@@ -216,7 +260,10 @@ def main(gravity_test=exercise, friction_test=check_friction):
     parser.add_argument('--home-start', action='store_true',
                         help='start wide gravity near HOME, add --wide for all 12 poses')
     parser.add_argument('--preset', choices=['gravity', 'friction'], default='gravity')
+    parser.add_argument('--reset', action='store_true', help='only exercise simulated gravity reset cleanup')
     args = parser.parse_args()
+    if args.reset and (args.preset != 'gravity' or args.full or args.wide or args.home_start):
+        parser.error('--reset is a separate gravity shutdown test')
     if args.preset == 'friction' and (args.full or args.wide or args.home_start):
         parser.error('--wide, --home-start and --full apply only to gravity')
     rclpy.init()
@@ -240,16 +287,20 @@ def main(gravity_test=exercise, friction_test=check_friction):
         fixture.wait_until(lambda: ready(peer, client, args.preset), 25, 'strict ID group activation')
         runtime = json.loads(peer.trigger('trajectory_drive_status'))
         assert runtime['identification'] == args.preset and runtime['drive_mode'] == 'MIT'
-        if args.preset == 'gravity':
-            gravity_test(peer, args.full or args.wide)
+        shutdown = ['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_shutdown.py',
+                    '--manager-pid', str(runtime['manager_pid'])]
+        if args.reset:
+            reset_shutdown(peer, shutdown)
         else:
-            friction_test(peer)
-        peer.trigger('hold_for_switch')
-        time.sleep(.3)
-        peer.trigger('disable')
-        fixture.wait_until(lambda: peer.model.disabled_verified and not peer.model.enabled_joint_mask)
-        subprocess.run(['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_shutdown.py',
-                        '--manager-pid', str(runtime['manager_pid'])], check=True, timeout=25)
+            if args.preset == 'gravity':
+                gravity_test(peer, args.full or args.wide)
+            else:
+                friction_test(peer)
+            peer.trigger('hold_for_switch')
+            time.sleep(.3)
+            peer.trigger('disable')
+            fixture.wait_until(lambda: peer.model.disabled_verified and not peer.model.enabled_joint_mask)
+            subprocess.run(shutdown, check=True, timeout=25)
         assert not fixture.result(client.call_async(ListControllers.Request()), 4).controller
         print('PASS shutdown verified DISABLE then unloaded the selected controllers')
         process.send_signal(signal.SIGINT)

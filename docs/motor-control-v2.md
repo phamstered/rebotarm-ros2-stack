@@ -242,6 +242,9 @@ managed、drive_mode、active、ready、motion_inhibited、hold_for_switch、joi
 motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。另有 manager_pid（进程号）、inactive_write_cycles（未激活写循环累计次数）、first_pos_vel_ack 与 first_mit_ack（对应驱动在当前生命周期的保持帧已获确认）。boot_id 和 source_id 使用字符串。
 受管实例报告 `resident_switch=true`、原始 `launch_drive_mode` 及 `prepared`。驱动切换时以运行时 `drive_mode` 和 `motor_speed_limit` 为准。新增 ROS 本地服务 `~/prepare_trajectory_drive`（`microros_stm32h723_bridge/srv/PrepareTrajectoryDrive`）只在受管硬件上提供，绑定 PID、固件启动号、代次、显式关闭序号、轴组、原驱动、目标驱动与速度上限。它只准备一次硬件激活，详见[状态机](./trajectory-session)。STM32 的消息和 MotorControl 协议不变。
 服务 `success=true` 只表示查询完成，`ready` 和固件的相同身份/实际模式仍须同时核验。
+
+专用重力预设还提供 ROS 本地服务 `~/prepare_gravity_release`（`microros_stm32h723_bridge/srv/PrepareGravityRelease`）。它只为[跨重启清理](./trajectory-shutdown#重力辨识组的跨重启释放)绑定一次整组释放所需的双路关闭证明。它不提供驱动准备、激活或电机指令能力，不改变 STM32 协议。
+
 首次激活在同一有界超时内等待 JointState、HardwareStatus、MotorControlStatus，
 不会因 DDS 订阅匹配先后不同而立即误报；缺失/过期反馈不会取得租约或使能。
 

@@ -1,0 +1,12 @@
+# Local, release-only interlock for an inhibited gravity group after an MCU reboot.
+# Never activates hardware, changes drives or publishes a JointCommand.
+uint64 manager_pid
+uint64 previous_boot_id
+uint32 previous_control_epoch
+uint32 last_publish_seq
+uint64 boot_id
+uint32 control_epoch
+uint32 disable_sequence
+---
+bool success
+string message
