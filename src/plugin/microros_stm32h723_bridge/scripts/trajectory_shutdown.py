@@ -157,6 +157,7 @@ class DrainSession(NamedTuple):
     drive: str
     lifecycle: int
     retired_hold_sequence: int
+    retired_gravity_sequence: int
 
 
 def check_snapshot(pid, drive, identity, runtime, components, controllers, *, recover_reset=False):
@@ -210,11 +211,19 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
     if preset not in ('none', 'gravity', 'friction') or (preset != 'none' and drive != 'MIT'):
         raise RuntimeError('invalid identification drive')
     expected = CONTROLLERS
+    retired_gravity_sequence = 0
     if preset == 'gravity':
         if runtime['joint_mask'] != 127:
             raise RuntimeError('gravity identification requires all seven axes')
         expected = GRAVITY_ID_CONTROLLERS
         allowed_active = set(expected)
+        if firmware != identity and not unbound:
+            seq = runtime.get('last_publish_seq')
+            if (not reset_cleanup or runtime.get('resident_switch') is not True or
+                    runtime.get('first_mit_ack') is not True or runtime.get('first_pos_vel_ack') is not False or
+                    runtime.get('lease_id') != 0 or type(seq) is not int or not 0 < seq < 2**32):
+                raise RuntimeError('cannot verify retired gravity group; preserve manager')
+            retired_gravity_sequence = seq
     states = {}
     for entry in controllers:
         name = entry.name
@@ -224,8 +233,11 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
                 (entry.state == 'active' and (name not in allowed_active or not runtime['active']))):
             raise RuntimeError(f'unexpected controller {name} type={entry.type} state={entry.state}')
         states[name] = entry.state
+    if retired_gravity_sequence and 'active' in states.values() and (
+            set(states) != set(expected) or set(states.values()) != {'active'}):
+        raise RuntimeError('only the entire active gravity group may release after reset')
     return DrainSession(firmware, active, runtime['joint_mask'], drive, state.id,
-                        retired_hold_sequence), states
+                        retired_hold_sequence, retired_gravity_sequence), states
 
 
 def drain(peer, *, before=None):
@@ -250,6 +262,8 @@ def drain(peer, *, before=None):
         confirm()
         print(f'已核验旧会话保持锁存且禁止运动，发布序列未变化 '
               f'(last_publish_seq={session.retired_hold_sequence})', flush=True)
+    elif session.retired_gravity_sequence:
+        confirm()
 
     if active:
         if session.lifecycle == UNCONFIGURED:
@@ -257,6 +271,9 @@ def drain(peer, *, before=None):
             # Configure only, never activate, and re-prove the old session first.
             peer.configure_for_release()
             session = session._replace(lifecycle=INACTIVE)
+            confirm()
+        if session.retired_gravity_sequence:
+            peer.prepare_gravity_release(session)
             confirm()
         peer.deactivate(active)
         states.update(dict.fromkeys(active, 'inactive'))
@@ -384,6 +401,26 @@ class RosPeer:
         if not reply.ok or reply.state.id != INACTIVE or reply.state.label != 'inactive':
             raise RuntimeError(f'expected inactive for controller release, got ok={reply.ok} '
                                f'{reply.state.label}({reply.state.id})')
+
+    def prepare_gravity_release(self, session):
+        if not self.recover_reset or session.lifecycle != INACTIVE or not session.retired_gravity_sequence:
+            raise RuntimeError('gravity release requires explicit reset recovery on inactive hardware')
+        from microros_stm32h723_bridge.srv import PrepareGravityRelease
+        from trajectory_services import wait_service
+        client = self.node.create_client(PrepareGravityRelease, PLUGIN + '/prepare_gravity_release')
+        try:
+            wait_service(self.ros, client, time.monotonic() + 2.)
+            request = PrepareGravityRelease.Request(
+                manager_pid=self.pid, previous_boot_id=int(session.firmware[0]),
+                previous_control_epoch=session.firmware[1], last_publish_seq=session.retired_gravity_sequence,
+                boot_id=int(self.proof.identity[0]), control_epoch=self.proof.identity[1],
+                disable_sequence=self.proof.sequence)
+            self.guard()
+            reply = self.call(client, request)
+            if not reply.success:
+                raise RuntimeError(f'retired gravity release refused: {reply.message}')
+        finally:
+            self.node.destroy_client(client)
 
     def deactivate(self, names):
         request = self.switch.srv_type.Request()

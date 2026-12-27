@@ -304,6 +304,14 @@ time-aligned feedback comparison or change its existing safety thresholds.
 
 ## Managed trajectory arrival criteria
 
+For a gravity identification session interrupted by an MCU reboot, see
+[releasing a retired gravity group](../../../docs/trajectory-shutdown.md).
+Only explicit reset recovery may prepare a full release against a different
+boot's verified global DISABLE. The local `~/prepare_gravity_release` service
+binds both sessions and the frozen publish sequence for up to two seconds.
+It cannot send motor commands or reactivate the hardware. Normal shutdown
+still requires an acknowledgement of the plugin's own stop.
+
 The arm JTC in `arm_controllers.yaml` accepts an absolute endpoint velocity
 error up to **0.1 rad/s** and a position error up to **0.05 rad** per arm joint.
 For `trajectory_drive_mode:=MIT`, `stm32h723_arm.launch.py` loads

@@ -2,6 +2,7 @@
 from concurrent.futures import Future
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace as Obj
 
@@ -607,3 +608,94 @@ def test_gravity_id_shutdown_accepts_only_its_own_group(monkeypatch):
     assert shutdown.drain(graph.peer) == list(shutdown.GRAVITY_ID_CONTROLLERS)
     assert not graph.controllers
     assert graph.writes[-1][1].name == 'joint_state_broadcaster'
+
+
+def retired_gravity(monkeypatch, *, hold=False):
+    graph = reset_after_hold(monkeypatch)
+    graph.runtime.update(identification='gravity', hold_for_switch=hold, lease_id=0)
+    graph.controllers = {n: Obj(name=n, type=t, state='active')
+                         for n, t in shutdown.GRAVITY_ID_CONTROLLERS.items()}
+    graph.permits = []
+    graph.reply = Obj(success=True, message='')
+
+    def create_client(kind, name):
+        assert name == shutdown.PLUGIN + '/prepare_gravity_release'
+
+        def send(req):
+            assert type(req) is Obj and graph.component.state.id == shutdown.INACTIVE
+            graph.permits.append(req)
+            future = Future()
+            future.set_result(graph.reply)
+            return future
+        return Obj(srv_name=name, service_is_ready=lambda: True, call_async=send,
+                   remove_pending_request=lambda _: None)
+
+    graph.peer.node.create_client = create_client
+    graph.peer.node.destroy_client = lambda client: None
+    monkeypatch.setitem(sys.modules, 'microros_stm32h723_bridge.srv',
+                        Obj(PrepareGravityRelease=Obj(Request=Obj)))
+    return graph
+
+
+@pytest.mark.parametrize('hold', [False, True])
+@pytest.mark.parametrize('state', [(1, 'unconfigured'), (2, 'inactive')])
+def test_retired_gravity_full_release_only(monkeypatch, hold, state):
+    graph = retired_gravity(monkeypatch, hold=hold)
+    graph.component.state = Obj(id=state[0], label=state[1])
+    graph.peer.recover_reset = False
+    with pytest.raises(RuntimeError, match='强制退出'):
+        shutdown.drain(graph.peer)
+    assert not graph.writes and not graph.permits
+    graph.peer.recover_reset = True
+    assert shutdown.drain(graph.peer) == list(shutdown.GRAVITY_ID_CONTROLLERS)
+    assert graph.permits == [Obj(manager_pid=99, previous_boot_id=83, previous_control_epoch=12,
+                                 last_publish_seq=94938, boot_id=84, control_epoch=12,
+                                 disable_sequence=1421)]
+    prefix = ['transition'] if state[0] == 1 else []
+    assert [name for name, _ in graph.writes] == prefix + ['switch'] + ['remove'] * 4
+    assert set(graph.writes[len(prefix)][1].deactivate_controllers) == set(shutdown.GRAVITY_ID_CONTROLLERS)
+    assert not graph.controllers
+
+
+@pytest.mark.parametrize('invalidate', [
+    lambda g: g.runtime.update(last_publish_seq=0),
+    lambda g: g.runtime.update(first_mit_ack=False),
+    lambda g: g.runtime.update(first_pos_vel_ack=True),
+    lambda g: g.runtime.update(lease_id=2),
+    lambda g: g.runtime.update(prepared=True),
+    lambda g: g.controllers.pop('gravity_id_gripper_controller'),
+    lambda g: setattr(g.controllers['gravity_identification_controller'], 'state', 'inactive'),
+    lambda g: setattr(g.component, 'state', Obj(id=3, label='active')),
+])
+def test_unverifiable_gravity_group_cannot_prepare(monkeypatch, invalidate):
+    graph = retired_gravity(monkeypatch)
+    invalidate(graph)
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert not graph.writes and not graph.permits
+
+
+@pytest.mark.parametrize('change', ['denied', 'sequence', 'hold', 'boot', 'receipt', 'prepared'])
+def test_gravity_permit_cannot_override_new_snapshot(monkeypatch, change):
+    graph = retired_gravity(monkeypatch)
+    issue = graph.peer.prepare_gravity_release
+
+    def prepare(session):
+        graph.reply.success = change != 'denied'
+        issue(session)
+        if change == 'sequence':
+            graph.runtime['last_publish_seq'] += 1
+        elif change == 'hold':
+            graph.runtime['hold_for_switch'] = True
+        elif change == 'boot':
+            graph.status['boot_id'] += 1
+        elif change == 'receipt':
+            graph.status['last_command_sequence'] += 1
+        elif change == 'prepared':
+            graph.runtime['prepared'] = True
+
+    graph.peer.prepare_gravity_release = prepare
+    with pytest.raises(RuntimeError):
+        shutdown.drain(graph.peer)
+    assert len(graph.permits) == 1
+    assert [n for n, _ in graph.writes] == ['transition']
