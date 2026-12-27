@@ -150,7 +150,8 @@ def exercise(peer, full=False):
     action.destroy()
 
 
-def main():
+def main(gravity_test=exercise, friction_test=check_friction):
+    """Use the same isolated setup and teardown for optional Bridge stimuli."""
     parser = argparse.ArgumentParser()
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--wide', action='store_true', help='run the complete large-range gravity path')
@@ -177,9 +178,9 @@ def main():
         runtime = json.loads(peer.trigger('trajectory_drive_status'))
         assert runtime['identification'] == args.preset and runtime['drive_mode'] == 'MIT'
         if args.preset == 'gravity':
-            exercise(peer, args.full or args.wide)
+            gravity_test(peer, args.full or args.wide)
         else:
-            check_friction(peer)
+            friction_test(peer)
         peer.trigger('hold_for_switch')
         time.sleep(.3)
         peer.trigger('disable')
