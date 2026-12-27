@@ -184,3 +184,72 @@ TEST(FrictionSweep, WideSweepsBothSpeedsAndReturnsWithoutOvershootingNearAnEndpo
     }
   }
 }
+
+TEST(FrictionSweep, TripleProfileRespectsTheGuardAndPreview)
+{
+  using namespace microros_stm32h723_bridge::identification;
+  EXPECT_EQ(REBOTARM_HAS_TRIPLE_FRICTION, 1);
+  EXPECT_EQ(triple_friction_profile(-0.13, -3.14, 0), "triple_both");
+  EXPECT_EQ(triple_friction_profile(-0.05, -3.14, 0), "triple_negative_offset");
+  EXPECT_EQ(triple_friction_profile(-0.049999, -3.14, 0), "triple_negative");
+  EXPECT_EQ(triple_friction_profile(0.05, 0, 3.14), "triple_positive_offset");
+  EXPECT_EQ(triple_friction_profile(0.01, 0, 3.14), "triple_positive");
+  EXPECT_THROW(triple_friction_profile(-0.009, -3.14, 0), std::invalid_argument);
+  EXPECT_THROW(triple_friction_profile(0, -0.12, 0.12), std::invalid_argument);
+  EXPECT_THROW(triple_friction_profile(NAN, -1, 1), std::invalid_argument);
+  EXPECT_THROW(triple_friction_profile(0, -1, INFINITY), std::invalid_argument);
+  EXPECT_THROW(friction_sweep_triple(-0.049, -3.14, 0, "triple_negative_offset"), std::invalid_argument);
+  EXPECT_THROW(friction_sweep_triple(0, -1, 1, "triple_positive"), std::invalid_argument);
+  EXPECT_THROW(friction_sweep_triple(0, -1, 1, "custom"), std::invalid_argument);
+}
+
+TEST(FrictionSweep, TripleSweepsUseFixedBidirectionalPlateausAndReturn)
+{
+  using namespace microros_stm32h723_bridge::identification;
+  for (double start : {-0.99, -0.93, -0.5, -0.07, -0.01}) {
+    const auto profile = triple_friction_profile(start, -1, 0);
+    const auto path = friction_sweep_triple(start, -1, 0, profile);
+    const bool both = start == -0.5;
+    const bool offset = start == -0.93 || start == -0.07;
+    const double sign = start < -0.5 ? 1.0 : -1.0;
+    const size_t transitions = both || offset ? 4u : 0u;
+    const size_t rounds = both ? 1u : 2u;
+    ASSERT_EQ(path.size(), 1 + 2 * transitions + 3 * rounds * 8);
+    EXPECT_LE(path.size(), 64u);
+    EXPECT_DOUBLE_EQ(path.front().position, start);
+    EXPECT_DOUBLE_EQ(path.front().time_s, 0.5);
+    EXPECT_DOUBLE_EQ(path.back().position, start);
+    EXPECT_DOUBLE_EQ(path.back().velocity, 0);
+    const double first = both ? start - 0.12 : offset ? start - sign * 0.04 : start;
+    const double second = both ? start + 0.12 : start + sign * 0.12;
+    EXPECT_DOUBLE_EQ(path[transitions].position, first);
+    size_t k = transitions;
+    const auto speeds = both ? std::vector<double>{0.08, 0.14, 0.20} :
+      std::vector<double>{0.06, 0.11, 0.16};
+    for (double v : speeds) {
+      for (size_t round = 0; round < rounds; ++round) {
+        for (double end : {second, first}) {
+          const double velocity = std::copysign(v, end - path[k].position);
+          EXPECT_DOUBLE_EQ(path[k + 1].velocity, velocity);
+          EXPECT_DOUBLE_EQ(path[k + 2].velocity, velocity);
+          EXPECT_GE(path[k + 2].time_s - path[k + 1].time_s, 0.35 - 1e-9);
+          EXPECT_DOUBLE_EQ(path[k + 4].position, end);
+          EXPECT_DOUBLE_EQ(path[k + 4].velocity, 0);
+          k += 4;
+        }
+      }
+    }
+    for (size_t i = 1; i < path.size(); ++i) {
+      const auto & a = path[i - 1];
+      const auto & b = path[i];
+      const double dt = b.time_s - a.time_s;
+      EXPECT_GT(dt, 0);
+      EXPECT_GE(b.position, -0.99);
+      EXPECT_LE(b.position, -0.01);
+      EXPECT_LE(std::abs(b.position - start), 0.120001);
+      EXPECT_LE(std::abs(b.velocity), both ? 0.20 : 0.16);
+      EXPECT_LE(std::abs(b.velocity - a.velocity) / dt, 0.500001);
+      EXPECT_NEAR(b.position - a.position, (a.velocity + b.velocity) * dt / 2, 1e-9);
+    }
+  }
+}
