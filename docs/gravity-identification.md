@@ -1,6 +1,6 @@
 # 全臂自动重力辨识
 
-`/StartGravityID` 驱动机械臂依次到达 12 个姿态，用静止时的实测力矩估计各轴重力比例和偏置。**即使只选择一个拟合轴，六个关节都会运动，旧版整组 MIT 指令也会作用于夹爪。** 内置姿态采用关节空间插值，无 MoveIt 碰撞规划。实机使用前须核对机械臂支撑、整条运动路径、周围净空、急停和结束后的停机安排。
+使用 **控制模式 → 重力辨识 · MIT** 可在受管会话中完成 12 个姿态的静置采样和拟合。**即使只选择一个拟合轴，六个关节都会运动。** 受管预设保持夹爪，旧版整组 MIT 指令也会作用于夹爪。 内置姿态采用关节空间插值，无 MoveIt 碰撞规划。实机使用前须核对机械臂支撑、整条运动路径、周围净空、急停和结束后的停机安排。
 
 只需复核记录时，可以在 [Debug Desk](https://phamstered.github.io/rebotarm-debug-desk/gravity-identification) 直接分析已有样本。摩擦力的自动往返由 `friction_sweep.hpp` 生成轨迹，使用受管 MIT JointTrajectoryController。两种辨识的结果应用及逐轴限幅见[运行时补偿](./identification-compensation)。
 
@@ -10,7 +10,25 @@
 
 节点在启动命令流前用实际模型核验所有选中轴。任何一个轴的模型跨度不足都会拒绝整次任务，结果消息列出问题轴。检查模型、安装方向和拟合轴选择，避免降低阈值来强行获得结果。已进入运动流程后，实际姿态仍须通过第二次拟合检查。
 
-## 2. 接口与启动
+## 2. 受管模式的操作顺序
+
+1. 先更新控制栈，再加载该 overlay 编译并重启配套 Bridge。使用原生桌面、默认 `/stm32` 话题和七轴配置。受管模式不启动旧节点。普通 Trajectory、POS_VEL 或只启动 Bridge 都无法接收此任务。
+2. 支撑好机械臂和夹爪，允许夹爪释放，确认无人处于行程内且急停可用。选择重力辨识预设，确认后完整重建控制会话。切换期间会失去保持力。等待驱动和[控制器组合](./controllers)核验通过。激活后以当前位置保持，不开始换姿。
+3. 在「重力与摩擦力辨识 → 自动重力任务」选择拟合轴、行程、速度和上限。核对实测起点、接近首姿的路径和后续全部姿态，确认支撑和线缆不干涉运动。大行程还要单独确认六轴范围。确认后任一轴起点偏移超过 0.003 rad 须重新预览。
+4. 任务启动后，`gravity_identification_controller` 负责模型前馈和采样，逐段调用 `/gravity_id_arm_controller/follow_joint_trajectory`。每段为两个零端速节点，三次插值，时长向上取整到毫秒，指定峰值速度为 0.001–0.15 rad/s。夹爪维持原目标。仅 MicroRosSystem 发布 `/stm32/joint_commands_masked`。
+5. 每个姿态要求 JTC 成功返回，六轴实测位置误差不超过 0.03 rad，速度绝对值不超过 0.02 rad/s，静置和采样漂移不超过 0.01 rad。每姿至少 5 个不同源时刻的样本。控制器校验模型力矩、实测姿态、七轴 MIT 身份、反馈和订阅。预检及运动中都保留逐轴限幅。`command_timeout_ms` 在受管任务中限制用于执行的关节反馈年龄，最多 250 ms。
+6. 正常完成时保持末姿。取消时只取消本任务的 JTC 目标，待动作终态和新鲜静止反馈确认，不回零、不自行失能。若取消后 2 秒仍无 JTC 终态，控制器请求 `hold_for_switch` 并锁住任务，须核验实际状态。故障、断电或驱动失效时不得假定仍有保持力。紧急情况按现场停机流程处置。
+7. 复核拟合值和残差并导出报告。受管模式禁止自动写入或热加载。支撑并退出专用模式后，按[运行时补偿](./identification-compensation)手动应用到普通补偿控制器。
+
+### 受管接口
+
+Action 为 `/gravity_identification_controller/identify`，沿用 `GravityIdentification` 消息。常规行程为 `mode=4`，`pose_set_id` 第一项固定为 `STANDARD_12_V1`。大行程为 `mode=5`，第一项为下文六轴范围预览。第二项都是已确认的 J1–J6 起点，单位为整数微弧度，以逗号连接。只接受 `lock_gripper=true`、`write_yaml=false`、`hot_reload=false` 和空输出路径。任务轴掩码须在 1–63 之间。
+
+Bridge 根据已接受的 ROS 目标 UUID 在 `/gravity_identification_controller/lease` 发送带时戳的 `action_msgs/msg/GoalInfo`。首个租约须在 3 秒内到达，之后超过 1 秒未续约会中止，其他目标、重复或过期的时间戳不能续约。桌面停止续约时 Bridge 也会取消任务。受管控制器不发布 V1 指令，不接受旧模式编号。直接发送单次 Action 不能替代桌面的租约和确认流程。
+
+## 旧版独占模式的接口与启动
+
+以下 `/StartGravityID` 的启动方式、模式编号、短时 HOLD 和 YAML 选项仅适用于旧版独占环境。请勿在受管控制运行期间启动。
 
 服务器类型为 `microros_stm32h723_bridge/action/GravityIdentification`，完整定义见包内 `action/GravityIdentification.action`。启动服务器本身不下发运动。建议在 Jetson 的两个终端分别运行以下命令，两个终端都需要加载相同的 ROS 2 Humble 环境及工作区。
 
@@ -88,7 +106,7 @@ Action 仍用原字段。大行程要求 `mode=2` 和恰好两项 `pose_set_id=[
 
 大行程采用三次曲线 `3t² − 2t³`，归一化时间 `t` 从 0 到 1。每段两端速度为零，时长为 `max(1 秒, 1.5 × 六轴最大位移 / 指定峰值速度)`，还需另计每个姿态的静置和采样时间。
 
-## 3. 运动前后如何核验
+## 3. 旧版独占模式的运动与停止核验
 
 1. 节点要求 `/stm32/joint_states`、`/stm32/status`、`/stm32/motor_control_status` 的源时间和接收时间都新鲜。默认有效期 250 ms，源时间最多超前 50 ms。六轴位置、速度和力矩按名称匹配，拒绝缺项、重复轴名和非有限数值。接收重复时间戳不会续期。
 2. 硬件须无故障、全七轴为已核验 MIT、无切换或 V2 所有者和租约。两路状态均须为 DISABLE 且匹配同一非零序列，驱动层同时要求 `enabled_joint_mask=0` 和 `disabled_verified=true`。从掩码或 V2 控制切换时，只有 HOLD 不能证明输出已关闭。
@@ -116,7 +134,7 @@ Action 仍用原字段。大行程要求 `mode=2` 和恰好两项 `pose_set_id=[
 
 Result 返回 `success`、`fault_code`、每轴比例、偏置、`rmse_per_joint`、总体 `rmse_total`、`yaml_path` 和 `message`。误差按保留样本计算，单位 N·m。未选轴在 Result 和 YAML 中使用节点先验，误差填 0。**不能把未选轴的先验当作本次测量结果。**
 
-### 4.3 写入与热加载
+### 4.3 旧版独占模式的写入与热加载
 
 YAML 的 `joint_mask` 标记有效项，`gravity_scales` 和 `torque_biases_nm` 按 J1–J6 排列。报告文件与控制器启动配置格式不同。控制器偏置参数为 `torque_biases`。
 
@@ -125,6 +143,15 @@ YAML 的 `joint_mask` 标记有效项，`gravity_scales` 和 `torque_biases_nm` 
 单独的 `state_only` 环境通常没有可更新的控制器。拟合成功时，热加载未确认会保留 `success=true` 并在消息中给出 `hot_reload deferred` 及原因。请求超时后实际状态未知，应先读回核验。`hot_reload ok` 仅表示参数读回匹配。
 
 ## 5. 隔离验证
+
+受管测试使用真实 ros2_control、专用 JTC 和模拟 MCU。只在与真实设备隔离且无其他节点的环境中运行。省略 `--full` 可单独验证保持、无效目标、互斥、取消、租约中断和失能退出。用 `--wide` 验证完整大行程，或用 `--preset friction` 验证摩擦预设。
+
+```bash
+ROS_DOMAIN_ID=203 ROS_LOCALHOST_ONLY=1 python3 \
+  src/plugin/microros_stm32h723_bridge/test/smoke_gravity_controller.py --full
+```
+
+### 旧版独占模式
 
 构建并加载插件与模型包后，在无机械臂连接的隔离环境中运行。脚本使用进程专属命令与反馈话题、模拟驱动和模拟参数服务，覆盖不可观测轴、所有权冲突、未核验 DISABLE、取消、采样时运动、完整 12 姿态以及保留非选中轴。
 

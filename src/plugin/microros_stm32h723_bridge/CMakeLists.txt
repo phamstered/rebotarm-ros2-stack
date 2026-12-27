@@ -32,6 +32,8 @@ find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(action_msgs REQUIRED)
+find_package(control_msgs REQUIRED)
+find_package(trajectory_msgs REQUIRED)
 find_package(builtin_interfaces REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -82,6 +84,7 @@ set(GRAVITY_CONTROLLER_LIBRARY ${PROJECT_NAME}_gravity_controller)
 add_library(${GRAVITY_CONTROLLER_LIBRARY} SHARED
   src/gravity_compensation.cpp
   src/gravity_compensation_controller.cpp
+  src/gravity_identification_controller.cpp
   src/joint4_calibration_controller.cpp
   src/vla_position_controller.cpp
 )
@@ -90,6 +93,10 @@ target_include_directories(${GRAVITY_CONTROLLER_LIBRARY} PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 ament_target_dependencies(${GRAVITY_CONTROLLER_LIBRARY}
+  action_msgs
+  control_msgs
+  trajectory_msgs
+  rclcpp_action
   ament_index_cpp
   controller_interface
   hardware_interface
@@ -256,6 +263,15 @@ if(BUILD_TESTING)
   target_compile_definitions(test_identification_controller PRIVATE
     TEST_URDF="${CMAKE_CURRENT_SOURCE_DIR}/../../rebotarm_gazebo/urdf/rebotarm.urdf")
   ament_target_dependencies(test_identification_controller controller_interface hardware_interface rclcpp rclcpp_lifecycle)
+  ament_add_gtest(test_managed_gravity test/test_managed_gravity.cpp)
+  target_include_directories(test_managed_gravity PRIVATE include)
+  target_link_libraries(test_managed_gravity "${cpp_typesupport_target}")
+  add_test(NAME managed_gravity_lifecycle
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py)
+  add_test(NAME managed_friction_lifecycle
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --preset friction)
+  set_tests_properties(managed_gravity_lifecycle managed_friction_lifecycle PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE
+    ENVIRONMENT "ROS_DOMAIN_ID=203;ROS_LOCALHOST_ONLY=1;FASTRTPS_DEFAULT_PROFILES_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../../joint_state_relay/config/fastdds_udp.xml")
   ament_add_gtest(test_gravity_identification_fit test/test_gravity_identification_fit.cpp)
   target_include_directories(test_gravity_identification_fit PRIVATE include)
 endif()

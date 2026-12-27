@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Isolated managed MIT + real JTC + calibrated synthetic sensor. Never run against a live graph."""
+import argparse
+import json
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import time
+
+import smoke_managed_trajectory as fixture  # Enforces ROS_LOCALHOST_ONLY and domain 200..232
+import rclpy
+from action_msgs.msg import GoalInfo, GoalStatus
+from controller_manager_msgs.srv import ListControllers, SwitchController
+from microros_stm32h723_bridge.action import GravityIdentification
+from rclpy.action import ActionClient
+
+fixture.ROOT = '/stm32'
+fixture.MASK = 127
+ACTION = '/gravity_identification_controller/identify'
+LEASE = '/gravity_identification_controller/lease'
+EXPECTED = {'joint_state_broadcaster', 'gravity_id_arm_controller',
+            'gravity_id_gripper_controller', 'gravity_identification_controller'}
+
+
+class Peer(fixture.Peer):
+    def feedback_effort(self):
+        # Known mock-only scale and bias for all observable joints.
+        if self.frames:
+            return [1.05 * float(x) + .04 for x in self.frames[-1][2].effort]
+        return super().feedback_effort()
+
+
+def goal(peer, mask=30):
+    start = ','.join(str(round(float(p) * 1e6)) for p in peer.model.position[:6])
+    wide = getattr(peer, 'wide', False)
+    route = ('-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,'
+             '-1000000:1000000,-1500000:1500000') if wide else 'STANDARD_12_V1'
+    return GravityIdentification.Goal(mode=5 if wide else 4, joint_mask=mask, pose_set_id=[route, start],
+        lock_gripper=True, capture_window_s=.2, settle_time_s=.25, max_velocity_rad_s=.15,
+        max_effort_nm=10., command_timeout_ms=100.)
+
+
+def ready(peer, client, preset):
+    states = fixture.result(client.call_async(ListControllers.Request()), 4).controller
+    active = {c.name for c in states if c.state == 'active'}
+    if preset == 'gravity':
+        group = active == EXPECTED and len(states) == len(EXPECTED)
+    else:
+        group = (active == {'joint_state_broadcaster', 'arm_trajectory_controller',
+                            'gripper_trajectory_controller', 'gravity_compensation_controller'}
+                 and all(c.name not in EXPECTED - {'joint_state_broadcaster'} for c in states))
+    return group and bool(json.loads(peer.trigger('trajectory_drive_status'))['first_mit_ack'])
+
+
+def check_friction(peer):
+    action = ActionClient(peer.node, GravityIdentification, ACTION)
+    assert not action.wait_for_server(timeout_sec=.5)
+    action.destroy()
+    assert all(x == 'MIT' and message.active_joint_mask == 127 for _, x, message in peer.frames)
+    assert not peer.errors and not peer.stops and not peer.model.fault_code
+    assert max(abs(a-b) for a,b in zip(peer.model.position, [-.2, 0., 0., 0., 0., 0., -1.])) < .0001
+    print('PASS friction uses standard MIT JTC and compensation, no automatic sweep')
+
+
+def exercise(peer, full=False):
+    action = ActionClient(peer.node, GravityIdentification, ACTION)
+    lease = peer.node.create_publisher(GoalInfo, LEASE, 1)
+    assert action.wait_for_server(timeout_sec=6)
+    phases = []
+    initial = list(peer.model.position)
+    def send(g):
+        phases.clear()
+        return fixture.result(action.send_goal_async(g,
+            feedback_callback=lambda m: phases.append((m.feedback.phase, m.feedback.pose_index))))
+    def monitor(handle, *, cancel=False, expire=False, timeout=10):
+        assert handle.accepted
+        future = handle.get_result_async()
+        start = time.monotonic()
+        while not future.done():
+            assert time.monotonic() < start + timeout, phases[-4:]
+            if not expire or not any(p == 3 for p, _ in phases):
+                lease.publish(GoalInfo(goal_id=handle.goal_id, stamp=peer.node.get_clock().now().to_msg()))
+            if cancel and any(p == 3 for p, _ in phases):
+                time.sleep(.3)
+                assert fixture.result(handle.cancel_goal_async()).goals_canceling
+                cancel = False
+            time.sleep(.05)
+        reply = future.result()
+        print('Terminal', reply.status, reply.result.message, phases[-3:], flush=True)
+        return reply
+    # A live request to drop the effort owner must not succeed.
+    switch = peer.node.create_client(SwitchController, '/controller_manager/switch_controller')
+    assert switch.wait_for_service(timeout_sec=3)
+    request = SwitchController.Request(deactivate_controllers=['gravity_identification_controller'],
+                                       strictness=SwitchController.Request.STRICT)
+    assert not fixture.result(switch.call_async(request), 4).ok
+    peer.node.destroy_client(switch)
+    bad = goal(peer)
+    bad.mode = 0
+    assert not send(bad).accepted
+    bad = goal(peer)
+    bad.pose_set_id[0] += '0'
+    assert not send(bad).accepted
+    bad = goal(peer)
+    bad.hot_reload = True
+    assert not send(bad).accepted
+    bad = goal(peer)
+    bad.pose_set_id[1] = '0,0,0,0,0,0'
+    limited = goal(peer)
+    limited.max_effort_nm = .01
+    for g in (bad, goal(peer, 1), limited):
+        reply = monitor(send(g))
+        assert reply.status == GoalStatus.STATUS_ABORTED and not reply.result.success
+        assert not any(p == 3 for p, _ in phases)
+    missing = send(goal(peer))
+    assert missing.accepted and not send(goal(peer)).accepted
+    assert fixture.result(missing.get_result_async(), 6).status == GoalStatus.STATUS_ABORTED
+    assert not any(p == 3 for p, _ in phases)
+    assert max(abs(a-b) for a, b in zip(initial, peer.model.position)) < .0001
+    print('PASS activation hold, invalid goal, wrong start, unobservable axis, exclusivity, no lease')
+    for cancel in (True, False):
+        reply = monitor(send(goal(peer)), cancel=cancel, expire=not cancel)
+        assert any(p == 3 for p, _ in phases), (phases, reply.result)
+        expected = GoalStatus.STATUS_CANCELED if cancel else GoalStatus.STATUS_ABORTED
+        assert reply.status == expected and not reply.result.success
+        if not cancel:
+            assert '租约' in reply.result.message
+        time.sleep(.3)
+        q = list(peer.model.position)
+        time.sleep(.3)
+        assert max(abs(a-b) for a,b in zip(q, peer.model.position)) < .0001
+    print('PASS user cancel and lease expiry cancel only the active child, holding position')
+    if full:
+        reply = monitor(send(goal(peer)), timeout=465 if peer.wide else 220)
+        assert reply.status == GoalStatus.STATUS_SUCCEEDED and reply.result.success
+        assert {i for p, i in phases if p == 5} == set(range(12)), phases
+        for j in range(1, 5):
+            assert abs(reply.result.gravity_scales[j] - 1.05) < .002, reply.result
+            assert abs(reply.result.torque_biases_nm[j] - .04) < .002, reply.result
+        print('PASS all 12 poses, recovered injected scale and bias', reply.result)
+    time.sleep(.4)
+    assert not peer.stops and not peer.errors, (len(peer.stops), peer.errors[:3])
+    assert abs(initial[6] - peer.model.position[6]) < .0001
+    assert all(d == 'MIT' and m.active_joint_mask == 127 for _, d, m in peer.frames)
+    assert not peer.model.fault_code and peer.model.enabled_joint_mask == 127
+    assert not json.loads(peer.trigger('trajectory_drive_status'))['hold_for_switch']
+    assert any(abs(v) > .1 for v in peer.frames[-1][2].effort)
+    print('PASS bounded MIT chain, no gripper displacement, fault, latched hold or implicit disable')
+    action.destroy()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--full', action='store_true')
+    parser.add_argument('--wide', action='store_true', help='run the complete large-range gravity path')
+    parser.add_argument('--preset', choices=['gravity', 'friction'], default='gravity')
+    args = parser.parse_args()
+    if args.preset == 'friction' and (args.full or args.wide):
+        parser.error('--wide and --full apply only to gravity')
+    rclpy.init()
+    peer = Peer(full_feedback=True, feedback_period=.004, status_period=.05)
+    peer.wide = args.wide
+    if args.wide:
+        peer.model.position = [0., -.7, -.8, 0., 0., 0., -1.]
+    log = tempfile.NamedTemporaryFile(mode='w+')
+    process = None
+    try:
+        client = peer.node.create_client(ListControllers, '/controller_manager/list_controllers')
+        package = Path(fixture.get_package_share_directory('microros_stm32h723_bridge'))
+        process = subprocess.Popen(['ros2', 'launch', 'microros_stm32h723_bridge',
+            'trajectory_mit.launch.py', 'enable_gripper:=true', 'identification:=' + args.preset,
+            'gains_file:=' + str(package / 'config/arm_gripper_mit_gains.yaml')],
+            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        assert client.wait_for_service(timeout_sec=15)
+        fixture.wait_until(lambda: ready(peer, client, args.preset), 25, 'strict ID group activation')
+        runtime = json.loads(peer.trigger('trajectory_drive_status'))
+        assert runtime['identification'] == args.preset and runtime['drive_mode'] == 'MIT'
+        if args.preset == 'gravity':
+            exercise(peer, args.full or args.wide)
+        else:
+            check_friction(peer)
+        peer.trigger('hold_for_switch')
+        time.sleep(.3)
+        peer.trigger('disable')
+        fixture.wait_until(lambda: peer.model.disabled_verified and not peer.model.enabled_joint_mask)
+        subprocess.run(['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_shutdown.py',
+                        '--manager-pid', str(runtime['manager_pid'])], check=True, timeout=25)
+        assert not fixture.result(client.call_async(ListControllers.Request()), 4).controller
+        print('PASS shutdown verified DISABLE then unloaded the selected controllers')
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=20)
+    except Exception:
+        log.seek(0)
+        print(log.read()[-5500:], flush=True)
+        raise
+    finally:
+        if process:
+            fixture.terminate(process)
+        log.close()
+        peer.close()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

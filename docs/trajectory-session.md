@@ -2,6 +2,12 @@
 
 桌面选择 **Trajectory → MIT / POS_VEL → 启动或重建** 时，先确认机械臂有独立支撑、夹爪可释放。切换会短暂关闭全部电机输出。新会话从实测位置开始，不回零、不续跑旧轨迹。回零和直接关闭输出是独立操作。
 
+## 受管辨识模式
+
+桌面的 **重力辨识 · MIT** 和 **摩擦辨识 · MIT** 均复用受管 MIT 硬件。进入、退出或重建这两个预设需先支撑并核实输出关闭，完整重建控制会话，不使用常驻 Manager 热切换。选择预设不会发运动命令，激活后不自动启动 MoveIt。若原任务尚未终止，先取消并核验实际停稳。
+
+`scripts/start_arm_teleop.sh` 仅在 `--profile=trajectory_mit` 下接受 `--identification=gravity` 或 `--identification=friction`，默认 `none`。沿用 `--clean=false` 和 `--support-confirmed=true` 的前提。重力预设还要求 `--gripper=true`。只读驱动状态的 `identification` 必须与目标预设一致，随后校验专用或常规控制器组合。退出时 `trajectory_shutdown.py` 根据该字段限定可卸载的控制器，先核验 DISABLE。操作细节见[重力辨识](./gravity-identification)和[摩擦辨识](./identification-compensation)。
+
 ## 启动、切换与退出
 
 图中状态描述桌面、Jetson 和 STM32 共同完成的操作。桌面负责独占任务、切换前的保持与关闭、清理进程和启动 MoveIt。单独用 `scripts/start_arm_teleop.sh` 启动受管预设时，从新会话预检开始，要求输出已确认关闭且同域没有旧 Manager。

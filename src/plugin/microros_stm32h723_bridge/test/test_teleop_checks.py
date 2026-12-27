@@ -242,3 +242,15 @@ def test_manager_query_reports_service_and_preserves_failure(status):
     assert 'read response timeout' in result.stderr
     assert '/controller_manager/list_hardware_components' in result.stderr
     assert f'exit={status}' in result.stderr
+
+
+@pytest.mark.parametrize('flags', [
+    ['--profile=trajectory_mit', '--identification=gravity'],
+    ['--profile=trajectory_pos_vel', '--identification=gravity', '--gripper=true'],
+    ['--profile=trajectory_pos_vel', '--identification=friction'],
+    ['--identification=gravity', '--gripper=true'],
+    ['--profile=trajectory_mit', '--identification=custom'],
+])
+def test_unsupported_identification_stops_before_ros_setup(flags):
+    run = subprocess.run(['bash', str(SCRIPT), *flags], capture_output=True, text=True, timeout=3)
+    assert run.returncode == 2 and 'identification' in run.stderr

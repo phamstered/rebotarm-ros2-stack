@@ -70,9 +70,12 @@ def require_unique_session(node, discover_until=None):
         time.sleep(min(.01, left))
 
 
-def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False, *, resident=None):
+def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False, *, resident=None, identification='none'):
     if drive not in ('MIT', 'POS_VEL') or (gravity and drive != 'MIT'):
         raise ValueError('incompatible trajectory drive and gravity settings')
+    if identification not in ('none', 'gravity', 'friction') or (identification != 'none' and (
+            not gravity or drive != 'MIT' or resident or (identification == 'gravity' and not gripper))):
+        raise ValueError('identification requires a fresh MIT group and gravity ID requires a gripper')
     selected = ['joint_state_broadcaster', 'arm_trajectory_controller']
     if gripper:
         selected.append('gripper_trajectory_controller')
@@ -82,6 +85,12 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False, *
                           'vla_position_controller']
     if not gravity:
         preload.append(GRAVITY)
+
+    if identification == 'gravity':
+        # Separate JTC endpoints keep ordinary MoveIt/teleop/gripper commands out.
+        selected = ['joint_state_broadcaster', 'gravity_id_arm_controller',
+                    'gravity_id_gripper_controller', 'gravity_identification_controller']
+        preload = list(selected)
 
     status = resident.status if resident else node.create_client(Trigger, PLUGIN + '/trajectory_drive_status')
     components = resident.components if resident else node.create_client(
@@ -97,6 +106,7 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False, *
         reply = call(node, status, Trigger.Request(), deadline)
         snapshot = json.loads(reply.message) if reply.success else {}
         if (snapshot.get('manager_pid') != manager_pid or snapshot.get('managed') is not True
+                or snapshot.get('identification', 'none') != identification
                 or snapshot.get('drive_mode') != drive
                 or snapshot.get('joint_mask') != (127 if gripper else 63)):
             raise RuntimeError(f"unexpected session: expected PID {manager_pid}, "
@@ -221,11 +231,13 @@ def main():
     parser.add_argument('drive', choices=('MIT', 'POS_VEL'))
     parser.add_argument('gravity', choices=('true', 'false'))
     parser.add_argument('gripper', choices=('true', 'false'))
+    parser.add_argument('--identification', choices=('none', 'gravity', 'friction'), default='none')
     args = parser.parse_args(remove_ros_args(args=sys.argv)[1:])
     rclpy.init()
     node = rclpy.create_node('activate_trajectory')
     try:
-        activate(node, args.manager_pid, args.drive, args.gravity == 'true', args.gripper == 'true')
+        activate(node, args.manager_pid, args.drive, args.gravity == 'true', args.gripper == 'true',
+                 identification=args.identification)
     except Exception as exc:
         node.get_logger().error(f'{args.drive} startup stopped: {exc}; verify controller and hardware states')
         return 1

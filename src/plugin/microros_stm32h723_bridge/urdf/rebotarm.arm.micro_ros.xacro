@@ -1,6 +1,7 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="rebotarm_arm">
   <xacro:arg name="gains_file" default="$(find microros_stm32h723_bridge)/config/arm_mit_gains.yaml"/>
+  <xacro:arg name="identification" default="none"/>
   <xacro:arg name="drag_teaching" default="false"/>
   <xacro:arg name="enable_gripper" default="false"/>
   <xacro:arg name="trajectory_drive_mode" default="legacy"/>
@@ -12,6 +13,7 @@
   <ros2_control name="Stm32H723ArmSystem" type="system">
     <hardware>
       <plugin>microros_stm32h723_bridge/MicroRosSystem</plugin>
+      <param name="identification">$(arg identification)</param>
       <param name="command_topic">/stm32/joint_commands</param>
       <param name="state_topic">/stm32/joint_states</param>
       <param name="status_topic">/stm32/status</param>
@@ -33,6 +35,11 @@
       <param name="gripper_position_scale">-0.008612826752</param>
       <param name="gripper_position_offset">0.004282757541</param>
     </hardware>
+    <xacro:if value="${'$(arg identification)' == 'gravity'}">
+      <sensor name="gravity_id">
+        <state_interface name="source_time"/>
+      </sensor>
+    </xacro:if>
 
     <joint name="joint1">
       <command_interface name="position">

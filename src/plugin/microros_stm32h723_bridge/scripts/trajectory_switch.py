@@ -41,6 +41,8 @@ def options(argv):
 
 
 def check_origin(args, runtime, states):
+    require(runtime.get('identification', 'none') == 'none',
+            'identification sessions must be stopped and rebuilt')
     expected = set(CONTROLLERS)
     active = {'joint_state_broadcaster', ARM}
     if args.mask == 127:

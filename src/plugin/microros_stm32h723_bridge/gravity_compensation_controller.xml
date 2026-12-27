@@ -1,6 +1,12 @@
 <?xml version="1.0"?>
 <library path="microros_stm32h723_bridge_gravity_controller">
   <class
+    name="microros_stm32h723_bridge/GravityIdentificationController"
+    type="microros_stm32h723_bridge::GravityIdentificationController"
+    base_class_type="controller_interface::ControllerInterface">
+    <description>Managed static identification with dedicated JTC and bounded gravity effort.</description>
+  </class>
+  <class
     name="microros_stm32h723_bridge/GravityCompensationController"
     type="microros_stm32h723_bridge::GravityCompensationController"
     base_class_type="controller_interface::ControllerInterface">

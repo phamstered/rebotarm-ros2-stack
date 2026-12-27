@@ -71,6 +71,7 @@ private:
     std::array<double, kJointCount> velocity{};
     std::array<double, kJointCount> effort{};
     std::chrono::steady_clock::time_point received_at{};
+    int64_t source_ns{0};
     bool valid{false};
   };
 
@@ -204,6 +205,9 @@ private:
   bool launch_pos_vel_{false};
   std::atomic<bool> pos_vel_drive_{false};
   bool managed_drive_{false};
+  std::string identification_{"none"};
+  double identification_time_{0.0};
+  bool identification_ready(int64_t stamp);
   double pos_vel_raw_speed_cap_{0.2};
   // Guarded by motor_control_mutex_. A cold launch or an explicitly prepared
   // switch grants one activation attempt, even when the transaction fails.

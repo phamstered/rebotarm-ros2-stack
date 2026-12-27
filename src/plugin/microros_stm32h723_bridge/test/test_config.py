@@ -635,3 +635,18 @@ def test_controller_rate_overrides_are_manager_only():
         overlay = PACKAGE_ROOT / 'config' / f'arm_rate_{rate}.yaml'
         assert yaml.safe_load(overlay.read_text()) == {
             'controller_manager': {'ros__parameters': {'update_rate': rate}}}
+
+
+def test_gravity_identification_has_dedicated_jtcs_and_unchanged_mit_constraints():
+    profile = yaml.safe_load((PACKAGE_ROOT / 'config/arm_gravity_id.yaml').read_text())
+    normal = yaml.safe_load((PACKAGE_ROOT / 'config/arm_controllers.yaml').read_text())
+    mit = yaml.safe_load((PACKAGE_ROOT / 'config/arm_trajectory_mit.yaml').read_text())
+    expected = normal['arm_trajectory_controller']['ros__parameters']
+    expected['constraints'].update(mit['arm_trajectory_controller']['ros__parameters']['constraints'])
+    expected['allow_partial_joints_goal'] = False
+    assert profile['gravity_id_arm_controller']['ros__parameters'] == expected
+    assert profile['gravity_id_gripper_controller'] == normal['gripper_trajectory_controller']
+    assert set(profile['controller_manager']['ros__parameters']) == {
+        'update_rate', 'joint_state_broadcaster', 'gravity_identification_controller',
+        'gravity_id_arm_controller', 'gravity_id_gripper_controller'}
+    assert 'gravity_compensation_controller' not in profile
