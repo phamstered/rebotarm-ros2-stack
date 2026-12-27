@@ -21,7 +21,14 @@ small sweep, `friction_sweep_directional` verifies the direction against the
 measured start and URDF limits. It keeps the symmetric plan if both directions
 are available. With only one available direction, it moves 0.12 rad inward
 and back twice at each speed. The start and endpoints must stay at least
-0.01 rad from both limits. The optional wide paths require a
+0.01 rad from both limits. The default uses two speeds. For opt-in three-speed
+short sweeps, `triple_friction_profile` selects the confirmed route and
+`friction_sweep_triple` revalidates it. Symmetric sweeps use 0.08/0.14/0.20 rad/s.
+Near a limit the speeds are 0.06/0.11/0.16 rad/s. When a shorter opposite
+endpoint is available, the first motion goes 0.04 rad toward that endpoint
+before measuring against the longer 0.12 rad side. See the
+[route table](../../../docs/identification-compensation.md#三档小行程).
+The optional wide paths require a
 separately confirmed preview of the middle 90% of URDF travel intersected with
 the existing limits. Gravity mode 2 checks the six-axis preview, measured
 approach and all 11 transitions against the loaded model. Its peak velocity
