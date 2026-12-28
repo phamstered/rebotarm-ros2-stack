@@ -219,6 +219,8 @@ micro-ROS 一键守卫启动：`./scripts/start_arm_teleop.sh`（九段自检：
 DISABLE 一旦发出就保持到下一次 hardware `on_activate`：每帧序号递增，位置、速度、kp、kd、effort 为 0。当前实现不会在 DISABLE 后再跳回 RETURN，也没有轨迹积分项。未进容差时 RETURN 保持挂起，`start_arm_teleop.sh` 的退出清理不会在缺少 `mode=DISABLE, fault_code=0` 时拆掉控制器。现场被托住的臂可以另调 `/microros_stm32h723_hardware/disable` 直接释放输出；这不是回零成功。
 
 
+受管驱动一旦发出本生命周期的 DISABLE，状态查询中的 `ready` 即为 false，包括由 RETURN 正常转入 DISABLE 的情况。控制器仍可短暂显示为 active。重力辨识组要在[关闭证明通过后整组释放](./trajectory-shutdown#重力辨识后回零退出)，才能完成旧会话清理。
+
 ## 拖动示教与手动夹爪
 
 `./scripts/start_arm_teleop.sh --mode=teaching --clean=false` 使用专用

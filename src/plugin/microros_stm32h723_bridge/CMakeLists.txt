@@ -276,10 +276,12 @@ if(BUILD_TESTING)
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --home-start)
   add_test(NAME managed_gravity_reset_lifecycle
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --reset)
+  add_test(NAME managed_gravity_return_lifecycle
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --return-after-timeout)
   add_test(NAME managed_friction_lifecycle
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --preset friction)
   set_tests_properties(managed_gravity_lifecycle managed_gravity_home_lifecycle managed_friction_lifecycle
-    managed_gravity_reset_lifecycle
+    managed_gravity_reset_lifecycle managed_gravity_return_lifecycle
     PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE
     ENVIRONMENT "ROS_DOMAIN_ID=203;ROS_LOCALHOST_ONLY=1;FASTRTPS_DEFAULT_PROFILES_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../../joint_state_relay/config/fastdds_udp.xml")
   ament_add_gtest(test_gravity_identification_fit test/test_gravity_identification_fit.cpp)

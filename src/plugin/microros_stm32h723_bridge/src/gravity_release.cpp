@@ -7,6 +7,21 @@
 
 namespace microros_stm32h723_bridge
 {
+namespace
+{
+bool fresh_stop_stamps(
+  const msg::HardwareStatus & hw, const MotorModeGate::Snapshot & motor, int64_t ros_now)
+{
+  const auto fresh = [ros_now](int64_t stamp) {
+      return stamp > 0 && ros_now - stamp >= -50000000 && ros_now - stamp < 500000000;
+    };
+  const auto & stamp = hw.header.stamp;
+  return stamp.nanosec < 1000000000U &&
+         fresh(static_cast<int64_t>(stamp.sec) * 1000000000LL + stamp.nanosec) &&
+         fresh(static_cast<int64_t>(motor.source_stamp));
+}
+}  // namespace
+
 // The old plugin cannot attribute the new MCU's DISABLE to its own write loop.
 // Bind the external receipt to both identities and the frozen motion sequence.
 // Both status_mutex_ and motor_control_mutex_ are held by the caller.
@@ -32,14 +47,7 @@ bool MicroRosSystem::gravity_reset_proof_locked(
   {
     return false;
   }
-  const auto ros_now = node_->now().nanoseconds();
-  const auto fresh = [ros_now](int64_t stamp) {
-      return stamp > 0 && ros_now - stamp >= -50000000 && ros_now - stamp < 500000000;
-    };
-  const auto & stamp = status_.header.stamp;
-  return stamp.nanosec < 1000000000U &&
-         fresh(static_cast<int64_t>(stamp.sec) * 1000000000LL + stamp.nanosec) &&
-         fresh(static_cast<int64_t>(current.source_stamp)) &&
+  return fresh_stop_stamps(status_, current, node_->now().nanoseconds()) &&
          current.protocol_version == 4 && current.boot_id == request.boot_id &&
          current.control_epoch == request.control_epoch &&
          current.last_command_sequence == request.disable_sequence &&
@@ -71,24 +79,39 @@ bool MicroRosSystem::gravity_release_allowed_locked(
   const std::vector<std::string> & start, const std::vector<std::string> & stop)
 {
   const auto now = MotorModeGate::Clock::now();
+  const auto timeout = std::min(motor_control_status_timeout_, std::chrono::milliseconds(500));
   MotorModeGate::Snapshot current;
-  if (!motor_mode_gate_.fresh_snapshot(current, now, motor_control_status_timeout_)) {
+  if (!start.empty() || !motor_mode_gate_.fresh_snapshot(current, now, timeout)) {
     return false;
   }
   if (current.boot_id == drive_boot_id_) {
-    // Ordinary shutdown still requires the plugin's own explicit stop.
-    return disable_requested_.load() && disable_sequence_ && status_received_ &&
-           now - status_received_at_ < motor_control_status_timeout_ &&
-           !status_.fault_code && status_.mode == msg::HardwareStatus::MODE_DISABLE &&
-           static_cast<int32_t>(status_.last_command_sequence - disable_sequence_) >= 0 &&
-           static_cast<int32_t>(sequence_ - status_.last_command_sequence) >= 0 &&
-           motor_mode_gate_.confirms_disable(disable_sequence_, sequence_, now, motor_control_status_timeout_);
+    // safe_stop reaches DISABLE through write(), without calling the direct
+    // disable service. A RETURN request alone is never evidence of shutdown.
+    if ((!disable_requested_.load() && !safe_stop_requested_.load()) ||
+      command_mode_.load() != msg::JointCommand::MODE_DISABLE || !disable_sequence_ ||
+      !status_received_ || now < status_received_at_ || now - status_received_at_ >= timeout ||
+      !fresh_stop_stamps(status_, current, node_->now().nanoseconds()) ||
+      status_.fault_code || status_.mode != msg::HardwareStatus::MODE_DISABLE ||
+      status_.active_joint_mask != 0x7fU || !status_.last_command_sequence ||
+      status_.last_command_sequence != current.last_command_sequence ||
+      current.protocol_version != 4 || current.control_epoch != drive_epoch_ ||
+      current.verified_joint_mask != 0x7fU || current.fault_code || current.error_code ||
+      current.switching || current.operation_state == 1 || current.owner_source_id ||
+      current.lease_id ||
+      !motor_mode_gate_.confirms_disable(disable_sequence_, sequence_, now, timeout))
+    {
+      return false;
+    }
+  } else if (now >= gravity_release_deadline_ ||
+    get_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE ||
+    !gravity_reset_proof_locked(gravity_release_, now))
+  {
+    return false;
   }
   // Called by both prepare and perform. Never admit a new claim or a partial
   // release. The six arm joints own effort, the gripper owns only q and dq.
-  if (now >= gravity_release_deadline_ || !start.empty() ||
-    get_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE ||
-    !gravity_reset_proof_locked(gravity_release_, now) || joint_names_.size() != kJointCount ||
+  if (position_claimed_mask_ != 0x7fU || velocity_claimed_mask_ != 0x7fU ||
+    effort_claimed_mask_ != 0x3fU || joint_names_.size() != kJointCount ||
     stop.size() != 3 * kJointCount - 1)
   {
     return false;

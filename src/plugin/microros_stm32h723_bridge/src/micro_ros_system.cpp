@@ -1239,7 +1239,9 @@ void MicroRosSystem::report_trajectory_drive(
       std::lock_guard<std::mutex> lock(motor_control_mutex_);
       const bool active = active_.load();
       const bool inhibited = motion_inhibited_.load();
-      const bool ready = active && !inhibited && !disable_requested_.load() && drive_ready_locked();
+      // A completed safe return also latches DISABLE until the next activation.
+      const bool ready = active && !inhibited && !disable_requested_.load() &&
+        !disable_sequence_ && drive_ready_locked();
       return Report{
         managed_drive_, launch_pos_vel_, rearm_ == Rearm::Prepared, pos_vel_drive_.load(),
         active, ready, first_hold_ack_, inhibited, switch_hold_requested_.load(),

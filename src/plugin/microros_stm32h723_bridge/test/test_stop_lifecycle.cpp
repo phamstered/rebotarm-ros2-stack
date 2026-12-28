@@ -257,6 +257,127 @@ struct MicroRosSystemTestAccess
 
   static std::shared_ptr<rclcpp::Node> node(MicroRosSystem & system) {return system.node_;}
 
+  static std::vector<std::string> gravity_group(const MicroRosSystem & s)
+  {
+    std::vector<std::string> stop;
+    for (const auto & joint : s.joint_names_) {
+      stop.push_back(joint + "/position");
+      stop.push_back(joint + "/velocity");
+      if (joint != s.joint_names_.back()) {stop.push_back(joint + "/effort");}
+    }
+    return stop;
+  }
+
+  static void check_gravity_return(MicroRosSystem & s)
+  {
+    using Result = hardware_interface::return_type;
+    using Trigger = std_srvs::srv::Trigger;
+    prepare(s);
+    s.managed_drive_ = true;
+    s.identification_ = "gravity";
+    s.first_hold_ack_ = true;
+    s.drive_boot_id_ = 31;
+    s.drive_epoch_ = 9;
+    s.required_joint_mask_ = 0x7f;
+    s.velocity_available_[6] = true;
+    s.masked_mit_publisher_ = s.node_->create_publisher<msg::JointCommandMasked>(
+      "/robot_console_tests/return_commands", rclcpp::QoS(100).best_effort());
+    s.position_claimed_mask_ = s.velocity_claimed_mask_ = 0x7f;
+    s.effort_claimed_mask_ = 0x3f;
+    const auto stop = gravity_group(s);
+    MotorModeGate::Snapshot m;
+    m.protocol_version = 4;
+    m.boot_id = s.drive_boot_id_;
+    m.control_epoch = s.drive_epoch_;
+    m.verified_joint_mask = 127;
+    m.control_modes.fill(1);
+    m.last_command_sequence = 40;
+    m.mode = msg::HardwareStatus::MODE_TRACK;
+    m.enabled_joint_mask = 127;
+    auto observe = [&](MotorModeGate::Snapshot frame) {
+        frame.source_stamp = s.node_->now().nanoseconds();
+        s.motor_mode_gate_.observe(frame, MotorModeGate::Clock::now());
+      };
+    observe(m);
+    auto reply = std::make_shared<Trigger::Response>();
+    s.request_safe_stop(std::make_shared<Trigger::Request>(), reply);
+    ASSERT_TRUE(reply->success);
+    s.state_position_[0] = .4;
+    write(s);
+    assert_returning(s);
+    s.return_started_at_ -= std::chrono::seconds(10);
+    write(s);
+    assert_returning(s);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+
+    s.state_position_[0] = 0;
+    write(s);
+    assert_disabled(s);
+    const auto seq = s.disable_sequence_;
+    ASSERT_NE(seq, 0U);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    s.status_received_at_ = MotorModeGate::Clock::now();
+    s.status_received_ = true;
+    s.status_.header.stamp = s.node_->now();
+    s.status_.mode = msg::HardwareStatus::MODE_DISABLE;
+    s.status_.active_joint_mask = 127;
+    s.status_.last_command_sequence = seq;
+    m.mode = msg::HardwareStatus::MODE_DISABLE;
+    m.enabled_joint_mask = 0;
+    m.last_command_sequence = seq;
+    observe(m);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    m.disabled_verified = true;
+    observe(m);
+    s.report_trajectory_drive(std::make_shared<Trigger::Request>(), reply);
+    EXPECT_NE(reply->message.find("\"ready\":false"), std::string::npos);
+    ASSERT_EQ(s.prepare_command_mode_switch({}, stop), Result::OK);
+    auto partial = stop;
+    partial.pop_back();
+    EXPECT_EQ(s.prepare_command_mode_switch({}, partial), Result::ERROR);
+    partial.push_back(stop.front());
+    EXPECT_EQ(s.prepare_command_mode_switch({}, partial), Result::ERROR);
+    EXPECT_EQ(s.prepare_command_mode_switch({"joint1/position"}, stop), Result::ERROR);
+    s.disable_sequence_ = 0;
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    s.disable_sequence_ = seq;
+    s.status_.header.stamp.sec -= 2;
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    s.status_.header.stamp = s.node_->now();
+    s.status_.last_command_sequence--;
+    EXPECT_EQ(s.perform_command_mode_switch({}, stop), Result::ERROR);
+    s.status_.last_command_sequence = seq;
+    s.status_received_at_ -= std::chrono::seconds(2);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    s.status_received_at_ = MotorModeGate::Clock::now();
+    auto invalid = m;
+    invalid.enabled_joint_mask = 1;
+    observe(invalid);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    invalid = m;
+    invalid.fault_code = 1;
+    observe(invalid);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    invalid = m;
+    invalid.verified_joint_mask = 63;
+    observe(invalid);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    invalid = m;
+    invalid.last_command_sequence++;
+    observe(invalid);
+    s.status_.last_command_sequence++;
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    s.status_.last_command_sequence = seq;
+    observe(m);
+    ASSERT_EQ(s.prepare_command_mode_switch({}, stop), Result::OK);
+    write(s);
+    EXPECT_EQ(s.sequence_, seq);
+    m.control_epoch++;
+    observe(m);
+    EXPECT_EQ(s.perform_command_mode_switch({}, stop), Result::ERROR);
+    EXPECT_EQ(s.effort_claimed_mask_, 0x3fU);
+  }
+
   static void check_retired_gravity(MicroRosSystem & s)
   {
     using Result = hardware_interface::return_type;
@@ -293,12 +414,7 @@ struct MicroRosSystemTestAccess
         s.prepare_gravity_release(std::make_shared<Permit::Request>(r), reply);
         return reply->success;
       };
-    std::vector<std::string> stop;
-    for (const auto & joint : s.joint_names_) {
-      stop.push_back(joint + "/position");
-      stop.push_back(joint + "/velocity");
-      if (joint != s.joint_names_.back()) {stop.push_back(joint + "/effort");}
-    }
+    const auto stop = gravity_group(s);
     EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
     auto bad = req; bad.manager_pid++;
     EXPECT_FALSE(permit(bad));
@@ -368,6 +484,12 @@ struct MicroRosSystemTestAccess
     EXPECT_EQ(s.prepare_command_mode_switch({"joint1/position"}, {}), Result::ERROR);
   }
 };
+
+TEST(MotorModeAdmission, GravityReturnRequiresOwnTerminalDisableAndFreshProof)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::check_gravity_return(system);
+}
 
 TEST(MotorModeAdmission, RetiredGravityRequiresExplicitBoundReceiptAndCompleteRelease)
 {

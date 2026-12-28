@@ -20,6 +20,12 @@ with the supplied model. Activation alone does not start a trial. Completion
 does not apply parameters. The separate V1 `/StartGravityID` action still
 requires exclusive `state_only:=true` with verified DISABLE. Do not run both.
 
+After a pose timeout, wait for the task result and stop confirmation. A
+separately confirmed MIT safe return ends in the plugin's own DISABLE. The
+[shutdown checks](../../../docs/trajectory-shutdown.md) verify both feedback
+streams and the same lifecycle's stop sequence before the full gravity group
+can release its 20 interfaces. A return request alone cannot release them.
+
 Managed wide gravity also admits a measured start within 0.1 rad of the
 supplied arm HOME on **all six axes** and within URDF hard limits. Only the
 first segment can enter the sampling range from outside. The start remains
