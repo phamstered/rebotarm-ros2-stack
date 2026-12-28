@@ -69,10 +69,10 @@ def check_friction(peer):
     print('PASS friction uses standard MIT JTC and compensation, no automatic sweep')
 
 
-def check_arrival(peer, action, lease):
+def check_arrival(peer, action, lease, *, timeout_only=False):
     # Position J1 inside the JTC goal band but outside the sampling band.
     # Give the same fixture a permanent error, then one which clears itself.
-    for recover in (False, True):
+    for recover in ((False,) if timeout_only else (False, True)):
         events = []
 
         def observe(message):
@@ -116,7 +116,8 @@ def check_arrival(peer, action, lease):
         finally:
             peer.feedback_position_override = None
         time.sleep(.4)
-    print('PASS bounded arrival wait, measured error diagnostic and fresh settling after convergence')
+    if not timeout_only:
+        print('PASS bounded arrival wait, measured error diagnostic and fresh settling after convergence')
 
 
 def exercise(peer, full=False):
@@ -214,6 +215,33 @@ def exercise(peer, full=False):
     action.destroy()
 
 
+def return_after_timeout(peer, command):
+    """A user-requested RETURN after a failed pose, without the direct disable service."""
+    action = ActionClient(peer.node, GravityIdentification, ACTION)
+    lease = peer.node.create_publisher(GoalInfo, LEASE, 1)
+    assert action.wait_for_server(timeout_sec=6)
+    check_arrival(peer, action, lease, timeout_only=True)
+    action.destroy()
+    assert not peer.stops and peer.model.enabled_joint_mask == 127
+    assert peer.model.position[0] > .35
+    first = len(peer.frames)
+    peer.trigger('safe_stop')
+    fixture.wait_until(lambda: peer.stops and peer.model.disabled_verified and
+                       not peer.model.enabled_joint_mask, 12, 'RETURN to verified DISABLE')
+    assert any(m.mode == 2 for _, _, m in peer.frames[first:])
+    assert all(abs(q) <= .05 for q in peer.model.position[:6]), peer.model.position
+    last = len(peer.frames)
+    stop = peer.stops[-1].sequence
+    assert stop and peer.model.last_command_sequence == stop
+    print('PASS pose timeout then RETURN to DISABLE', stop, flush=True)
+    subprocess.run(command, check=True, timeout=25)
+    runtime = json.loads(peer.trigger('trajectory_drive_status'))
+    assert not runtime['ready'] and not runtime['prepared']
+    assert peer.model.disabled_verified and not peer.model.enabled_joint_mask
+    assert len(peer.frames) == last and peer.model.last_command_sequence == stop
+    assert not peer.errors and not peer.model.fault_code
+
+
 def reset_shutdown(peer, command):
     """Reproduce read timeout + replacement of the MCU, without stopping via the old plugin."""
     def runtime():
@@ -260,10 +288,13 @@ def main(gravity_test=exercise, friction_test=check_friction):
     parser.add_argument('--home-start', action='store_true',
                         help='start wide gravity near HOME, add --wide for all 12 poses')
     parser.add_argument('--preset', choices=['gravity', 'friction'], default='gravity')
-    parser.add_argument('--reset', action='store_true', help='only exercise simulated gravity reset cleanup')
+    shutdown_case = parser.add_mutually_exclusive_group()
+    shutdown_case.add_argument('--reset', action='store_true', help='only exercise simulated gravity reset cleanup')
+    shutdown_case.add_argument('--return-after-timeout', action='store_true')
     args = parser.parse_args()
-    if args.reset and (args.preset != 'gravity' or args.full or args.wide or args.home_start):
-        parser.error('--reset is a separate gravity shutdown test')
+    if (args.reset or args.return_after_timeout) and (
+            args.preset != 'gravity' or args.full or args.wide or args.home_start):
+        parser.error('shutdown tests require the default gravity preset')
     if args.preset == 'friction' and (args.full or args.wide or args.home_start):
         parser.error('--wide, --home-start and --full apply only to gravity')
     rclpy.init()
@@ -291,6 +322,8 @@ def main(gravity_test=exercise, friction_test=check_friction):
                     '--manager-pid', str(runtime['manager_pid'])]
         if args.reset:
             reset_shutdown(peer, shutdown)
+        elif args.return_after_timeout:
+            return_after_timeout(peer, shutdown)
         else:
             if args.preset == 'gravity':
                 gravity_test(peer, args.full or args.wide)
