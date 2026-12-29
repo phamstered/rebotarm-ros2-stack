@@ -103,4 +103,4 @@ joint_state_broadcaster → /joint_states
 | controller 无法 claim 接口 | `ros2 control list_hardware_interfaces` |
 | 插件未加载 | `microros_stm32h723_bridge.xml` 中的 class name 是否与 xacro `<plugin>` 一致 |
 | controller 停在 inactive | `ros2 control list_controllers`；用 spawner 或 `set_controller_state` |
-| 重力无效 | 是否已 activate gravity 控制器；`gravity_scales` 是否为 0 |
+| 重力无效 | 普通 MIT 重力控制器是否激活，`gravity_enabled`、模型指纹和限幅是否符合预期。POS_VEL 不下发 effort |

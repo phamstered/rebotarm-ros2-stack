@@ -274,7 +274,7 @@ struct MicroRosSystemTestAccess
     using Trigger = std_srvs::srv::Trigger;
     prepare(s);
     s.managed_drive_ = true;
-    s.identification_ = "gravity";
+    s.identification_used_ = true;
     s.first_hold_ack_ = true;
     s.drive_boot_id_ = 31;
     s.drive_epoch_ = 9;
@@ -382,7 +382,7 @@ struct MicroRosSystemTestAccess
   {
     using Result = hardware_interface::return_type;
     prepare(s);
-    s.identification_ = "gravity_pos_vel";
+    s.identification_used_ = true;
     s.launch_pos_vel_ = true;
     s.managed_drive_ = true;
     s.pos_vel_drive_ = true;
@@ -472,7 +472,7 @@ struct MicroRosSystemTestAccess
     prepare(s);
     s.set_state(rclcpp_lifecycle::State(2, "inactive"));
     s.managed_drive_ = true;
-    s.identification_ = pos_vel ? "gravity_pos_vel" : "gravity";
+    s.identification_used_ = true;
     s.launch_pos_vel_ = pos_vel;
     s.pos_vel_drive_ = pos_vel;
     s.drive_source_id_ = pos_vel ? 45 : 0;

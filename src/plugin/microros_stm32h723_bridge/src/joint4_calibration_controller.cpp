@@ -24,7 +24,6 @@ controller_interface::CallbackReturn Joint4CalibrationController::on_init()
     auto_declare<std::vector<std::string>>(
       "joints", {"joint1", "joint2", "joint3", "joint4", "joint5", "joint6"});
     auto_declare<std::string>("model_urdf_path", "");
-    auto_declare<std::vector<double>>("gravity_scales", std::vector<double>(6, 1.0));
     auto_declare<std::vector<double>>(
       "effort_limits", {10.0, 10.0, 10.0, 6.3, 6.3, 6.3});
     auto_declare<std::string>("calibration_joint", "joint4");
@@ -38,7 +37,6 @@ controller_interface::CallbackReturn Joint4CalibrationController::on_init()
     auto_declare<double>("max_begin_velocity", 0.05);
     auto_declare<double>("capture_velocity_threshold", 0.01);
     auto_declare<double>("stable_duration", 1.5);
-    auto_declare<double>("minimum_gravity_span", 0.25);
     auto_declare<double>("minimum_payload_sensitivity_span", 0.05);
     auto_declare<double>("status_publish_rate", 10.0);
   } catch (const std::exception & error) {
@@ -53,7 +51,6 @@ controller_interface::CallbackReturn Joint4CalibrationController::on_configure(
 {
   joints_ = get_node()->get_parameter("joints").as_string_array();
   model_urdf_path_ = get_node()->get_parameter("model_urdf_path").as_string();
-  gravity_scales_ = get_node()->get_parameter("gravity_scales").as_double_array();
   effort_limits_ = get_node()->get_parameter("effort_limits").as_double_array();
   calibration_joint_ = get_node()->get_parameter("calibration_joint").as_string();
   payload_frame_ = get_node()->get_parameter("payload_frame").as_string();
@@ -68,17 +65,15 @@ controller_interface::CallbackReturn Joint4CalibrationController::on_configure(
   capture_velocity_threshold_ =
     get_node()->get_parameter("capture_velocity_threshold").as_double();
   stable_duration_ = get_node()->get_parameter("stable_duration").as_double();
-  minimum_gravity_span_ = get_node()->get_parameter("minimum_gravity_span").as_double();
   minimum_payload_sensitivity_span_ =
     get_node()->get_parameter("minimum_payload_sensitivity_span").as_double();
   status_publish_rate_ = get_node()->get_parameter("status_publish_rate").as_double();
 
-  if (joints_.empty() || gravity_scales_.size() != joints_.size() ||
-    effort_limits_.size() != joints_.size())
+  if (joints_.empty() || effort_limits_.size() != joints_.size())
   {
     RCLCPP_ERROR(
       get_node()->get_logger(),
-      "joints, gravity_scales and effort_limits must have the same non-zero length");
+      "joints and effort_limits must have the same non-zero length");
     return controller_interface::CallbackReturn::ERROR;
   }
   const auto calibration_joint =
@@ -98,7 +93,7 @@ controller_interface::CallbackReturn Joint4CalibrationController::on_configure(
     max_position_error_ > 0.0 && max_calibration_velocity_ > 0.0 &&
     max_begin_velocity_ > 0.0 && capture_velocity_threshold_ > 0.0 &&
     capture_velocity_threshold_ <= max_begin_velocity_ && stable_duration_ > 0.0 &&
-    minimum_gravity_span_ > 0.0 && minimum_payload_sensitivity_span_ > 0.0 &&
+    minimum_payload_sensitivity_span_ > 0.0 &&
     status_publish_rate_ > 0.0 &&
     std::all_of(
       effort_limits_.begin(), effort_limits_.end(),
@@ -264,7 +259,7 @@ controller_interface::return_type Joint4CalibrationController::update(
 
     bool target_saturated = false;
     for (std::size_t i = 0; i < joints_.size(); ++i) {
-      double requested = gravity_effort[i] * gravity_scales_[i];
+      double requested = gravity_effort[i];
       if (i == calibration_index_) {
         requested += correction;
         target_saturated = std::abs(requested) > effort_limits_[i];
@@ -419,27 +414,20 @@ void Joint4CalibrationController::fit_samples(
     return;
   }
 
-  std::vector<double> gravity_x;
-  std::vector<double> gravity_y;
   std::vector<double> payload_x;
   std::vector<double> payload_y;
-  gravity_x.reserve(samples.size());
-  gravity_y.reserve(samples.size());
   payload_x.reserve(samples.size());
   payload_y.reserve(samples.size());
   for (const auto & sample : samples) {
-    gravity_x.push_back(sample.model_effort);
-    gravity_y.push_back(sample.required_effort);
     payload_x.push_back(sample.payload_sensitivity);
     const double effort_without_nominal_payload =
       sample.model_effort - nominal_payload_mass_ * sample.payload_sensitivity;
     payload_y.push_back(sample.required_effort - effort_without_nominal_payload);
   }
 
-  const auto gravity_fit = linear_fit(gravity_x, gravity_y, minimum_gravity_span_);
   const auto payload_fit =
     linear_fit(payload_x, payload_y, minimum_payload_sensitivity_span_);
-  if (!gravity_fit.valid && !payload_fit.valid) {
+  if (!payload_fit.valid) {
     response->success = false;
     response->message =
       "pose set is not observable; use poses with a wider joint4 gravity-moment range";
@@ -448,20 +436,9 @@ void Joint4CalibrationController::fit_samples(
 
   std::ostringstream message;
   message << std::fixed << std::setprecision(6) << "samples=" << samples.size();
-  if (gravity_fit.valid) {
-    message << "; gravity_scale=" << gravity_fit.slope
-            << "; constant_bias=" << gravity_fit.intercept
-            << " Nm; gravity_rmse=" << gravity_fit.rmse << " Nm";
-  } else {
-    message << "; gravity fit unavailable (insufficient model-torque span)";
-  }
-  if (payload_fit.valid) {
     message << "; equivalent_payload_mass=" << payload_fit.slope
             << " kg; payload_bias=" << payload_fit.intercept
             << " Nm; payload_rmse=" << payload_fit.rmse << " Nm";
-  } else {
-    message << "; payload fit unavailable (insufficient sensitivity span)";
-  }
   response->success = true;
   response->message = message.str();
 }

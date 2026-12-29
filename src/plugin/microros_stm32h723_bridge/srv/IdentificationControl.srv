@@ -1,0 +1,8 @@
+# /identification/{start_server,stop_server,get_status,preview}
+# Only preview takes settings. The service never starts motion.
+string kind
+string settings_json
+---
+bool success
+string message
+string state_json

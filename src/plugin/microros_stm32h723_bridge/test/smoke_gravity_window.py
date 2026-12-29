@@ -22,14 +22,12 @@ def check_window(peer, full):
     peer.measured = not pos_vel
     sensor = [1.4, -.79, -9.77, -2.24, .08, .04]
     peer.feedback_effort = lambda: sensor + [0.]
-    action = ActionClient(peer.node, gravity.GravityIdentification, gravity.ACTION)
+    action = ActionClient(peer.node, gravity.Identification, gravity.ACTION)
     lease = peer.node.create_publisher(GoalInfo, gravity.LEASE, 1)
     assert action.wait_for_server(timeout_sec=6)
-    goal = gravity.goal(peer)
     if pos_vel:
-        assert goal.max_velocity_rad_s > CAP
-        assert not fixture.result(action.send_goal_async(goal)).accepted
-        goal.max_velocity_rad_s = CAP
+        assert gravity.control(peer, 'preview', settings=dict(gravity.settings(peer), speed=.15), reject=True)
+    goal = gravity.goal(peer)
     feedback = []
     handle = fixture.result(action.send_goal_async(
         goal, feedback_callback=lambda frame: feedback.append(frame.feedback)))

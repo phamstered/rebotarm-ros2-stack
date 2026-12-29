@@ -102,6 +102,49 @@ TEST_F(GravityTrace, IndependentStampsAndTerminalWindow)
   EXPECT_EQ(std::count(text.begin(), text.end(), '\n'), 6);
 }
 
+TEST_F(GravityTrace, DistinguishesSweepFramesAndNormalStopVerification)
+{
+  auto recorder = make();
+  ASSERT_TRUE(recorder);
+  goal.friction = true;
+  recorder->start(goal);
+  Reading reading{};
+  reading.stamp = 1.0;
+  recorder->state(reading, PHASE_MOVING, 0, &reading.position, {950000000, 0, 0.});
+  reading.stamp = 1.1;
+  recorder->state(reading, PHASE_MOVING, 0, &reading.position, {950000000, 2, -.125});
+  reading.stamp = 1.2;
+  recorder->state(reading, PHASE_VERIFY_STOP, 0, &reading.position);
+  recorder->finish("success", "ok");
+  recorder.reset();
+  const auto text = read();
+  EXPECT_NE(text.find("\"sweep_band\":0,\"target_speed_rad_s\":0"), std::string::npos);
+  EXPECT_NE(text.find("\"sweep_origin_ns\":\"950000000\",\"sweep_band\":2,"
+    "\"target_speed_rad_s\":-0.125"), std::string::npos);
+  const auto verify = text.find("\"phase\":\"VERIFY_STOP\"");
+  ASSERT_NE(verify, std::string::npos);
+  EXPECT_EQ(text.find("sweep_band", verify), std::string::npos);
+  EXPECT_EQ(text.find("ABORTING"), std::string::npos);
+}
+
+TEST_F(GravityTrace, PinsLearnedModelAndRecordsItsParameters)
+{
+  goal.friction = true;
+  goal.learned_gravity = true;
+  goal.gravity_beta = {1., 2., 3., 4., 5., 6., 7., 8., 9., 10.};
+  goal.compensation_revision = 3;
+  auto recorder = make();
+  ASSERT_TRUE(recorder);
+  recorder->start(goal);
+  recorder->finish("success", "");
+  recorder.reset();
+  const auto text = read();
+  EXPECT_NE(text.find("\"gravity_source\":\"regressor\""), std::string::npos);
+  EXPECT_NE(text.find("\"gravity_model_id\":\"b601-z-xy-j2-j6-v1/ba7816bf"), std::string::npos);
+  EXPECT_NE(text.find("\"gravity_beta\":[1,2,3,4,5,6,7,8,9,10]"), std::string::npos);
+  EXPECT_NE(text.find("\"compensation_revision\":3"), std::string::npos);
+}
+
 TEST_F(GravityTrace, DistinguishesVelocityLimitsFromFeedforward)
 {
   auto recorder = make();

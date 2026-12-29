@@ -124,18 +124,4 @@ TEST(GravityTable, RequireKnownGeometryWithoutFreezingInertialCalibration)
   EXPECT_NO_THROW(table::verify_geometry(copy, share));
   fs::remove_all(tmp);
 }
-
-TEST(GravityTable, StandaloneVersionCannotFallBackToIgnoredPoseNames)
-{
-  EXPECT_EQ(gi::standalone_mode(9, {table::kTag, "0"}, "", 10), 0);
-  EXPECT_EQ(gi::standalone_mode(9, {table::kTag, "2", "URDF_90", "x"}, "x", 10), 2);
-  EXPECT_EQ(gi::standalone_mode(9, {table::kTag, "3"}, "", 20), 3);
-  EXPECT_EQ(gi::standalone_mode(9, {table::kTag, "0"}, "", 10.001F), -1);
-  EXPECT_EQ(gi::standalone_mode(0, {}, "", 10), -1);
-  EXPECT_EQ(gi::standalone_mode(2, {"URDF_90", "x"}, "x", 10), -1);
-  EXPECT_EQ(gi::standalone_mode(9, {"TABLE_Z0_V1", "0"}, "", 10), -1);
-  EXPECT_EQ(gi::standalone_mode(9, {table::kTag, "0", "custom"}, "", 10), -1);
-  EXPECT_EQ(gi::standalone_mode(9, {table::kTag, "2", "URDF_90", "x"}, "y", 10), -1);
-  EXPECT_EQ(gi::standalone_mode(9, {table::kTag, "3"}, "", 10), -1);
-}
 }  // namespace

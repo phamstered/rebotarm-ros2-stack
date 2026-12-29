@@ -192,7 +192,8 @@ def test_bringup_controllers_claim_joints_1_to_6():
     assert broadcaster['interfaces'] == ['position', 'velocity', 'effort']
     gravity = config['gravity_compensation_controller']['ros__parameters']
     assert gravity['joints'] == expected_joints
-    assert gravity['gravity_scales'] == [1.0] * 6
+    assert gravity['gravity_enabled'] is False and gravity['gravity_beta'] == [0.] * 10
+    assert 'gravity_scales' not in gravity and 'torque_biases' not in gravity
     assert gravity['effort_limits'] == ARM_EFFORT_LIMITS
     calibration = config['joint4_calibration_controller']['ros__parameters']
     assert calibration['joints'] == expected_joints
@@ -413,61 +414,33 @@ def test_mock_vla_chunk_publisher_targets_default_topic():
 
 
 
-def test_gravity_identification_action_contract():
-    definition = (PACKAGE_ROOT / 'action' / 'GravityIdentification.action').read_text()
-    assert 'uint8 MODE_FULL_ARM_GRAVITY=0' in definition
-    assert 'uint8 MODE_PAYLOAD_SUBMODE=1' in definition
-    assert 'uint8 MODE_URDF_90=2' in definition
-    assert 'uint8 MODE_EXTENDED_EFFORT=3' in definition
-    assert 'uint32 DEFAULT_JOINT_MASK=63' in definition
-    assert 'uint8 PHASE_FAILED=10' in definition
-    assert 'float32[] gravity_scales' in definition
-    assert 'float32[] torque_biases_nm' in definition
-    assert 'float32[] residual_nm' in definition
+def test_identification_uses_two_action_servers_and_server_owned_previews():
+    definition = (PACKAGE_ROOT / 'action' / 'Identification.action').read_text()
+    goal, result, feedback = definition.split('---')
+    assert [s for s in goal.splitlines() if s and not s.startswith('#')] == [
+        'string kind', 'string preview_id', 'string command_id']
+    assert all(field in feedback for field in ('state_json', 'pose_count', 'phase', 'measured_effort_nm'))
+    assert all(field in result for field in ('bool success', 'stop_verified', 'report_json'))
+    assert 'gravity_scales' not in definition and 'torque_biases' not in definition
+    assert not (PACKAGE_ROOT / 'action' / 'GravityIdentification.action').exists()
+    cmake = (PACKAGE_ROOT / 'CMakeLists.txt').read_text()
+    for name in ('action/Identification.action', 'srv/IdentificationControl.srv',
+                 'src/identification_manager.cpp', 'src/identification_planner.cpp',
+                 'src/gravity_regressor.cpp', 'src/friction_regression.cpp'):
+        assert name in cmake
+    manager = (PACKAGE_ROOT / 'src/identification_manager.cpp').read_text()
+    assert '"/identification/" + kind + "/identify"' in manager
+    assert '"/arm_trajectory_controller/follow_joint_trajectory"' in manager
+    assert '"/identification/lease"' in manager
+    for operation in ('start_server', 'stop_server', 'get_status', 'preview'):
+        assert operation in manager
+    assert 'gravity_identification_node' not in cmake
 
 
-def test_gravity_identification_orchestrator_is_wired():
-    cmake_source = (PACKAGE_ROOT / 'CMakeLists.txt').read_text()
-    package_xml = (PACKAGE_ROOT / 'package.xml').read_text()
-    constants = (
-        PACKAGE_ROOT / 'include' / 'microros_stm32h723_bridge' /
-        'gravity_identification_constants.hpp').read_text()
-    node_source = (PACKAGE_ROOT / 'src' / 'gravity_identification_node.cpp').read_text()
-    launch_source = (PACKAGE_ROOT / 'launch' / 'gravity_identification.launch.py').read_text()
-    params = yaml.safe_load(
-        (PACKAGE_ROOT / 'config' / 'gravity_identification.yaml').read_text())
-    controllers = yaml.safe_load(
-        (PACKAGE_ROOT / 'config' / 'arm_controllers.yaml').read_text())
-
-    assert 'gravity_identification_node' in cmake_source
-    assert 'src/gravity_identification_node.cpp' in cmake_source
-    assert 'test_gravity_identification_fit' in cmake_source
-    assert '<depend>rclcpp_action</depend>' in package_xml
-    assert '<depend>controller_manager_msgs</depend>' in package_xml
-    assert 'ACTION_SERVER_NAME = "/StartGravityID"' in constants
-    assert 'MODE_PAYLOAD_SUBMODE' in node_source
-    assert 'abort_to_hold' in node_source
-    assert 'MODE_TRACK' in node_source
-    assert 'stop_controllers' in node_source
-    assert '/stm32/joint_commands' in node_source
-    assert '/stm32/joint_states' in node_source
-    assert 'gravity_identification_node' in launch_source
-    node_params = params['gravity_identification']['ros__parameters']
-    assert node_params['command_topic'] == '/stm32/joint_commands'
-    assert node_params['state_topic'] == '/stm32/joint_states'
-    assert node_params['effort_limits'] == [28.0] * 3 + [10.0] * 3
-    assert len(node_params['pose_amplitudes']) == 6
-    assert node_params['pose_amplitudes'][0] != node_params['pose_amplitudes'][3]
-    gc = controllers['gravity_compensation_controller']['ros__parameters']
-    assert 'torque_biases' in gc
-    assert len(gc['torque_biases']) == 6
-
-
-def test_gravity_compensation_supports_biases_and_hot_reload():
+def test_gravity_compensation_supports_atomic_regressor_update():
     source = (PACKAGE_ROOT / 'src' / 'gravity_compensation_controller.cpp').read_text()
-    assert 'torque_biases' in source
-    assert 'on_parameters_set' in source
-    assert 'add_on_set_parameters_callback' in source
+    assert 'gravity_beta' in source and 'torque_biases' not in source
+    assert 'on_parameters_set' in source and 'add_on_set_parameters_callback' in source
 
 
 def test_hardware_description_has_no_integral_compensation_parameter():
@@ -637,19 +610,18 @@ def test_controller_rate_overrides_are_manager_only():
             'controller_manager': {'ros__parameters': {'update_rate': rate}}}
 
 
-def test_gravity_identification_has_dedicated_jtcs_and_unchanged_mit_constraints():
-    profile = yaml.safe_load((PACKAGE_ROOT / 'config/arm_gravity_id.yaml').read_text())
+def test_identification_reuses_ordinary_jtcs_and_unchanged_mit_constraints():
+    assert not list((PACKAGE_ROOT / 'config').glob('arm_gravity_id*.yaml'))
     normal = yaml.safe_load((PACKAGE_ROOT / 'config/arm_controllers.yaml').read_text())
     mit = yaml.safe_load((PACKAGE_ROOT / 'config/arm_trajectory_mit.yaml').read_text())
-    expected = normal['arm_trajectory_controller']['ros__parameters']
-    expected['constraints'].update(mit['arm_trajectory_controller']['ros__parameters']['constraints'])
-    expected['allow_partial_joints_goal'] = False
-    assert profile['gravity_id_arm_controller']['ros__parameters'] == expected
-    assert profile['gravity_id_gripper_controller'] == normal['gripper_trajectory_controller']
-    assert set(profile['controller_manager']['ros__parameters']) == {
-        'update_rate', 'joint_state_broadcaster', 'gravity_identification_controller',
-        'gravity_id_arm_controller', 'gravity_id_gripper_controller'}
-    assert 'gravity_compensation_controller' not in profile
+    arm = normal['arm_trajectory_controller']['ros__parameters']
+    assert arm['joints'] == [f'joint{i}' for i in range(1, 7)]
+    limits = mit['arm_trajectory_controller']['ros__parameters']['constraints']
+    for name in arm['joints']:
+        assert limits[name]['goal'] == .1 and arm['constraints'][name]['goal'] == .05
+    assert not any('identification' in key for key in normal['controller_manager']['ros__parameters'])
+    assert 'GravityIdentificationController' not in (PACKAGE_ROOT / 'gravity_compensation_controller.xml').read_text()
+    assert 'gravity_id' not in (PACKAGE_ROOT / 'urdf/rebotarm.arm.micro_ros.xacro').read_text()
 
 
 def test_managed_gravity_home_matches_arm_reference_without_running_move_group():

@@ -14,6 +14,7 @@ build_remote_workspace() {
     ssh "$1" bash -se -o pipefail <<'REMOTE'
 cd ~/Project/rebotarm-ros2-stack
 source /opt/ros/humble/setup.bash
+python3 src/plugin/microros_stm32h723_bridge/scripts/prepare_identification_build.py --archive
 MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --executor sequential 2>&1 | tail -n 30
 REMOTE
 }

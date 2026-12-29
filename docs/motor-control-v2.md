@@ -2,7 +2,7 @@
 
 本包提供 POS_VEL 手动控制所需的独立 ROS 消息/服务，以及旧 MIT 控制栈的模式准入门禁。
 默认旧控制栈继续发布 V1 MIT；JTC 可显式启用本文末尾的双驱动生命周期接口。
-Teleop、VLA、示教和重力辨识不因此获得 POS_VEL 控制能力。
+重力任务可复用普通七轴 POS_VEL 轨迹并读取实测力矩。摩擦任务、Teleop、VLA 和示教不使用这一位置环。
 软件接口和模拟测试不等于现场电机已经支持 POS_VEL；实际支持掩码由固件逐轴验收后报告。
 
 ## 紧凑反馈与标准关节状态
@@ -243,7 +243,7 @@ motor_speed_limit，以及 boot_id/control_epoch/source_id/lease_id。另有 man
 受管实例报告 `resident_switch=true`、原始 `launch_drive_mode` 及 `prepared`。驱动切换时以运行时 `drive_mode` 和 `motor_speed_limit` 为准。新增 ROS 本地服务 `~/prepare_trajectory_drive`（`microros_stm32h723_bridge/srv/PrepareTrajectoryDrive`）只在受管硬件上提供，绑定 PID、固件启动号、代次、显式关闭序号、轴组、原驱动、目标驱动与速度上限。它只准备一次硬件激活，详见[状态机](./trajectory-session)。STM32 的消息和 MotorControl 协议不变。
 服务 `success=true` 只表示查询完成，`ready` 和固件的相同身份/实际模式仍须同时核验。
 
-专用重力预设还提供 ROS 本地服务 `~/prepare_gravity_release`（`microros_stm32h723_bridge/srv/PrepareGravityRelease`）。它只为[跨重启清理](./trajectory-shutdown#重力辨识组的跨重启释放)绑定一次整组释放所需的双路关闭证明。它不提供驱动准备、激活或电机指令能力，不改变 STM32 协议。
+执行过辨识的普通受管会话使用 ROS 本地服务 `~/prepare_gravity_release`（`microros_stm32h723_bridge/srv/PrepareGravityRelease`），仅为[跨重启清理](./trajectory-shutdown#重力辨识组的跨重启释放)绑定一次整组释放所需的双路关闭证明。它不提供驱动准备、激活或电机指令能力，不改变 STM32 协议。
 
 首次激活在同一有界超时内等待 JointState、HardwareStatus、MotorControlStatus，
 不会因 DDS 订阅匹配先后不同而立即误报；缺失/过期反馈不会取得租约或使能。

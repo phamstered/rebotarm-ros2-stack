@@ -2,6 +2,8 @@
 """Isolated managed MIT or POS_VEL with real JTC. Never run against a live graph."""
 import argparse
 import json
+import uuid
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -12,15 +14,26 @@ import smoke_managed_trajectory as fixture  # Enforces ROS_LOCALHOST_ONLY and do
 import rclpy
 from action_msgs.msg import GoalInfo, GoalStatus
 from controller_manager_msgs.srv import ListControllers, SwitchController
-from microros_stm32h723_bridge.action import GravityIdentification
+from microros_stm32h723_bridge.action import Identification
+from microros_stm32h723_bridge.srv import IdentificationControl
 from rclpy.action import ActionClient
 
 fixture.ROOT = '/stm32'
 fixture.MASK = 127
-ACTION = '/gravity_identification_controller/identify'
-LEASE = '/gravity_identification_controller/lease'
-EXPECTED = {'joint_state_broadcaster', 'gravity_id_arm_controller',
-            'gravity_id_gripper_controller', 'gravity_identification_controller'}
+ACTION = '/identification/gravity/identify'
+LEASE = '/identification/lease'
+
+
+def control(peer, operation, kind='gravity', settings=None, reject=False):
+    client = peer.node.create_client(IdentificationControl, '/identification/' + operation)
+    try:
+        assert client.wait_for_service(timeout_sec=6), operation
+        req = IdentificationControl.Request(kind=kind, settings_json=json.dumps(settings) if settings else '')
+        reply = fixture.result(client.call_async(req), 30)
+        assert reply.success != reject, (operation, reply.message, settings)
+        return reply.message if reject else json.loads(reply.state_json)
+    finally:
+        peer.node.destroy_client(client)
 
 
 class Peer(fixture.Peer):
@@ -30,10 +43,15 @@ class Peer(fixture.Peer):
 
     def prepare_sensor(self):
         # The POS_VEL command has no effort. Independently synthesize sensor
-        # values from the measured angles with an injected scale and offset.
+        # values with a small physical COM perturbation at the wrist.
         import pinocchio as pin
         path = Path(fixture.get_package_share_directory('rebotarm_gazebo')) / 'urdf/rebotarm.urdf'
         model = pin.buildModelFromUrdf(str(path))
+        inertia = model.inertias[5]
+        arm = inertia.lever.copy()
+        arm[0] += .025
+        inertia.lever = arm
+        model.inertias[5] = inertia
         q, data = pin.neutral(model), model.createData()
 
         def sensor():
@@ -43,57 +61,136 @@ class Peer(fixture.Peer):
             if self.feedback_position_override is not None:
                 q[0] = self.feedback_position_override
             g = pin.computeGeneralizedGravity(model, data, q)
-            return [1.05 * float(x) + .04 for x in g[:6]] + [0.]
+            result = [float(x) for x in g[:6]] + [0.]
+            if self.simulate_friction:
+                import math
+                speed = self.feedback_velocity_override or 0.
+                result[0] = (.15 * math.copysign(1., speed) + .25 * speed) if abs(speed) > .01 else 0.
+            return result
         self.feedback_effort = sensor
+
+    simulate_friction = False
+    previous = None
 
     def tick(self):
         if not self.feedback_paused:
+            if self.simulate_friction:
+                # Encoder speed over a short trailing window, as on an MCU.
+                now = time.monotonic()
+                if self.previous is None or now - self.previous[0] > .05:
+                    q = self.model.position[0]
+                    if self.previous is not None:
+                        self.feedback_velocity_override = (q - self.previous[1]) / (now - self.previous[0])
+                    self.previous = (now, q)
             super().tick()
 
-    def feedback_effort(self):
-        # Known mock-only scale and bias for all observable joints.
-        if self.frames and not self.pos_vel_gravity:
-            return [1.05 * float(x) + .04 for x in self.frames[-1][2].effort]
-        return super().feedback_effort()
+
+def settings(peer):
+    return dict(drive='POS_VEL' if peer.pos_vel_gravity else 'MIT',
+                profile='wide' if peer.wide else 'standard', joint_mask=30, pose_count=peer.count,
+                relax_j13=peer.measured, window_s=.2, settle_s=.25, speed=min(.15, peer.speed_limit),
+                max_effort_nm=10., timeout_ms=250.)
 
 
-def goal(peer, mask=30):
-    start = ','.join(str(round(float(p) * 1e6)) for p in peer.model.position[:6])
-    wide = getattr(peer, 'wide', False)
-    route = ('-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,'
-             '-1000000:1000000,-1500000:1500000') if wide else 'STANDARD_12_V2'
-    if peer.measured:
-        route = 'STANDARD_12_J13_V2'
-    mode = (8 if wide else 7) if peer.pos_vel_gravity else (6 if peer.measured else 5 if wide else 4)
-    return GravityIdentification.Goal(mode=mode, joint_mask=mask, pose_set_id=[route, start, "TABLE_Z0_V2"],
-        lock_gripper=True, capture_window_s=.2, settle_time_s=.25, max_velocity_rad_s=.15,
-        max_effort_nm=10., command_timeout_ms=100.)
+def goal(peer, kind='gravity', **kwargs):
+    spec = settings(peer) if kind == 'gravity' else dict(drive='MIT', profile='standard', axis=1)
+    preview = control(peer, 'preview', kind, dict(spec, **kwargs))
+    assert preview['drive'] == spec['drive'] and preview['clearance_mm'] >= 80
+    if kind == 'gravity':
+        assert preview['rank'] == 10 and preview['pose_count'] == peer.count
+        assert len(preview['segments']) == peer.count and 1 <= preview['condition'] <= 100
+    peer.preview = preview
+    return Identification.Goal(kind=kind, preview_id=preview['preview_id'], command_id=str(uuid.uuid4()))
 
 
 def ready(peer, client, preset):
     states = fixture.result(client.call_async(ListControllers.Request()), 4).controller
     active = {c.name for c in states if c.state == 'active'}
-    if preset in ('gravity', 'gravity_pos_vel'):
-        group = active == EXPECTED and len(states) == len(EXPECTED)
-        if group and peer.pos_vel_gravity:
-            from trajectory_shutdown import check_pos_vel_gravity
-            check_pos_vel_gravity(states, active=True)
-    else:
-        group = (active == {'joint_state_broadcaster', 'arm_trajectory_controller',
-                            'gripper_trajectory_controller', 'gravity_compensation_controller'}
-                 and all(c.name not in EXPECTED - {'joint_state_broadcaster'} for c in states))
+    expected = {'joint_state_broadcaster', 'arm_trajectory_controller', 'gripper_trajectory_controller'}
+    if not peer.pos_vel_gravity:
+        expected.add('gravity_compensation_controller')
     ack = 'first_pos_vel_ack' if peer.pos_vel_gravity else 'first_mit_ack'
-    return group and bool(json.loads(peer.trigger('trajectory_drive_status'))[ack])
+    return (active == expected and bool(json.loads(peer.trigger('trajectory_drive_status'))[ack])
+            and control(peer, 'get_status')['ready'])
+
+
+def run_goal(peer, action, task, *, cancel=False, expire=False, shutdown=False, no_lease=False):
+    events = []
+
+    def observe(message):
+        state = json.loads(message.feedback.state_json)
+        if not events or events[-1]['stage'] != state['stage']:
+            print(task.kind, state['pose_index'] + 1, state['stage'], state['message'], flush=True)
+        events.append(state)
+
+    lease = peer.node.create_publisher(GoalInfo, LEASE, 1)
+    handle = fixture.result(action.send_goal_async(task, feedback_callback=observe))
+    assert handle.accepted
+    future = handle.get_result_async()
+    end = time.monotonic() + peer.preview['duration_s'] * 1.5 + 30
+    interrupted = False
+    try:
+        while not future.done():
+            assert time.monotonic() < end, events[-1:]
+            if not no_lease and not (expire and interrupted):
+                lease.publish(GoalInfo(goal_id=handle.goal_id, stamp=peer.node.get_clock().now().to_msg()))
+            if not interrupted and any('jtc_goal' in event for event in events):
+                interrupted = True
+                assert not fixture.result(action.send_goal_async(task)).accepted
+                if cancel or shutdown or expire:
+                    switch = peer.node.create_client(SwitchController, '/controller_manager/switch_controller')
+                    assert switch.wait_for_service(timeout_sec=3)
+                    req = SwitchController.Request(deactivate_controllers=['arm_trajectory_controller'],
+                                                   strictness=SwitchController.Request.STRICT)
+                    assert not fixture.result(switch.call_async(req), 3).ok
+                    peer.node.destroy_client(switch)
+                    if shutdown:
+                        assert control(peer, 'stop_server', task.kind)[task.kind] == 'stopping'
+                    elif cancel:
+                        assert fixture.result(handle.cancel_goal_async()).goals_canceling
+            time.sleep(.025)
+        result = future.result()
+        print('Terminal', result.status, result.result.message, flush=True)
+        record = json.loads(result.result.report_json)
+        assert record['trace_id'] == bytes(handle.goal_id.uuid).hex() and record['trace_complete'], record
+        assert record['command_id'] == task.command_id
+        assert record['stop_verified'] and record['raw_frames'] >= len(events)
+        assert record['outcome'] == ('canceled' if cancel or shutdown else
+                                     'succeeded' if result.result.success else 'failed')
+        assert all(a['sequence'] < b['sequence'] for a, b in zip(events, events[1:]))
+        assert all(e['session'] == peer.preview['session'] for e in events)
+        assert all(e['raw_frames'] == e['selected_frames'] + e['rejected_frames'] for e in events)
+        assert record['raw_frames'] == record['selected_frames'] + record['rejected_frames']
+        assert all(e['goal_uuid'] == record['trace_id'] and len(e['residual_nm']) == 6 and
+                   len(e['model_effort_nm']) == 6 for e in events)
+        assert result.result.stop_verified, result
+        assert not fixture.result(action.send_goal_async(task)).accepted if not shutdown else True
+        status = control(peer, 'get_status', task.kind)
+        assert not status['locked'] and not status['owner'] and status['last']['terminal'], status
+        assert status['last']['command_id'] == task.command_id
+        return result, events
+    finally:
+        peer.node.destroy_publisher(lease)
 
 
 def check_friction(peer):
-    action = ActionClient(peer.node, GravityIdentification, ACTION)
-    assert not action.wait_for_server(timeout_sec=.5)
-    action.destroy()
+    assert not peer.pos_vel_gravity
+    assert not peer.errors and not peer.stops and not peer.model.fault_code
+    assert max(abs(a-b) for a, b in zip(peer.model.position, [-.2, 0., 0., 0., 0., 0., -1.])) < .0001
+    peer.simulate_friction = True
+    action = ActionClient(peer.node, Identification, '/identification/friction/identify')
+    assert action.wait_for_server(timeout_sec=6)
+    task = goal(peer, 'friction')
+    reply, events = run_goal(peer, action, task)
+    assert reply.result.success and reply.status == GoalStatus.STATUS_SUCCEEDED
+    assert {'FORWARD', 'REVERSE', 'PAIRING', 'FITTING', 'VERIFY_STOP'} <= {e['stage'] for e in events}
+    report = json.loads(reply.result.report_json)
+    assert report['kind'] == 'friction' and report['axis'] == 1 and len(report['bands']) >= 2, report
+    assert report['applicable'], report
     assert all(x == 'MIT' and message.active_joint_mask == 127 for _, x, message in peer.frames)
     assert not peer.errors and not peer.stops and not peer.model.fault_code
-    assert max(abs(a-b) for a,b in zip(peer.model.position, [-.2, 0., 0., 0., 0., 0., -1.])) < .0001
-    print('PASS friction uses standard MIT JTC and compensation, no automatic sweep')
+    action.destroy()
+    print('PASS friction uses standard MIT JTC, paired plateau samples and compensation')
 
 
 def check_arrival(peer, action, lease, *, timeout_only=False):
@@ -148,105 +245,46 @@ def check_arrival(peer, action, lease, *, timeout_only=False):
 
 
 def exercise(peer, full=False):
-    action = ActionClient(peer.node, GravityIdentification, ACTION)
-    lease = peer.node.create_publisher(GoalInfo, LEASE, 1)
+    action = ActionClient(peer.node, Identification, ACTION)
     assert action.wait_for_server(timeout_sec=6)
-    phases = []
     initial = list(peer.model.position)
-    def send(g):
-        phases.clear()
-        return fixture.result(action.send_goal_async(g,
-            feedback_callback=lambda m: phases.append((m.feedback.phase, m.feedback.pose_index))))
-    def monitor(handle, *, cancel=False, expire=False, timeout=10, inject=False):
-        assert handle.accepted
-        future = handle.get_result_async()
-        start = time.monotonic()
-        while not future.done():
-            assert time.monotonic() < start + timeout, phases[-4:]
-            if inject and phases:
-                if phases[-1][1] > 0:
-                    peer.feedback_positions = {}
-                elif peer.model.position[0] > .410:
-                    peer.feedback_positions = {0: .414474, 2: -.299649}
-            if not expire or not any(p == 3 for p, _ in phases):
-                lease.publish(GoalInfo(goal_id=handle.goal_id, stamp=peer.node.get_clock().now().to_msg()))
-            if cancel and any(p == 3 for p, _ in phases):
-                time.sleep(.3)
-                assert fixture.result(handle.cancel_goal_async()).goals_canceling
-                cancel = False
-            time.sleep(.05)
-        reply = future.result()
-        print('Terminal', reply.status, reply.result.message, phases[-3:], flush=True)
-        return reply
-    # Releasing a claimed motion or effort interface requires global DISABLE.
-    switch = peer.node.create_client(SwitchController, '/controller_manager/switch_controller')
-    assert switch.wait_for_service(timeout_sec=3)
-    owner = 'gravity_id_arm_controller' if peer.pos_vel_gravity else 'gravity_identification_controller'
-    request = SwitchController.Request(deactivate_controllers=[owner],
-                                       strictness=SwitchController.Request.STRICT)
-    assert not fixture.result(switch.call_async(request), 4).ok
-    peer.node.destroy_client(switch)
-    old = goal(peer)
-    old.pose_set_id = old.pose_set_id[:2]
-    assert not send(old).accepted
-    other = goal(peer)
-    other.mode = 4 if peer.pos_vel_gravity else 7
-    other.pose_set_id[0] = 'STANDARD_12_V2'
-    assert not send(other).accepted
-    bad = goal(peer)
-    bad.mode = 0
-    assert not send(bad).accepted
-    bad = goal(peer)
-    bad.pose_set_id[0] += '0'
-    assert not send(bad).accepted
-    bad = goal(peer)
-    bad.hot_reload = True
-    assert not send(bad).accepted
-    bad = goal(peer)
-    bad.pose_set_id[1] = '0,0,0,0,0,0'
+    for bad in (dict(pose_count=18), dict(joint_mask=31), dict(speed=.151),
+                dict(profile='unknown'), dict(max_effort_nm=.001), dict(output_yaml_path='/tmp/invalid')):
+        control(peer, 'preview', settings=dict(settings(peer), **bad), reject=True)
+    invalid = Identification.Goal(kind='gravity', command_id='invalid', preview_id='invalid')
+    assert not fixture.result(action.send_goal_async(invalid)).accepted
     drift = goal(peer)
-    start = drift.pose_set_id[1].split(',')
-    start[0] = str(int(start[0]) + 4000)
-    drift.pose_set_id[1] = ','.join(start)
-    limited = goal(peer)
-    limited.max_effort_nm = .01
-    for g in (bad, drift, goal(peer, 1), limited):
-        reply = monitor(send(g))
-        assert reply.status == GoalStatus.STATUS_ABORTED and not reply.result.success
-        assert not any(p == 3 for p, _ in phases)
-        if g is drift:
-            assert '起点已变化' in reply.result.message
-    missing = send(goal(peer))
-    assert missing.accepted and not send(goal(peer)).accepted
-    assert fixture.result(missing.get_result_async(), 6).status == GoalStatus.STATUS_ABORTED
-    assert not any(p == 3 for p, _ in phases)
-    assert max(abs(a-b) for a, b in zip(initial, peer.model.position)) < .0001
-    print('PASS activation hold, invalid goal, wrong start, unobservable axis, exclusivity, no lease')
-    for cancel in (True, False):
-        reply = monitor(send(goal(peer)), cancel=cancel, expire=not cancel)
-        assert any(p == 3 for p, _ in phases), (phases, reply.result)
-        expected = GoalStatus.STATUS_CANCELED if cancel else GoalStatus.STATUS_ABORTED
-        assert reply.status == expected and not reply.result.success
-        if not cancel:
-            assert '租约' in reply.result.message
-        time.sleep(.3)
-        q = list(peer.model.position)
-        time.sleep(.3)
-        assert max(abs(a-b) for a,b in zip(q, peer.model.position)) < .0001
-    print('PASS user cancel and lease expiry cancel only the active child, holding position')
-    if not peer.wide and not full:
-        check_arrival(peer, action, lease)
+    peer.feedback_position_override = initial[0] + .01
+    time.sleep(.1)
+    assert not fixture.result(action.send_goal_async(drift)).accepted
+    peer.feedback_position_override = None
+    time.sleep(.15)
     if full:
-        reply = monitor(send(goal(peer)), timeout=465 if peer.wide else 220, inject=peer.measured)
-        if peer.measured:
-            assert '第 1 姿 J1、J3 超过 0.030 rad，待复核' in reply.result.message, reply.result
+        reply, events = run_goal(peer, action, goal(peer))
         assert reply.status == GoalStatus.STATUS_SUCCEEDED and reply.result.success
-        assert {i for p, i in phases if p == 5} == set(range(12)), phases
-        for j in range(1, 5):
-            assert abs(reply.result.gravity_scales[j] - 1.05) < .002, reply.result
-            assert abs(reply.result.torque_biases_nm[j] - .04) < .002, reply.result
-        print('PASS all 12 poses, recovered injected scale and bias', reply.result)
-    time.sleep(.4)
+        assert {e['pose_index'] for e in events if e['stage'] == 'CAPTURING'} == set(range(peer.count))
+        report = json.loads(reply.result.report_json)
+        assert report['rank'] == 10 and len(report['beta']) == 10 and report['applicable'], report
+        assert report['validation_error'] < 1e-4 and report['baseline_error'] > .001, report
+        print('PASS', peer.count, 'poses, validation', report['validation_error'],
+              'condition', report['condition'], 'baseline', report['baseline_error'], flush=True)
+    else:
+        missing, events = run_goal(peer, action, goal(peer), no_lease=True)
+        assert missing.status == GoalStatus.STATUS_ABORTED and not any(e['stage'] == 'MOVING' for e in events)
+        assert max(abs(a-b) for a, b in zip(initial, peer.model.position)) < .0001
+        for mode in ('cancel', 'expire', 'shutdown'):
+            reply, events = run_goal(peer, action, goal(peer), **{mode: True})
+            assert any(e['stage'] == 'MOVING' for e in events)
+            expected = GoalStatus.STATUS_CANCELED if mode == 'cancel' else GoalStatus.STATUS_ABORTED
+            assert reply.status == expected and not reply.result.success
+            q = list(peer.model.position)
+            time.sleep(.3)
+            assert max(abs(a-b) for a, b in zip(q, peer.model.position)) < .0001
+        fixture.wait_until(lambda: control(peer, 'get_status')['gravity'] == 'off')
+        control(peer, 'start_server')
+        assert action.wait_for_server(timeout_sec=6)
+        if not peer.wide:
+            check_arrival(peer, action, peer.node.create_publisher(GoalInfo, LEASE, 1))
     assert not peer.stops and not peer.errors, (len(peer.stops), peer.errors[:3])
     assert abs(initial[6] - peer.model.position[6]) < .0001
     drive = 'POS_VEL' if peer.pos_vel_gravity else 'MIT'
@@ -255,16 +293,15 @@ def exercise(peer, full=False):
     assert not json.loads(peer.trigger('trajectory_drive_status'))['hold_for_switch']
     if peer.pos_vel_gravity:
         assert all(m.control_mode == 2 and m.lease_id and all(v > 0 for v in m.velocity_limit)
-                   and not hasattr(m, 'effort') for _, _, m in peer.frames)
+                   for _, _, m in peer.frames)
     else:
         assert any(abs(v) > .1 for v in peer.frames[-1][2].effort)
-    print('PASS', drive, 'chain, no gripper displacement, fault, latched hold or implicit disable')
     action.destroy()
 
 
 def return_after_timeout(peer, command):
     """A user-requested RETURN after a failed pose, without the direct disable service."""
-    action = ActionClient(peer.node, GravityIdentification, ACTION)
+    action = ActionClient(peer.node, Identification, ACTION)
     lease = peer.node.create_publisher(GoalInfo, LEASE, 1)
     assert action.wait_for_server(timeout_sec=6)
     check_arrival(peer, action, lease, timeout_only=True)
@@ -273,7 +310,7 @@ def return_after_timeout(peer, command):
     assert peer.model.position[0] > .35
     first = len(peer.frames)
     if peer.pos_vel_gravity:
-        # The factory RETURN would be a MIT command. Use the dedicated JTC.
+        # The factory RETURN would be a MIT command. Use the ordinary JTC.
         home = ['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_home.py',
                 '--support-confirmed', '--manager-pid', command[-1]]
         subprocess.run(home, check=True, timeout=90)
@@ -340,9 +377,10 @@ def main(gravity_test=exercise, friction_test=check_friction, speed_limit=.2):
     """Use the same isolated setup and teardown for optional Bridge stimuli."""
     parser = argparse.ArgumentParser()
     parser.add_argument('--full', action='store_true')
+    parser.add_argument('--poses', choices=(12, 24), type=int, default=12)
     parser.add_argument('--wide', action='store_true', help='run the complete large-range gravity path')
     parser.add_argument('--home-start', action='store_true',
-                        help='start wide gravity near HOME, add --wide for all 12 poses')
+                        help='start wide gravity near HOME, add --wide to run the selected 12 or 24 poses')
     parser.add_argument('--preset', choices=['gravity', 'gravity_pos_vel', 'friction'], default='gravity')
     parser.add_argument('--measured', action='store_true', help='standard MIT with J1/J3 offsets')
     shutdown_case = parser.add_mutually_exclusive_group()
@@ -361,8 +399,9 @@ def main(gravity_test=exercise, friction_test=check_friction, speed_limit=.2):
     peer.wide = args.wide or args.home_start
     peer.pos_vel_gravity = args.preset == 'gravity_pos_vel'
     peer.measured = args.measured
-    if peer.measured or (peer.pos_vel_gravity and (args.full or args.wide)):
-        peer.prepare_sensor()
+    peer.count = args.poses
+    peer.speed_limit = speed_limit
+    peer.prepare_sensor()
     if args.home_start:
         # A measured HOME start. J2 and J3 are both outside the sampling interval.
         peer.model.position = [-.0700, -.0105, -.0280, .0181, .0143, -.0158, -1.]
@@ -375,20 +414,29 @@ def main(gravity_test=exercise, friction_test=check_friction, speed_limit=.2):
         package = Path(fixture.get_package_share_directory('microros_stm32h723_bridge'))
         process = subprocess.Popen(['ros2', 'launch', 'microros_stm32h723_bridge',
             'trajectory_pos_vel.launch.py' if peer.pos_vel_gravity else 'trajectory_mit.launch.py',
-            'enable_gripper:=true', 'identification:=' + args.preset,
+            'enable_gripper:=true',
             'pos_vel_velocity_limit:=' + str(speed_limit),
             'gains_file:=' + str(package / 'config/arm_gripper_mit_gains.yaml')],
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         assert client.wait_for_service(timeout_sec=15)
         fixture.wait_until(lambda: ready(peer, client, args.preset), 25, 'strict ID group activation')
         runtime = json.loads(peer.trigger('trajectory_drive_status'))
-        assert runtime['identification'] == args.preset
+        assert runtime['identification'] == 'none'
         assert runtime['drive_mode'] == ('POS_VEL' if peer.pos_vel_gravity else 'MIT')
-        assert runtime['gravity_profiles_version'] == 1
+        assert runtime['identification_action_version'] == 2
+        assert not runtime['identification_busy']
+        for kind in ('gravity', 'friction'):
+            assert control(peer, 'get_status', kind)[kind] == 'off'
+            assert control(peer, 'start_server', kind)[kind] == 'ready'
+        assert not control(peer, 'get_status')['owner']
         assert runtime['gravity_table_version'] == 2
         shutdown = ['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_shutdown.py',
                     '--manager-pid', str(runtime['manager_pid'])]
         if args.reset:
+            action = ActionClient(peer.node, Identification, ACTION)
+            assert action.wait_for_server(timeout_sec=6)
+            assert run_goal(peer, action, goal(peer), cancel=True)[0].result.stop_verified
+            action.destroy()
             reset_shutdown(peer, shutdown)
         elif args.return_after_timeout:
             return_after_timeout(peer, shutdown)

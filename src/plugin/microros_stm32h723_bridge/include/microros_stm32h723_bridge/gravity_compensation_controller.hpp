@@ -41,6 +41,8 @@ private:
   // Sized at configuration. Only update() writes these buffers.
   CompensationGains snapshot_;
   std::vector<double> positions_, gravity_effort_;
+  gravity_identification::ArmValues correction_{};
+  bool compatible_basis_{};
   std::string model_urdf_path_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr parameter_callback_handle_;
 };

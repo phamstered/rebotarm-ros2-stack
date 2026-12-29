@@ -9,15 +9,11 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import trajectory_drive_guard as guard
-from trajectory_shutdown import check_pos_vel_gravity
 
 ARM = [f'joint{i}' for i in range(1, 7)]
 JTC = '/arm_trajectory_controller'
 ACTION = JTC + '/follow_joint_trajectory'
 GRIPPER = '/gripper_trajectory_controller'
-ID_JTC = '/gravity_id_arm_controller'
-ID_GRIPPER = '/gravity_id_gripper_controller'
-IDENTIFY = '/gravity_identification_controller/identify'
 HARDWARE = '/microros_stm32h723_hardware/'
 ZERO = .05
 
@@ -74,11 +70,7 @@ def at_home(positions):
     return len(positions) >= 6 and all(abs(q) <= ZERO for q in positions[:6])
 
 
-def check_controllers(controllers, mask, gravity=False):
-    if gravity:
-        require(mask == 127, 'gravity identification requires all seven axes')
-        check_pos_vel_gravity(controllers, active=True)
-        return
+def check_controllers(controllers, mask):
     expected = {'joint_state_broadcaster', JTC[1:]}
     if mask == 127:
         expected.add(GRIPPER[1:])
@@ -127,8 +119,7 @@ class Evidence:
     def __init__(self, runtime, status, manager_pid=None):
         self.mask, self.cap = runtime['joint_mask'], runtime['motor_speed_limit']
         self.pid = runtime['manager_pid']
-        self.gravity = runtime.get('identification') == 'gravity_pos_vel'
-        self.action_name = ID_JTC + '/follow_joint_trajectory' if self.gravity else ACTION
+        self.action_name = ACTION
         require(type(self.mask) is int and self.mask in (63, 127) and
                 type(self.pid) is int and self.pid > 0 and type(self.cap) in (float, int),
                 'expected a managed full-arm POS_VEL profile')
@@ -152,12 +143,8 @@ class Evidence:
         self.target = None
 
     def check_runtime(self, runtime):
-        require(runtime.get('identification', 'none') == ('gravity_pos_vel' if self.gravity else 'none'),
-                'unexpected POS_VEL identification profile')
-        if self.gravity:
-            require(self.mask == 127 and runtime.get('gravity_profiles_version') == 1 and
-                    runtime.get('prepared') is False and runtime.get('launch_drive_mode') == 'POS_VEL'
-                    and runtime.get('first_mit_ack') is False, 'invalid POS_VEL gravity profile')
+        require(runtime.get('identification', 'none') == 'none' and not runtime.get('identification_busy')
+                and not runtime.get('identification_locked'), 'identification busy, locked or incompatible')
         require(guard.runtime_matches(runtime, self.status, 'POS_VEL', self.mask, self.cap, self.phase)
                 and runtime.get('manager_pid') == self.pid and runtime.get('first_pos_vel_ack') is True
                 and runtime.get('hold_for_switch') is (self.phase == 'stationary'),
@@ -308,9 +295,9 @@ def run(node, manager_pid):
     node.create_subscription(JointCommand, '/stm32/joint_commands', on_legacy, qos)
     node.create_subscription(JointCommandV2, '/stm32/joint_commands_v2', on_command, qos)
     for name in (ACTION, GRIPPER + '/follow_joint_trajectory', '/move_action', '/execute_trajectory',
-                 ID_JTC + '/follow_joint_trajectory', ID_GRIPPER + '/follow_joint_trajectory', IDENTIFY):
+                 '/identification/gravity/identify', '/identification/friction/identify'):
         node.create_subscription(GoalStatusArray, name + '/_action/status', on_goals, goal_qos)
-    for name in (JTC, GRIPPER, ID_JTC, ID_GRIPPER):
+    for name in (JTC, GRIPPER):
         node.create_subscription(JointTrajectory, name + '/joint_trajectory', on_external_trajectory, qos)
 
     def wait_for(done, seconds, label, monitor=False):
@@ -342,11 +329,10 @@ def run(node, manager_pid):
 
     def check_idle(home):
         response = result(manager.call_async(ListControllers.Request()), 3., 'active JTC check')
-        check_controllers(response.controller, evidence.mask, evidence.gravity)
+        check_controllers(response.controller, evidence.mask)
         evidence.check_runtime(runtime())
         require(evidence.stationary(time.monotonic(), home), 'stationary evidence lost')
         require(action.server_is_ready() and node.count_publishers(evidence.action_name + '/_action/status') == 1
-                and (not evidence.gravity or node.count_publishers(IDENTIFY + '/_action/status') == 1)
                 and all(unique_hardware_publisher(node.get_publishers_info_by_topic(topic))
                         for topic in ('/stm32/joint_commands_v2', '/stm32/joint_commands')),
                 'missing or duplicate trajectory server or hardware publisher')

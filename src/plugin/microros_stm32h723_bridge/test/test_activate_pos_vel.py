@@ -254,67 +254,10 @@ def test_never_wait_for_replacement_manager_before_write(reason):
     client.wait_for_service.assert_not_called()
 
 
-@pytest.mark.parametrize('preset', ['gravity', 'friction'])
-def test_identification_activates_one_verified_group(manager, preset):
-    manager.drive, manager.mask, manager.preset = 'MIT', 127, preset
-    activation.activate(manager, manager.pid, 'MIT', True, True, identification=preset)
-    expected = {'joint_state_broadcaster', 'gravity_id_arm_controller',
-                'gravity_id_gripper_controller', 'gravity_identification_controller'}
-    if preset == 'gravity':
-        assert manager.switches == [expected]
-        assert 'arm_trajectory_controller' not in manager.controllers
-        assert 'gravity_compensation_controller' not in manager.controllers
-    else:
-        assert manager.switches == [{'joint_state_broadcaster', 'arm_trajectory_controller',
-                                    'gripper_trajectory_controller', 'gravity_compensation_controller'}]
-    assert len(manager.requests) == 1
-
-
-def test_identification_refuses_stale_hardware_and_wrong_group(manager):
-    manager.drive, manager.mask = 'MIT', 127
+@pytest.mark.parametrize('preset', ['gravity', 'gravity_pos_vel', 'friction'])
+@pytest.mark.parametrize('drive', ['POS_VEL', 'MIT'])
+def test_refuses_stale_identification_session_before_activation(manager, preset, drive):
+    manager.drive, manager.mask, manager.preset = drive, 127, preset
     with pytest.raises(RuntimeError, match='unexpected session'):
-        activation.activate(manager, manager.pid, 'MIT', True, True, identification='gravity')
-    for options in [('MIT', True, False), ('POS_VEL', False, True), ('MIT', False, True)]:
-        with pytest.raises(ValueError):
-            activation.activate(manager, manager.pid, *options, identification='gravity')
+        activation.activate(manager, manager.pid, drive, drive == 'MIT', True)
     assert not manager.requests and not manager.controllers
-
-
-@pytest.mark.parametrize('bad', [None, 'version', 'type', 'effort', 'incomplete', 'lease'])
-def test_pos_vel_gravity_verifies_reader_and_all_claims(manager, bad):
-    from trajectory_shutdown import POS_VEL_GRAVITY_CONTROLLERS
-    manager.drive, manager.mask, manager.preset = 'POS_VEL', 127, 'gravity_pos_vel'
-    manager.types = dict(POS_VEL_GRAVITY_CONTROLLERS)
-    manager.claims = {
-        'gravity_id_arm_controller': [f'joint{j}/{k}' for j in range(1, 7) for k in ('position', 'velocity')],
-        'gravity_id_gripper_controller': ['gripper_finger_left_joint/position', 'gripper_finger_left_joint/velocity'],
-    }
-    if bad == 'version':
-        manager.version = 0
-    elif bad == 'type':
-        manager.types['gravity_identification_controller'] = 'microros_stm32h723_bridge/GravityIdentificationController'
-    elif bad == 'effort':
-        manager.claims['gravity_identification_controller'] = ['joint1/effort']
-    elif bad == 'incomplete':
-        manager.claims['gravity_id_arm_controller'].pop()
-    elif bad == 'lease':
-        manager.unexpected_lease = True
-
-    def activate():
-        activation.activate(manager, manager.pid, 'POS_VEL', False, True, identification='gravity_pos_vel')
-
-    if bad:
-        with pytest.raises(RuntimeError):
-            activate()
-        if bad in ('version', 'type'):
-            assert not manager.requests
-    else:
-        activate()
-        assert manager.switches == [set(manager.types)] and len(manager.requests) == 1
-
-
-@pytest.mark.parametrize('options', [('MIT', True, True), ('POS_VEL', False, False), ('POS_VEL', True, True)])
-def test_pos_vel_gravity_refuses_incompatible_presets(manager, options):
-    with pytest.raises(ValueError):
-        activation.activate(manager, manager.pid, *options, identification='gravity_pos_vel')
-    assert not manager.requests

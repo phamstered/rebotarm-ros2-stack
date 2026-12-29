@@ -595,26 +595,39 @@ def test_discovery_never_uses_a_new_deadline_or_a_replacement_manager(monkeypatc
     assert graph.now <= deadline and not graph.writes
 
 
-def test_gravity_id_shutdown_accepts_only_its_own_group(monkeypatch):
+TRAJECTORY_GROUP = ['arm_trajectory_controller', 'gripper_trajectory_controller',
+                    'gravity_compensation_controller', 'joint_state_broadcaster']
+
+
+def ordinary_group(pos_vel=False):
+    claims = {
+        'arm_trajectory_controller': [f'joint{j}/{k}' for j in range(1, 7) for k in ('position', 'velocity')],
+        'gripper_trajectory_controller': ['gripper_finger_left_joint/position', 'gripper_finger_left_joint/velocity'],
+        'gravity_compensation_controller': [f'joint{j}/effort' for j in range(1, 7)]
+    }
+    return {n: Obj(name=n, type=shutdown.CONTROLLERS[n], state='active', claimed_interfaces=claims.get(n, []))
+            for n in TRAJECTORY_GROUP if not pos_vel or n != 'gravity_compensation_controller'}
+
+
+def test_identification_shutdown_accepts_only_the_ordinary_group(monkeypatch):
     graph = Graph(monkeypatch)
     graph.runtime['identification'] = 'gravity'
-    with pytest.raises(RuntimeError, match='unexpected controller'):
+    with pytest.raises(RuntimeError, match='unsupported identification'):
         shutdown.drain(graph.peer)
     assert not graph.writes
     graph = Graph(monkeypatch)
-    graph.runtime['identification'] = 'gravity'
-    graph.controllers = {n: Obj(name=n, type=t, state='active')
-                         for n, t in shutdown.GRAVITY_ID_CONTROLLERS.items()}
-    assert shutdown.drain(graph.peer) == list(shutdown.GRAVITY_ID_CONTROLLERS)
+    graph.runtime.update(identification_used=True, identification_action_version=2)
+    graph.controllers = ordinary_group()
+    assert shutdown.drain(graph.peer) == TRAJECTORY_GROUP
     assert not graph.controllers
     assert graph.writes[-1][1].name == 'joint_state_broadcaster'
 
 
 def retired_gravity(monkeypatch, *, hold=False):
     graph = reset_after_hold(monkeypatch)
-    graph.runtime.update(identification='gravity', hold_for_switch=hold, lease_id=0)
-    graph.controllers = {n: Obj(name=n, type=t, state='active')
-                         for n, t in shutdown.GRAVITY_ID_CONTROLLERS.items()}
+    graph.runtime.update(identification_used=True, identification_action_version=2,
+                         hold_for_switch=hold, lease_id=0)
+    graph.controllers = ordinary_group()
     graph.permits = []
     graph.reply = Obj(success=True, message='')
 
@@ -647,13 +660,13 @@ def test_retired_gravity_full_release_only(monkeypatch, hold, state):
         shutdown.drain(graph.peer)
     assert not graph.writes and not graph.permits
     graph.peer.recover_reset = True
-    assert shutdown.drain(graph.peer) == list(shutdown.GRAVITY_ID_CONTROLLERS)
+    assert shutdown.drain(graph.peer) == list(TRAJECTORY_GROUP)
     assert graph.permits == [Obj(manager_pid=99, previous_boot_id=83, previous_control_epoch=12,
                                  last_publish_seq=94938, boot_id=84, control_epoch=12,
                                  disable_sequence=1421)]
     prefix = ['transition'] if state[0] == 1 else []
     assert [name for name, _ in graph.writes] == prefix + ['switch'] + ['remove'] * 4
-    assert set(graph.writes[len(prefix)][1].deactivate_controllers) == set(shutdown.GRAVITY_ID_CONTROLLERS)
+    assert set(graph.writes[len(prefix)][1].deactivate_controllers) == set(TRAJECTORY_GROUP)
     assert not graph.controllers
 
 
@@ -663,8 +676,8 @@ def test_retired_gravity_full_release_only(monkeypatch, hold, state):
     lambda g: g.runtime.update(first_pos_vel_ack=True),
     lambda g: g.runtime.update(lease_id=2),
     lambda g: g.runtime.update(prepared=True),
-    lambda g: g.controllers.pop('gravity_id_gripper_controller'),
-    lambda g: setattr(g.controllers['gravity_identification_controller'], 'state', 'inactive'),
+    lambda g: g.controllers.pop('gripper_trajectory_controller'),
+    lambda g: setattr(g.controllers['gravity_compensation_controller'], 'state', 'inactive'),
     lambda g: setattr(g.component, 'state', Obj(id=3, label='active')),
 ])
 def test_unverifiable_gravity_group_cannot_prepare(monkeypatch, invalidate):
@@ -704,29 +717,24 @@ def test_gravity_permit_cannot_override_new_snapshot(monkeypatch, change):
 @pytest.mark.parametrize('bad', [None, 'type', 'effort', 'version', 'preset', 'gripper'])
 def test_pos_vel_gravity_shutdown_validates_readonly_group(monkeypatch, bad):
     graph = Graph(monkeypatch, 'POS_VEL')
-    graph.runtime.update(identification='gravity_pos_vel', launch_drive_mode='POS_VEL',
-                         gravity_profiles_version=1, prepared=False, resident_switch=True)
-    graph.controllers = {n: Obj(name=n, type=t, state='active', claimed_interfaces=[])
-                         for n, t in shutdown.POS_VEL_GRAVITY_CONTROLLERS.items()}
-    graph.controllers['gravity_id_arm_controller'].claimed_interfaces = [
-        f'joint{j}/{k}' for j in range(1, 7) for k in ('position', 'velocity')]
-    graph.controllers['gravity_id_gripper_controller'].claimed_interfaces = [
-        'gripper_finger_left_joint/position', 'gripper_finger_left_joint/velocity']
-    reader = graph.controllers['gravity_identification_controller']
+    graph.runtime.update(identification_used=True, identification_action_version=2,
+                         launch_drive_mode='POS_VEL', prepared=False, resident_switch=True)
+    graph.controllers = ordinary_group(True)
+    reader = graph.controllers['arm_trajectory_controller']
     if bad == 'type':
-        reader.type = shutdown.GRAVITY_ID_CONTROLLERS[reader.name]
+        reader.type = shutdown.CONTROLLERS['gravity_compensation_controller']
     elif bad == 'effort':
         reader.claimed_interfaces.append('joint2/effort')
     elif bad == 'version':
-        del graph.runtime['gravity_profiles_version']
+        del graph.runtime['identification_action_version']
     elif bad == 'preset':
         graph.runtime['identification'] = 'gravity'
     elif bad == 'gripper':
-        graph.controllers['gravity_id_gripper_controller'].claimed_interfaces.pop()
+        graph.controllers['gripper_trajectory_controller'].claimed_interfaces.pop()
     if bad:
         with pytest.raises(RuntimeError):
             shutdown.drain(graph.peer)
         assert not graph.writes
     else:
-        assert shutdown.drain(graph.peer) == list(shutdown.POS_VEL_GRAVITY_CONTROLLERS)
+        assert shutdown.drain(graph.peer) == list(ordinary_group(True))
         assert not graph.controllers

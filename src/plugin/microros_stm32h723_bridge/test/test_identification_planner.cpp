@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: MIT
+#include "microros_stm32h723_bridge/friction_regression.hpp"
+#include "microros_stm32h723_bridge/identification_task.hpp"
+#include <gtest/gtest.h>
+#include "microros_stm32h723_bridge/identification_planner.hpp"
+
+namespace id = microros_stm32h723_bridge::identification;
+namespace gi = microros_stm32h723_bridge::gravity_identification;
+namespace
+{
+TEST(IdentificationPlanner, ValidatesBothTrajectoriesAtAllKnotsAndBetweenThem)
+{
+  id::Planner planner(B601_MODEL, B601_CONFIG);
+  for (const bool wide : {false, true}) {
+    auto previous = gi::kManagedHome;
+    const auto poses = gi::gravity_poses(gi::kCenters, gi::kAmplitudes,
+      wide ? &planner.wide : nullptr, 24);
+    size_t i = 0;
+    for (const auto & q : poses) {
+      ++i;
+      SCOPED_TRACE(std::to_string(wide) + " - " + std::to_string(i));
+      const auto leg = planner.gravity(previous, q, .02, wide, i == 1, .15, 10, i);
+      ASSERT_EQ(leg.knots.size(), 2u);
+      EXPECT_GE(leg.clearance, 80);
+      EXPECT_LE(leg.peak_effort, 10);
+      EXPECT_EQ(leg.knots.front().q, previous);
+      EXPECT_EQ(leg.knots.back().q, q);
+      EXPECT_GE(leg.knots.back().seconds, gi::largest_delta(previous, q) * 10 - 1.e-8);
+      previous = q;
+    }
+  }
+  const auto q = gi::kCenters;
+  for (const auto & mode : {"standard", "triple"}) {
+    const auto sweep = planner.friction(q, .02, 2, mode, 10);
+    EXPECT_GE(sweep.clearance, 80);
+    EXPECT_EQ(sweep.knots.back().q, q);
+    EXPECT_GE(sweep.knots.size(), 10u);
+  }
+  const gi::ArmValues unsafe{.45, -1.1, -.35, .30, -.25, .35};
+  EXPECT_THROW(planner.gravity(q, unsafe, .02, false, true, .15, 10, 1), std::runtime_error);
+  EXPECT_THROW(planner.friction(q, .02, 0, "invalid", 10), std::invalid_argument);
+  EXPECT_THROW(planner.friction(q, .1, 0, "triple", 10), std::invalid_argument);
+  EXPECT_THROW(planner.friction(q, .02, 2, "triple", 1), std::runtime_error);
+  moveit_msgs::msg::PlanningScene world;
+  auto & obstacle = world.world.collision_objects.emplace_back();
+  obstacle.id = "blocking";
+  obstacle.header.frame_id = "base_link";
+  auto & box = obstacle.primitives.emplace_back();
+  box.type = box.BOX;
+  box.dimensions = {3, 3, 2};
+  obstacle.primitive_poses.emplace_back().orientation.w = 1;
+  planner.scene(world);
+  EXPECT_THROW(planner.friction(q, .02, 2, "triple", 10), std::runtime_error);
+  EXPECT_THROW(planner.gravity(q, gi::kManagedHome, .02, false, true, .15, 10, 1), std::runtime_error);
+}
+}  // namespace
+
+TEST(IdentificationPlanner, PairsByMeasuredPoseAndSpeedAndDropsReversalsAndTransients)
+{
+  id::Planner planner(B601_MODEL, B601_CONFIG);
+  for (const auto & profile : {"triple", "standard"}) {
+    for (double start : {-.02, -.07, -.8}) {
+      auto q = gi::kCenters;
+      q[2] = start;
+      // Test the two one-sided profiles on joint1 near its limit without
+      // putting the gripper close to the table.
+      q[2] = -.8;
+      q[0] = planner.hard[0].upper + start;
+      auto path = planner.friction(q, .02, 0, profile, 10);
+      const auto windows = id::plateaus(path, 0);
+      std::vector<gi::Reading> frames;
+      for (double t = 0.; t < path.knots.back().seconds; t += .01) {
+        auto & r = frames.emplace_back();
+        r.stamp = t + 2;
+        r.position = q;
+        r.measured.fill(999);
+        for (const auto & w : windows) {
+          if (t < w.begin || t > w.end) {continue;}
+          const auto k = std::find_if(path.knots.begin(), path.knots.end(),
+            [&](const auto & knot) {return knot.seconds == w.begin;});
+          r.position[0] = k->q[0] + (t - w.begin) * w.speed;
+          r.velocity[0] = w.speed;
+          r.measured[0] = 3. + .01 * r.position[0] + std::copysign(.12, w.speed) + .7 * w.speed;
+        }
+      }
+      auto fit = id::fit_friction(frames, windows, 0, 2);
+      ASSERT_TRUE(fit.applicable) << fit.message;
+      EXPECT_NEAR(fit.viscous, .7, .001);
+      EXPECT_NEAR(fit.coulomb, .12, .001);
+      ASSERT_EQ(fit.bands.size(), std::string(profile) == "triple" ? 3u : 2u);
+      for (const auto & b : fit.bands) {
+        EXPECT_GE(b.count, 3u);
+        EXPECT_LE(b.matched, std::min(b.forward, b.reverse));
+        EXPECT_EQ(b.candidates, b.edge + b.unstable + b.forward + b.reverse);
+        EXPECT_GT(b.edge, 0u);
+      }
+      auto weak = frames;
+      for (size_t i = 0; i < weak.size(); ++i) {
+        auto & r = weak[i];
+        if (r.velocity[0] != 0.) {
+          const double ripple = r.velocity[0] < 0 ? 0. : (i % 2 == 0 ? .003 : -.003);
+          r.measured[0] = 3. + std::copysign(.12, r.velocity[0]) + .001 * r.velocity[0] + ripple;
+        }
+      }
+      EXPECT_FALSE(id::fit_friction(weak, windows, 0, 2).applicable);
+      for (auto & r : frames) {if (r.velocity[0] < 0) {r.position[2] += .02;}}
+      EXPECT_FALSE(id::fit_friction(frames, windows, 0, 2).applicable);
+      frames[2].stamp = frames[1].stamp;
+      EXPECT_THROW(id::fit_friction(frames, windows, 0, 2), std::invalid_argument);
+    }
+  }
+}
+
+TEST(IdentificationTasks, PinsTheGravitySourceAndParametersActuallyUsedWhileSweeping)
+{
+  id::Planner planner(B601_MODEL, B601_CONFIG);
+  id::Frame seed;
+  seed.boot = 4;
+  seed.epoch = 7;
+  seed.source = 9;
+  seed.admitted = true;
+  seed.gripper_reference = seed.gripper = .02;
+  seed.reference = seed.sample.position = gi::kManagedHome;
+  auto & state = id::compensation_state();
+  state.tracking = true;
+  state.model_id = "active-model";
+  state.learned = true;
+  state.beta = {-.91, -.004, .57, -.149, .142, -.024, .079, 0., .0025, -.0007};
+  const id::Json cfg{{"drive", "MIT"}, {"axis", 1}};
+  EXPECT_THROW(id::plan_task(planner, "friction", cfg, seed, false, "wrong-model"), std::invalid_argument);
+  const auto sweep = id::plan_task(planner, "friction", cfg, seed, false, state.model_id);
+  EXPECT_EQ(sweep.summary["gravity_source"], "regressor");
+  EXPECT_EQ(sweep.summary["gravity_beta"], id::Json(state.beta));
+  const auto gravity = id::plan_task(planner, "gravity", id::Json{{"drive", "MIT"}},
+    seed, false, state.model_id);
+  EXPECT_EQ(gravity.summary["gravity_source"], "urdf");
+  EXPECT_FALSE(gravity.summary.contains("gravity_beta"));
+  state.beta.fill(0.);
+  state.learned = false;
+  ++state.revision;
+  EXPECT_EQ(sweep.gravity_beta[0], -.91);
+  EXPECT_THROW(sweep.verify(seed), std::runtime_error);
+  state.tracking = false;
+  state.model_id.clear();
+}
+
+TEST(IdentificationTasks, RestrictsClientInputsAndPinsPreviewToActualPoseAndSession)
+{
+  id::Planner planner(B601_MODEL, B601_CONFIG);
+  id::Frame seed;
+  seed.boot = 4;
+  seed.epoch = 7;
+  seed.lease = 8;
+  seed.source = 9;
+  seed.admitted = seed.pos_vel = true;
+  seed.speed_cap = .12;
+  seed.gripper_reference = seed.gripper = .02;
+  seed.reference = seed.sample.position = gi::kManagedHome;
+  id::Json good{{"drive", "POS_VEL"}, {"pose_count", 12}, {"joint_mask", 30}, {"speed", .12}};
+  auto plan = [&](auto config) {
+      return id::plan_task(planner, "gravity", config, seed, false, "b601-test");
+    };
+  EXPECT_THROW(plan(id::Json::array()), std::invalid_argument);
+  for (auto bad : std::vector<id::Json>{
+      {{"pose_count", 16}}, {{"pose_count", 12.1}}, {{"joint_mask", 127}}, {{"joint_mask", 0}},
+      {{"speed", .13}}, {{"speed", 0}}, {{"speed", "0.1"}}, {{"drive", "MIT"}},
+      {{"timeout_ms", 251}}, {{"max_effort_nm", 29}}, {{"window_s", .01}}, {{"settle_s", -.1}},
+      {{"relax_j13", true}}, {{"profile", "third-party"}}, {{"joint_mask", 31}},
+      {{"pose_set_id", {"TABLE_Z0_V1"}}}, {{"mode", 9}}, {{"hot_reload", true}},
+      {{"target", {0, 0, 0, 0, 0, 0}}}, {{"axis", 1}}})
+  {
+    auto spec = good;
+    spec.update(bad);
+    SCOPED_TRACE(spec.dump());
+    EXPECT_THROW(plan(spec), std::exception);
+  }
+  const auto first = plan(good);
+  EXPECT_EQ(first.summary["gravity_source"], "none");
+  EXPECT_FALSE(first.summary.contains("gravity_beta"));
+  EXPECT_EQ(first.count, 12u);
+  EXPECT_EQ(first.summary["rank"], 10);
+  EXPECT_EQ(first.summary["segments"].size(), 12u);
+  EXPECT_FALSE(first.token.empty());
+  auto longer = good;
+  longer["pose_count"] = 24;
+  const auto second = plan(longer);
+  EXPECT_NE(first.token, second.token);
+  EXPECT_EQ(second.poses.size(), 24u);
+  EXPECT_TRUE(std::equal(first.poses.begin(), first.poses.end(), second.poses.begin()));
+  EXPECT_LT(second.summary["condition"], first.summary["condition"]);
+  EXPECT_NO_THROW(first.verify(seed));
+  for (int i = 0; i < 12; ++i) {
+    auto other = seed;
+    switch (i) {
+      case 0: ++other.boot; break;
+      case 1: ++other.epoch; break;
+      case 2: ++other.lease; break;
+      case 3: ++other.source; break;
+      case 4: other.sample.position[2] += .004; break;
+      case 5: other.sample.velocity[0] = .021; break;
+      case 6: other.reference[1] += .001; break;
+      case 7: other.gripper += .01; break;
+      case 8: other.gripper_reference += .005; break;
+      case 9: other.speed_cap = .15; break;
+      case 10: other.pos_vel = false; break;
+      default: other.admitted = false;
+    }
+    EXPECT_THROW(first.verify(other), std::exception);
+  }
+}
+
+TEST(IdentificationTasks, RejectsUnrelatedCommandsEvenInsideEndpointBox)
+{
+  id::Corridor gate;
+  gate.gripper = .02;
+  gate.to = {.2, -.4, -.1, .1, 0., 0.};
+  gate.initial = {.01, 0., 0., 0., 0., 0.};
+  id::Seven q{.1, -.2, -.05, .05, 0., 0., .02};
+  EXPECT_TRUE(gate.contains(q));
+  q[6] += .001;
+  EXPECT_FALSE(gate.contains(q));
+  q[6] = .02;
+  q[1] += .05;
+  EXPECT_FALSE(gate.contains(q));
+  q[1] = NAN;
+  EXPECT_FALSE(gate.contains(q));
+  EXPECT_TRUE(gate.contains({.01, 0., 0., 0., 0., 0., .02}));
+}
+
+TEST(IdentificationTasks, CancelOnlyAcceptsOneExactRecentMeasurementAndNeverTracksFurtherDrift)
+{
+  id::CancellationHold hold;
+  id::Seven q{.001, -.002, -.003, .0001, 0., 0., .02};
+  EXPECT_FALSE(hold.accept(q, .02));
+  hold.observe({.001, -.002, -.003, .0001, 0., 0.});
+  hold.observe({.0015, -.0025, -.003, .0001, 0., 0.});
+  q[1] -= .0001;
+  EXPECT_FALSE(hold.accept(q, .02));
+  q[1] = -.002;
+  EXPECT_FALSE(hold.accept(q, .01));
+  EXPECT_TRUE(hold.accept(q, .02));
+  hold.observe({.003, -.003, -.003, .0001, 0., 0.});
+  EXPECT_TRUE(hold.accept(q, .02));
+  q[0] = .003;
+  q[1] = -.003;
+  EXPECT_FALSE(hold.accept(q, .02));
+}

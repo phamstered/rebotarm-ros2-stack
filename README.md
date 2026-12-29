@@ -22,11 +22,12 @@ The [headless Runtime](docs/runtime.md) runs perception, task admission, motion 
 
 ## 重力与摩擦力辨识
 
-**工作台位于 `base_link` 的 z=0。** [MoveIt 规划模型](docs/worktable.md)覆盖固定底座以下的工作空间，SRDF 仅允许固定底座与桌面接触。自动重力辨识直接走关节轨迹，另用 V2 路径及整臂净空检查。旧版轨迹请停用。现场发生接触后整批记录仅用于排查。
+先使用普通七轴受管轨迹。在各自面板启动服务、预览并确认单次运动。两项 ActionServer 独立启停，任务互斥。普通 JTC 逐段执行，不需要专用控制模式。启动服务不发运动命令。
 
-[自动重力辨识](docs/gravity-identification.md) 支持 **重力辨识 · MIT** 与 **重力辨识 · POS_VEL**。两者都由专用 JTC 换姿、保持夹爪，并用同帧实测角和力矩拟合。MIT 小行程可单独放宽 J1、J3 采样容差。POS_VEL 只发送位置和速度上限。先支撑并确认短暂关闭输出，重建模式后保持当前位置，再单独确认 12 个姿态。旧版 `/StartGravityID` 只供独占总线的独立环境使用。
+- [自动重力辨识](docs/gravity-identification.md) 支持 MIT 与 POS_VEL、小行程与大行程、12 姿或 24 姿。按同帧实测角和反馈力矩求解 10 个重力组合参数。保留原始记录，未启用积分。
+- [自动摩擦辨识与补偿](docs/identification-compensation.md) 支持 MIT 单轴往返、两档或小行程三档速度。结果须先复核，再单独决定是否应用。
 
-**摩擦辨识 · MIT** 和普通 MIT 轨迹模式均可使用受管 MIT 轨迹控制器执行单轴往返，默认两档速度，小行程可选[三档对照](docs/identification-compensation.md#三档小行程)。小行程优先对称，靠近限位时按实测位置预览单侧或偏置路线，支持从配套模型的 HOME 开始。重力任务的力矩值默认 10 N·m，可设置至 28 N·m，输出仍受逐轴配置和 MIT 前馈上限约束。两种辨识默认使用常规行程，也可预览并单独确认 URDF 中间 90% 与各自软限位的交集。桌面端可独立复算两类数据。参见[自动往返、参数应用与恢复](docs/identification-compensation.md)。摩擦补偿默认关闭，若要使用自动往返，需先更新控制栈，再在其 overlay 下重新编译 Debug Desk Bridge。
+**工作台与 `base_link` 的 z=0 齐平。** 两种任务都使用 [MoveIt 规划场景](docs/worktable.md) 和实时净空保护。接触或疑似接触时停用整批数据。升级需[清理旧接口构建产物并配套更新 Bridge 和桌面](docs/build-run.md#升级辨识接口)。
 
 ## 双相机
 

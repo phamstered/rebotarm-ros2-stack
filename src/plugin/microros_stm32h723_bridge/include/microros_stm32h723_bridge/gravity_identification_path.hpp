@@ -58,39 +58,6 @@ inline std::string preview(const ArmRanges & ranges)
 // feed-forward envelope always applies, including to a custom configuration.
 constexpr ArmValues kIdentificationEffortLimits{28.0, 28.0, 28.0, 10.0, 10.0, 10.0};
 
-inline bool matches_preview(
-  uint8_t mode, const std::vector<std::string> & ids, const std::string & expected,
-  float max_effort_nm = 0.0F)
-{
-  if (mode == MODE_FULL_ARM_GRAVITY) {
-    return std::find(ids.begin(), ids.end(), "URDF_90") == ids.end();
-  }
-  if (mode == MODE_EXTENDED_EFFORT) {
-    return ids.empty() && max_effort_nm > 10.0F && max_effort_nm <= kIdentificationEffortLimits[0];
-  }
-  return mode == MODE_URDF_90 && !expected.empty() && ids.size() == 2 &&
-         ids[0] == "URDF_90" && ids[1] == expected;
-}
-
-// Old standalone servers ignore arbitrary named sets in mode 0. A distinct
-// wire mode prevents dispatch to one of them. Preserve the original inner
-// mode, effort bounds and range token, without accepting client pose lists.
-constexpr uint8_t kTableStandalone = 9;
-
-inline int standalone_mode(
-  uint8_t mode, const std::vector<std::string> & ids, const std::string & expected,
-  float max_effort_nm)
-{
-  if (mode != kTableStandalone || ids.size() < 2 || ids[0] != table::kTag) {return -1;}
-  const int inner = ids[1] == "0" ? MODE_FULL_ARM_GRAVITY :
-    (ids[1] == "2" ? MODE_URDF_90 : (ids[1] == "3" ? MODE_EXTENDED_EFFORT : -1));
-  if (inner < 0 || (inner == MODE_FULL_ARM_GRAVITY &&
-    (ids.size() != 2 || max_effort_nm > 10.0F))) {return -1;}
-  const std::vector<std::string> preview_ids(ids.begin() + 2, ids.end());
-  return matches_preview(inner, preview_ids, expected, max_effort_nm) ? inner : -1;
-}
-
-// The V1 wire encodes float32. Round inward when a boundary is between floats.
 inline double inward(double value, float toward)
 {
   const float rounded = static_cast<float>(value);
@@ -120,7 +87,8 @@ inline float wire_position(double value, identification::Range range)
 }
 
 inline std::vector<ArmValues> gravity_poses(
-  const ArmValues & centers, const ArmValues & amplitudes, const ArmRanges * wide)
+  const ArmValues & centers, const ArmValues & amplitudes, const ArmRanges * wide,
+  std::size_t count = 12)
 {
   constexpr std::array<ArmValues, 12> signs{{
     {+1, +1, +1, +1, +1, +1},
@@ -160,6 +128,55 @@ inline std::vector<ArmValues> gravity_poses(
       if (!(low < high)) {throw std::invalid_argument("no representable wide interval");}
       poses[i][j] = sign < 0 ? low : (sign > 0 ? high : (low + high) / 2);
     }
+  }
+  // Retain the validated first 12 endpoints. The extension adds distinct
+  // configurations selected for information gain in the 10-column gravity
+  // basis. Yaw alone carries no gravity information on a level base.
+  if (count != 12 && count != 24) {
+    throw std::invalid_argument("重力姿态集仅允许 12 或 24 姿");
+  }
+  if (count == 12) {return poses;}
+  constexpr std::array<ArmValues, 12> small_extra{{
+    {0, 1, -1, -1, -1, -1},
+    {0, 1, -1, -1, 1, -1},
+    {0, 1, -1, -1, -1, 1},
+    {0, 1, -1, 0, 1, 1},
+    {0, 1, -1, -1, 0, -1},
+    {0, 1, -1, 0, -1, -1},
+    {0, 1, -1, 0, -1, 1},
+    {0, -1, 0, 1, 1, -1},
+    {0, 1, -1, -1, 0, 1},
+    {0, -1, 0, 1, -1, -1},
+    {0, -1, 0, 1, 1, 1},
+    {0, 1, -1, 0, 1, -1},
+  }};
+  constexpr std::array<ArmValues, 12> wide_extra{{
+    {0, 0.8, -0.8, 0, 0.8, -0.8},
+    {0, -0.8, 0, 0.8, 0.8, 0.8},
+    {0, 0.8, 0, -0.8, -0.8, 0},
+    {0, 0.8, -0.8, 0, -0.8, -0.8},
+    {0, 0.8, 0, -0.8, -0.8, -0.8},
+    {0, 0.8, -0.8, 0.8, 0.8, -0.8},
+    {0, -0.8, -0.8, 0.8, -0.8, 0.8},
+    {0, 0.8, -0.8, 0.8, -0.8, 0.8},
+    {0, 0, 0, 0.8, -0.8, 0.8},
+    {0, 0.8, -0.8, 0, -0.8, 0.8},
+    {0, 0.8, 0.8, -0.8, -0.8, 0.8},
+    {0, 0, 0.8, -0.8, -0.8, 0.8},
+  }};
+  for (const auto & direction : wide ? wide_extra : small_extra) {
+    ArmValues q{};
+    for (std::size_t j = 0; j < kArmDof; ++j) {
+      if (wide) {
+        const auto lo = inward((*wide)[j].lower, INFINITY);
+        const auto hi = inward((*wide)[j].upper, -INFINITY);
+        q[j] = (lo + hi) * .5 + direction[j] * ((hi - lo) * .5);
+      } else {
+        q[j] = std::clamp(centers[j] + direction[j] * amplitudes[j],
+          kSoftLimits[j].lower, kSoftLimits[j].upper);
+      }
+    }
+    poses.push_back(q);
   }
   return poses;
 }

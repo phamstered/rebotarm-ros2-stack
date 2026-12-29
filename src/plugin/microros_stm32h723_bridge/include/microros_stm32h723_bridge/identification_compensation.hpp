@@ -6,27 +6,30 @@
 #include <optional>
 #include <vector>
 
+#include "microros_stm32h723_bridge/gravity_regressor.hpp"
+
 namespace microros_stm32h723_bridge
 {
 
 struct CompensationGains
 {
-  std::vector<double> scales;
-  std::vector<double> biases;
+  std::vector<double> beta = std::vector<double>(gravity_identification::kParameterCount, 0.);
+  bool learned{};
   std::vector<double> coulomb;
   std::vector<double> viscous;
   std::vector<bool> enabled;
 
   bool valid(std::size_t count) const
   {
-    if (count == 0 || scales.size() != count || biases.size() != count ||
+    if (count == 0 || beta.size() != gravity_identification::kParameterCount ||
+      !std::all_of(beta.begin(), beta.end(), [](double v) {return std::isfinite(v);}) ||
+      (learned && std::none_of(beta.begin(), beta.end(), [](double v) {return v != 0.;})) ||
       coulomb.size() != count || viscous.size() != count || enabled.size() != count)
     {
       return false;
     }
     for (std::size_t i = 0; i < count; ++i) {
-      if (!std::isfinite(scales[i]) || scales[i] < 0.0 || !std::isfinite(biases[i]) ||
-        !std::isfinite(coulomb[i]) || coulomb[i] < 0.0 ||
+      if (!std::isfinite(coulomb[i]) || coulomb[i] < 0.0 ||
         !std::isfinite(viscous[i]) || viscous[i] < 0.0)
       {
         return false;
@@ -39,9 +42,8 @@ struct CompensationGains
   // This also detects edits made by a legacy single-parameter client.
   bool matches_gravity(const std::vector<double> & expected) const
   {
-    return expected.size() == scales.size() + biases.size() &&
-           std::equal(scales.begin(), scales.end(), expected.begin()) &&
-           std::equal(biases.begin(), biases.end(), expected.begin() + scales.size());
+    return expected.size() == 1 + beta.size() && expected.front() == double(learned) &&
+           std::equal(beta.begin(), beta.end(), expected.begin() + 1);
   }
 
   bool matches_friction(const std::vector<double> & expected) const
@@ -62,7 +64,7 @@ inline std::optional<double> compensation_effort(
   constexpr double full_speed = 0.08;  // rad/s
   constexpr double friction_limit = 0.3;  // N*m, independent of the total MIT cap
   if (!std::isfinite(velocity) || !std::isfinite(limit) || limit < 0.0) {return std::nullopt;}
-  double demand = model * gains.scales[i] + gains.biases[i];
+  double demand = model;
   const double speed = std::abs(velocity);
   if (gains.enabled[i] && speed > deadband) {
     const double t = std::min(1.0, (speed - deadband) / (full_speed - deadband));

@@ -14,6 +14,7 @@
 
 #include "hardware_interface/system_interface.hpp"
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
+#include "microros_stm32h723_bridge/identification_manager.hpp"
 #include "microros_stm32h723_bridge/control_timing.hpp"
 #include "microros_stm32h723_bridge/msg/hardware_status.hpp"
 #include "microros_stm32h723_bridge/msg/joint_command.hpp"
@@ -215,14 +216,19 @@ private:
   bool launch_pos_vel_{false};
   std::atomic<bool> pos_vel_drive_{false};
   bool managed_drive_{false};
-  std::string identification_{"none"};
-  double identification_time_{0.0};
+  std::unique_ptr<identification::IdentificationManager> identification_manager_;
+  std::atomic<bool> identification_used_{false};
   int64_t identification_source_ns_{0};
-  bool gravity_identification_active() const
+  uint64_t identification_cycle_{0};
+  bool identification_busy() const
   {
-    return identification_ == "gravity" || identification_ == "gravity_pos_vel";
+    return identification_manager_ && identification_manager_->busy();
   }
-  bool identification_ready(int64_t stamp);
+  bool identification_protected() const
+  {
+    return identification_used_.load() || identification_busy();
+  }
+  bool identification_ready(int64_t stamp, identification::Frame * frame = nullptr);
   double pos_vel_raw_speed_cap_{0.2};
   // Guarded by motor_control_mutex_. A cold launch or an explicitly prepared
   // switch grants one activation attempt, even when the transaction fails.
