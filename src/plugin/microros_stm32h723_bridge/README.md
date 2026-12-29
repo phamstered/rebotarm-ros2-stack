@@ -31,6 +31,15 @@ absolute directory before starting the manager. See the linked guide for
 the schemas and validation steps. The separate `/StartGravityID` action
 requires exclusive `state_only:=true` and verified DISABLE.
 
+Automatic gravity sessions require the TABLE_Z0_V2 route. The desktop and
+the plugin check the approach and all 11 transitions against a horizontal
+table through base_link (80 mm at planning samples, 60 mm during execution).
+Only the fixed base is exempt. A low measured pose or outgoing reference
+latches a hold on the managed gravity drive. Never request return in this
+state. Verify the stop and support the arm before a supervised DISABLE.
+After any contact, exclude the whole session from calibration. Ordinary
+[MoveIt planning](../../../docs/worktable.md) has a separate fixed table.
+
 After a pose timeout wait for the result and stop confirmation. A separately
 confirmed return uses MIT RETURN or the dedicated POS_VEL JTC. The
 [shutdown checks](../../../docs/trajectory-shutdown.md) verify both feedback
@@ -65,15 +74,16 @@ before measuring against the longer 0.12 rad side. See the
 [route table](../../../docs/identification-compensation.md#三档小行程).
 The optional wide paths require a
 separately confirmed preview of the middle 90% of URDF travel intersected with
-the existing limits. Gravity mode 2 checks the six-axis preview, measured
+the existing limits. Standalone gravity inner selector 2 checks the six-axis preview, measured
 approach and all 11 transitions against the loaded model. Its peak velocity
 must be between 0.001 and 0.15 rad/s. The header-only `friction_sweep_wide`
 checks one axis and returns to the measured seed after both speed passes.
-Neither path provides collision avoidance.
+Automatic gravity rejects low clearance without rerouting. The friction sweep does not use this check.
 Both gravity paths check modeled effort before arming and while moving.
 The task cap defaults to 10 Nm and accepts up to 28 Nm. For legacy poses
-above 10 Nm use mode 3 with an empty `pose_set_id` so older nodes reject
-the request. Legacy wide travel uses mode 2. Per-axis
+above 10 Nm use standalone wire mode 9 with `["TABLE_Z0_V2","3"]`.
+Use `["TABLE_Z0_V2","0"]` for standard and `["TABLE_Z0_V2","2","URDF_90",preview]`
+for wide travel, also in mode 9. Per-axis
 `effort_limits` default to the MIT encoding range (28/10 Nm). The final
 feed-forward always respects the lower of the task, configuration, encoding
 and firmware caps (24.3/6.3 Nm).

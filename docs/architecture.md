@@ -99,6 +99,8 @@ ros2_control 控制器层（controller_manager）
 
 ## MoveIt 与仿真
 
+默认规划和真实 `move_group` 的 URDF 均在 `base_link` 下固定[工作台碰撞盒](./worktable)，顶面 z=0。SRDF 仅免检工作台与固定底座。物理模型与辨识所用的惯量不变，自动重力路径另有独立净空检查。
+
 - **独立规划验证**：`rebotarm_moveit_config/demo.launch.py` → `mock_components/GenericSystem`
 - **仿真规划**：`gazebo_demo.launch.py` 包含 `rebotarm_gazebo.launch.py` + `move_group`
 - **真机规划**：`real_move_group.launch.py` 只起 `move_group`，不创建硬件、不切换控制器。六轴规划上限 **2 rad/s、2 rad/s²**，默认缩放 1.0；夹爪 **0.02 m/s、0.04 m/s²**。`enable_gripper:=true` 时同时映射 `gripper_trajectory_controller`

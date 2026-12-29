@@ -69,6 +69,9 @@
   <virtual_joint name="virtual_joint" type="fixed" parent_frame="world" child_link="base_link"/>
 
   <!-- ==================== 碰撞免检对 ==================== -->
+  <!-- worktable.urdf 的顶面与 base_link 的 z=0 齐平，法向为 +Z。
+       仅免检固定安装面。所有活动连杆、夹爪本体和两指都须检查桌面碰撞。 -->
+  <disable_collisions link1="base_link" link2="worktable" reason="Adjacent"/>
   <!-- 相邻连杆对（Adjacent）：物理上不可能碰撞，跳过检测以提升性能 -->
   <disable_collisions link1="base_link" link2="link1" reason="Adjacent"/>
   <disable_collisions link1="link1" link2="link2" reason="Adjacent"/>

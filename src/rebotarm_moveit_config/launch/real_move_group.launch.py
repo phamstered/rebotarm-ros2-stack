@@ -21,9 +21,18 @@ def move_group_node(enable_gripper=False):
         str(hardware / "urdf/rebotarm.arm.micro_ros.xacro"),
         mappings={"enable_gripper": str(enable_gripper).lower(), "gains_file": str(hardware / "config/arm_mit_gains.yaml")},
     ).toxml()
+    # The real launch replaces the mock xacro entirely. Add the same fixed
+    # table only to move_group's copy, never to the hardware dynamics model.
+    robot = ET.fromstring(description)
+    table = ET.parse(Path(__file__).resolve().parents[1] / "config/worktable.urdf").getroot()
+    if robot.find("link[@name='base_link']") is None or any(
+        robot.find(f"{item.tag}[@name='{item.get('name')}']") is not None for item in table
+    ):
+        raise ValueError("Missing base_link or duplicate worktable geometry")
+    robot.extend(table)
     semantic = ET.fromstring(config["robot_description_semantic"])
-    semantic.set("name", ET.fromstring(description).get("name"))
-    config["robot_description"] = description
+    semantic.set("name", robot.get("name"))
+    config["robot_description"] = ET.tostring(robot, encoding="unicode")
     config["robot_description_semantic"] = ET.tostring(semantic, encoding="unicode")
     # Explicit arm timing bounds; keep real hardware and shared config aligned.
     config["robot_description_planning"] = {
@@ -40,7 +49,6 @@ def move_group_node(enable_gripper=False):
     if enable_gripper:
         # Read calibration from the expanded hardware description: never maintain
         # a second raw->metre mapping in the desktop or MoveIt launch.
-        robot = ET.fromstring(description)
         hardware_params = {p.get("name"): float(p.text) for p in
                            robot.findall("ros2_control/hardware/param")
                            if p.get("name") in ("gripper_position_scale", "gripper_position_offset")}

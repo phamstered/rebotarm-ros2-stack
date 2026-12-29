@@ -4,13 +4,15 @@
 # Fields frozen for desk UI — see docs/gravity-identification.md §2.
 
 # Goal
+# Standalone wire mode 9: ["TABLE_Z0_V2", "<inner mode>", ...inner IDs].
+# Modes 0/2/3 below are inner selectors only. Unversioned goals are rejected.
+# Managed wire modes 4..8: [standard V2 tag or wide preview, start, "TABLE_Z0_V2"].
 # mode constants
 uint8 MODE_FULL_ARM_GRAVITY=0
 uint8 MODE_PAYLOAD_SUBMODE=1
-# Explicit opt-in. Requires pose_set_id=["URDF_90", six_axis_preview].
+# Wide inner selector. Append "URDF_90" and the six-axis preview after "2".
 uint8 MODE_URDF_90=2
-# Normal poses, empty pose_set_id and 10 < max_effort_nm <= 28.
-# Older nodes reject this mode instead of silently applying a 10 Nm cap.
+# Standard extended inner selector. No fields after "3". Requires 10 < max_effort_nm <= 28.
 uint8 MODE_EXTENDED_EFFORT=3
 # joint_mask==0 means use DEFAULT_JOINT_MASK (0x3F = all 6 joints)
 uint32 DEFAULT_JOINT_MASK=63

@@ -13,8 +13,6 @@ constexpr double kStartTolerance = 0.003;
 // with arm/home in rebotarm.srdf and the desktop preview. It is never a goal.
 constexpr ArmValues kManagedHome{0., -0.01, -0.01, 0., 0., 0.};
 constexpr double kHomeTolerance = 0.1;
-constexpr ArmValues kCenters{0., -0.70, -0.80, 0., 0., 0.};
-constexpr ArmValues kAmplitudes{0.45, 0.40, 0.45, 0.30, 0.25, 0.35};
 
 inline void require_home_start(const ArmValues & q)
 {
@@ -85,7 +83,8 @@ bool valid_managed_goal(
   const Goal & goal, const std::string & wide_preview, bool pos_vel = false,
   double tolerance = .03, double motor_speed = 0.0)
 {
-  if (goal.pose_set_id.size() != 2 || !confirmed_start(goal.pose_set_id[1]) ||
+  if (goal.pose_set_id.size() != 3 || goal.pose_set_id[2] != table::kTag ||
+    !confirmed_start(goal.pose_set_id[1]) ||
     !goal.joint_mask || (goal.joint_mask & ~DEFAULT_JOINT_MASK) || !goal.lock_gripper ||
     goal.write_yaml || goal.hot_reload || !goal.output_yaml_path.empty())
   {

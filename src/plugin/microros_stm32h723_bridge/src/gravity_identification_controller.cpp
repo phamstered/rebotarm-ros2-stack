@@ -115,6 +115,7 @@ public:
       [weak](const rclcpp_action::GoalUUID &, std::shared_ptr<const Action::Goal> goal) {
         auto self = weak.lock();
         return self && self->active && !self->session_ && !self->latched_ &&
+               !self->table_tripped_ &&
                valid_managed_goal(*goal, preview(self->config.wide),
                  self->config.pos_vel, self->config.tolerance, self->motor_speed.load()) ?
                rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE : rclcpp_action::GoalResponse::REJECT;
@@ -166,11 +167,11 @@ private:
       session_->handle->get_goal()->mode == kManagedMeasured};
   }
 
-  ArmRanges check_path(const ArmValues & from, const ArmValues & to, bool first)
+  ArmRanges check_path(const ArmValues & from, const ArmValues & to, std::size_t pose)
   {
     const auto limit = session_->handle->get_goal()->max_effort_nm;
     auto bounds = is_wide() ? config.wide : config.hard;
-    if (first && is_wide()) {
+    if (pose == 0 && is_wide()) {
       if (!inside(to, config.wide)) {throw std::invalid_argument("首个目标超出大行程区间");}
       bounds = wide_start_limits(from, config.hard, config.wide);
     }
@@ -181,7 +182,7 @@ private:
             throw std::runtime_error("J" + std::to_string(j + 1) + " 模型力矩超出辨识上限");
           }
         }
-      });
+      }, pose + 1);
     return bounds;
   }
 
@@ -206,7 +207,7 @@ private:
     auto from = latest_.position;
     for (std::size_t i = 0; i < task.poses.size(); ++i) {
       const auto & pose = task.poses[i];
-      check_path(from, pose, i == 0);
+      check_path(from, pose, i);
       from = pose;
       const auto g = model.compute({pose.begin(), pose.end()});
       for (std::size_t j = 0; j < kArmDof; ++j) {prediction.model[j].push_back(g[j]);}
@@ -241,7 +242,7 @@ private:
       throw std::runtime_error("上一采样姿态不再稳定，拒绝继续换姿");
     }
     const auto & to = task.poses.at(task.pose);
-    task.approach = check_path(latest_.position, to, task.pose == 0);
+    task.approach = check_path(latest_.position, to, task.pose);
     // The ROS goal is float32. Do not let rounding lift the cubic peak above the hardware cap.
     const double requested = task.handle->get_goal()->max_velocity_rad_s;
     const auto ms = duration_ms(latest_.position, to,
@@ -382,7 +383,16 @@ private:
       fail(config.pos_vel ? "受管 POS_VEL 控制或反馈时效失效" : "受管 MIT 控制或反馈时效失效");
       return;
     }
-    if (!task.failure.empty() || delta == 0 || task.phase == PHASE_ARMING) {return;}
+    if (!task.failure.empty() || delta == 0) {return;}
+    const auto clearance = table::minimum(r.position);
+    if (!(clearance.mm >= table::kLiveMm)) {
+      // Keep the independent two-second stop() fallback available.
+      table_tripped_ = true;
+      fail(table::violation(clearance, table::kLiveMm, std::min<std::size_t>(12, task.pose + 1)) +
+        "。请核验保持状态，可靠支撑后失能并重建会话");
+      return;
+    }
+    if (task.phase == PHASE_ARMING) {return;}
     const auto goal = task.handle->get_goal();
     if (is_wide() && task.pose == 0 && task.phase == PHASE_ARMED) {
       // Still at rest, before dispatch. Recheck HOME on the raw feedback.
@@ -500,6 +510,7 @@ private:
   uint8_t last_phase_{PHASE_IDLE};
   double armed_stamp_{};
   bool latched_{false};
+  bool table_tripped_{false};
 };
 }  // namespace managed
 
@@ -559,6 +570,8 @@ public:
       if (path.empty()) {
         path = ament_index_cpp::get_package_share_directory("rebotarm_gazebo") + "/urdf/rebotarm.urdf";
       }
+      gravity_identification::table::verify_geometry(
+        path, ament_index_cpp::get_package_share_directory("rebotarm_gazebo"));
       feedforward_.initialize(path, managed::joints);
       auto next = std::make_shared<managed::Runner>();
       next->model.initialize(path, managed::joints);

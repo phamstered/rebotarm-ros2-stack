@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 import rclpy
 from ament_index_python.packages import get_package_share_directory
@@ -65,8 +66,10 @@ class Robot(Node):
     def _model(self):
         manager = "moveit_simple_controller_manager"
         finger = "gripper_finger_left_joint"
+        robot = ET.fromstring(resource("rebotarm_gazebo", "urdf/rebotarm.urdf"))
+        robot.extend(ET.fromstring(resource("rebotarm_moveit_config", "config/worktable.urdf")))
         params = {
-            "robot_description": resource("rebotarm_gazebo", "urdf/rebotarm.urdf"),
+            "robot_description": ET.tostring(robot, encoding="unicode"),
             "robot_description_semantic": resource("rebotarm_moveit_config", "config/rebotarm.srdf"),
             "moveit_manage_controllers": False,
             "moveit_controller_manager": f"{manager}/MoveItSimpleControllerManager",

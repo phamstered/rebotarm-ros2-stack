@@ -147,6 +147,7 @@ private:
   std::array<double, kJointCount> return_start_{};
   std::array<double, kJointCount> switch_hold_target_{};
   std::atomic<bool> switch_hold_started_{false};
+  std::atomic<bool> gravity_table_hold_{false};
   std::atomic<bool> switch_hold_requested_{false};
 
   Gains hold_gains_;

@@ -120,8 +120,11 @@ def main(binary, model, option=''):
         end = time.monotonic() + 0.35
         until(lambda: time.monotonic() >= end)
 
-    def begin(mask, mode=0, ids=None, speed=1.0, effort=10.0, accepted=True):
-        goal = GravityIdentification.Goal(joint_mask=mask, mode=mode, pose_set_id=ids or [],
+    def begin(mask, mode=0, ids=None, speed=1.0, effort=10.0, accepted=True, old=False):
+        route = ids or []
+        if not old:
+            route = ['TABLE_Z0_V2', str(mode), *route]
+        goal = GravityIdentification.Goal(joint_mask=mask, mode=mode if old else 9, pose_set_id=route,
                                           max_velocity_rad_s=speed, max_effort_nm=effort,
                                           capture_window_s=0.25, settle_time_s=0.1,
                                           hot_reload=mode == 0, lock_gripper=True)
@@ -153,6 +156,7 @@ def main(binary, model, option=''):
     try:
         assert client.wait_for_server(timeout_sec=5)
         settle()
+        begin(30, old=True, accepted=False)
         assert 'unobservable' in finish(begin(63)).message
         assert 'owner' in finish(begin(30)).message
         assert not modes
@@ -166,6 +170,7 @@ def main(binary, model, option=''):
         begin(30, 2, [], 0.15, accepted=False)
         begin(30, 2, ['URDF_90', preview.replace('157000', '157001')], 0.15, accepted=False)
         begin(30, 2, ids, 0.151, accepted=False)
+        begin(30, effort=10.1, accepted=False)
         begin(30, effort=28.01, accepted=False)
         begin(30, 3, effort=0.0, accepted=False)
         begin(30, 3, effort=10.0, accepted=False)
@@ -177,6 +182,10 @@ def main(binary, model, option=''):
         assert 'effort limit' in finish(begin(30, effort=1.0)).message
         assert 'effort limit' in finish(begin(30, 2, ids, 0.15, effort=1.0)).message
         assert 'outside' in finish(begin(30, 2, ids, 0.15)).message
+        joint.position = [.45, -1.1, -.35, .30, -.25, .35, -.3]
+        settle()
+        assert '桌面净空不足' in finish(begin(30)).message
+        assert not modes
         # Inside the preview, but the measured approach takes >12 Nm on joint2.
         high_load = [-1.19, -0.158, -1.799, -0.999, 0.999, 1.499, -0.3]
         joint.position = high_load

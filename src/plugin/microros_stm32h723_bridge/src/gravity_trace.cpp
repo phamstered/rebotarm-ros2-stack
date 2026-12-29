@@ -104,6 +104,8 @@ std::string hex(const unsigned char * bytes, size_t count)
   return out.str();
 }
 
+}  // namespace
+
 std::string fingerprint(const std::string & path)
 {
   std::ifstream file(path, std::ios::binary);
@@ -125,6 +127,8 @@ std::string fingerprint(const std::string & path)
   return hex(digest, length);
 }
 
+namespace
+{
 const char * phase_name(uint8_t phase)
 {
   using namespace gravity_identification;
@@ -206,6 +210,8 @@ std::string serialize(const Row & row, const std::string & hash)
     const bool pos_vel = gravity_identification::pos_vel_profile(g.mode);
     out << ",\"kind\":\"start\",\"schema\":\"rebotarm.gravity.trace." << (pos_vel ? "v2" : "v1") << "\""
         << ",\"drive\":\"" << (pos_vel ? "POS_VEL" : "MIT") << "\""
+        << ",\"gravity_table_version\":2,\"plan_min_mm\":" << gravity_identification::table::kPlanMm
+        << ",\"live_min_mm\":" << gravity_identification::table::kLiveMm
         << ",\"goal_uuid\":\"" << hex(g.uuid.data(), g.uuid.size()) << "\""
         << ",\"urdf_sha256\":\"" << hash << "\",\"mode\":" << g.mode
         << ",\"joint_mask\":" << g.mask << ",\"settle_s\":" << g.settle

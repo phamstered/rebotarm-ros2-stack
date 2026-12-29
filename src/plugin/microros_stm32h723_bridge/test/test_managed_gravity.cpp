@@ -85,7 +85,7 @@ TEST(ManagedGravity, RequiresBoundManagedRouteAndConfirmedStart)
   Goal goal;
   goal.mode = gi::kManaged;
   goal.joint_mask = 30;
-  goal.pose_set_id = {"STANDARD_12_V1", "1,-2,3,-4,5,0"};
+  goal.pose_set_id = {"STANDARD_12_V2", "1,-2,3,-4,5,0", "TABLE_Z0_V2"};
   goal.lock_gripper = true;
   goal.settle_time_s = .5;
   goal.capture_window_s = .5;
@@ -93,6 +93,11 @@ TEST(ManagedGravity, RequiresBoundManagedRouteAndConfirmedStart)
   goal.max_velocity_rad_s = .15;
   goal.command_timeout_ms = 100;
   EXPECT_TRUE(gi::valid_managed_goal(goal, "wide"));
+  auto old = goal;
+  old.pose_set_id.pop_back();
+  EXPECT_FALSE(gi::valid_managed_goal(old, "wide"));
+  old.pose_set_id.push_back("TABLE_Z0_V1");
+  EXPECT_FALSE(gi::valid_managed_goal(old, "wide"));
   const auto start = gi::confirmed_start(goal.pose_set_id[1]);
   ASSERT_TRUE(start);
   EXPECT_DOUBLE_EQ((*start)[1], -.000002);
@@ -246,7 +251,7 @@ TEST(ManagedGravity, DriveAndMeasuredPoliciesRequireExplicitRouting)
 {
   Goal goal;
   goal.joint_mask = 30;
-  goal.pose_set_id = {"STANDARD_12_J13_V1", "0,0,0,0,0,0"};
+  goal.pose_set_id = {"STANDARD_12_J13_V2", "0,0,0,0,0,0", "TABLE_Z0_V2"};
   goal.lock_gripper = true;
   goal.settle_time_s = 1.5;
   goal.capture_window_s = 1;
@@ -255,11 +260,11 @@ TEST(ManagedGravity, DriveAndMeasuredPoliciesRequireExplicitRouting)
   goal.command_timeout_ms = 100;
   for (int mode = 0; mode <= 255; ++mode) {
     goal.mode = mode;
-    goal.pose_set_id[0] = "STANDARD_12_J13_V1";
+    goal.pose_set_id[0] = "STANDARD_12_J13_V2";
     EXPECT_EQ(gi::valid_managed_goal(goal, "wide"), mode == 6);
     EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true));
     EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", false, .02));
-    goal.pose_set_id[0] = "STANDARD_12_V1";
+    goal.pose_set_id[0] = "STANDARD_12_V2";
     EXPECT_EQ(gi::valid_managed_goal(goal, "wide"), mode == 4);
     EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true));
     EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true, .03, .149));

@@ -26,6 +26,8 @@
 
 三个预设都启用 `joint_state_broadcaster`。激活只建立保持，需在辨识页单独确认运动。重力模式只加载表中对应控制器和广播器，专用 JTC 接收整臂目标，普通 MoveIt、遥操和 J4 标定入口无法复用这些控制器。ROS 内部只允许可信的任务源访问控制接口。不要向专用 JTC 另发目标。MIT 重力控制器使用 `gravity_id/source_time`。POS_VEL 仅允许 `PosVelGravityIdentificationController` 读取 `gravity_id/pos_vel_source_time` 与 `gravity_id/pos_vel_velocity_limit`，不认领命令接口。两者按源时间关联同一帧的角度、速度和实测力矩。STM32 消息和固件无需更改。
 
+自动重力的两个预设均须核对 `gravity_table_version=2`。硬件插件逐周期检查六轴实测与参考的桌面净空。触发后 `gravity_table_hold=true` 和 `hold_for_switch=true` 阻止后续运动。此时先核验停止、可靠支撑后失能，不走回零退出。详见[净空模型及适用范围](./gravity-identification#桌面净空)。
+
 见[模式切换](./trajectory-session)、[自动重力辨识](./gravity-identification)和[摩擦往返与参数应用](./identification-compensation)。
 
 ## Gazebo 路径
