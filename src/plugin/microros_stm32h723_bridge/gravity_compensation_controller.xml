@@ -7,6 +7,12 @@
     <description>Managed static identification with dedicated JTC and bounded gravity effort.</description>
   </class>
   <class
+    name="microros_stm32h723_bridge/PosVelGravityIdentificationController"
+    type="microros_stm32h723_bridge::PosVelGravityIdentificationController"
+    base_class_type="controller_interface::ControllerInterface">
+    <description>Read-only POS_VEL static identification with dedicated trajectory controllers.</description>
+  </class>
+  <class
     name="microros_stm32h723_bridge/GravityCompensationController"
     type="microros_stm32h723_bridge::GravityCompensationController"
     base_class_type="controller_interface::ControllerInterface">

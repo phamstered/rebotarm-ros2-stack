@@ -69,7 +69,7 @@ ros2_control 控制器层（controller_manager）
 
 `stm32h723_arm.launch.py` 用 launch 参数组合位置控制器与重力/标定。两个只读转发节点保留 `stm32_state_republisher.py` 进程入口及各自的反馈时钟。`_stm32_feedback` 扩展通过 rclcpp 单线程执行器收发消息，复用关节排序和输出缓冲区，逐帧由 Python `FeedbackClock` 判定源时间。动态 TF 不直接订阅 `/stm32/joint_states`：`robot_feedback_republisher` 先做时间戳准入，再发布未降频的 `/robot_feedback/joint_states`，以及按单调时钟限到 **20 Hz** 的 `/robot_feedback/tf_joint_states`。`robot_state_publisher` 把 `/joint_states` 重映射到后者，并设置 `ignore_timestamp=true`（只绕过 RSP 自己的旧 epoch 节流，不绕过 republisher 的准入）。ros2_control 的 `/joint_states` 在硬件 unconfigured 时可能停在最后一次位置，不能用于相机点云的实时 TF。准入规则与 `~/time_sync_status` 见 [数据采集质量](./data-collection)。
 
-[重力辨识](./gravity-identification)的受管模式下，Desk Bridge 将目标交给 `gravity_identification_controller`。该控制器独占六轴 effort，调用专用 JTC 换姿，按实测反馈拟合。MicroRosSystem 统一发送掩码 MIT 命令。独立的 `/StartGravityID` 只用于旧版独占环境。
+[重力辨识](./gravity-identification)的受管模式下，Desk Bridge 将目标交给 `gravity_identification_controller`。MIT 插件独占六轴 effort，POS_VEL 插件只读。专用 JTC 换姿，按同一帧实测角与反馈力矩拟合。仅 MicroRosSystem 发送掩码 MIT 或 V2 命令，可选择在后台记录控制与采样过程。独立的 `/StartGravityID` 只用于旧版独占环境。
 
 受管大行程由桌面预览、控制器独立复核。仅首段允许从[六轴 HOME 附近](./gravity-identification#大行程从-home-附近起步)直接进入采样区间。Bridge 传递已确认的实测起点和原范围，无需 MoveIt 提供在线 HOME，也不更改 JTC 容差。
 

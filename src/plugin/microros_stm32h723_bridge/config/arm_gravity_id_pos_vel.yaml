@@ -1,0 +1,5 @@
+# Loaded after arm_gravity_id.yaml only for the explicit seven-axis POS_VEL preset.
+controller_manager:
+  ros__parameters:
+    gravity_identification_controller:
+      type: microros_stm32h723_bridge/PosVelGravityIdentificationController

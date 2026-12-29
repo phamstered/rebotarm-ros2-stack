@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated managed MIT + real JTC + calibrated synthetic sensor. Never run against a live graph."""
+"""Isolated managed MIT or POS_VEL with real JTC. Never run against a live graph."""
 import argparse
 import json
 from pathlib import Path
@@ -25,6 +25,26 @@ EXPECTED = {'joint_state_broadcaster', 'gravity_id_arm_controller',
 
 class Peer(fixture.Peer):
     feedback_paused = False
+    pos_vel_gravity = False
+    measured = False
+
+    def prepare_sensor(self):
+        # The POS_VEL command has no effort. Independently synthesize sensor
+        # values from the measured angles with an injected scale and offset.
+        import pinocchio as pin
+        path = Path(fixture.get_package_share_directory('rebotarm_gazebo')) / 'urdf/rebotarm.urdf'
+        model = pin.buildModelFromUrdf(str(path))
+        q, data = pin.neutral(model), model.createData()
+
+        def sensor():
+            q[:6] = self.model.position[:6]
+            for i, value in self.feedback_positions.items():
+                q[i] = value
+            if self.feedback_position_override is not None:
+                q[0] = self.feedback_position_override
+            g = pin.computeGeneralizedGravity(model, data, q)
+            return [1.05 * float(x) + .04 for x in g[:6]] + [0.]
+        self.feedback_effort = sensor
 
     def tick(self):
         if not self.feedback_paused:
@@ -32,7 +52,7 @@ class Peer(fixture.Peer):
 
     def feedback_effort(self):
         # Known mock-only scale and bias for all observable joints.
-        if self.frames:
+        if self.frames and not self.pos_vel_gravity:
             return [1.05 * float(x) + .04 for x in self.frames[-1][2].effort]
         return super().feedback_effort()
 
@@ -42,7 +62,10 @@ def goal(peer, mask=30):
     wide = getattr(peer, 'wide', False)
     route = ('-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,'
              '-1000000:1000000,-1500000:1500000') if wide else 'STANDARD_12_V1'
-    return GravityIdentification.Goal(mode=5 if wide else 4, joint_mask=mask, pose_set_id=[route, start],
+    if peer.measured:
+        route = 'STANDARD_12_J13_V1'
+    mode = (8 if wide else 7) if peer.pos_vel_gravity else (6 if peer.measured else 5 if wide else 4)
+    return GravityIdentification.Goal(mode=mode, joint_mask=mask, pose_set_id=[route, start],
         lock_gripper=True, capture_window_s=.2, settle_time_s=.25, max_velocity_rad_s=.15,
         max_effort_nm=10., command_timeout_ms=100.)
 
@@ -50,13 +73,17 @@ def goal(peer, mask=30):
 def ready(peer, client, preset):
     states = fixture.result(client.call_async(ListControllers.Request()), 4).controller
     active = {c.name for c in states if c.state == 'active'}
-    if preset == 'gravity':
+    if preset in ('gravity', 'gravity_pos_vel'):
         group = active == EXPECTED and len(states) == len(EXPECTED)
+        if group and peer.pos_vel_gravity:
+            from trajectory_shutdown import check_pos_vel_gravity
+            check_pos_vel_gravity(states, active=True)
     else:
         group = (active == {'joint_state_broadcaster', 'arm_trajectory_controller',
                             'gripper_trajectory_controller', 'gravity_compensation_controller'}
                  and all(c.name not in EXPECTED - {'joint_state_broadcaster'} for c in states))
-    return group and bool(json.loads(peer.trigger('trajectory_drive_status'))['first_mit_ack'])
+    ack = 'first_pos_vel_ack' if peer.pos_vel_gravity else 'first_mit_ack'
+    return group and bool(json.loads(peer.trigger('trajectory_drive_status'))[ack])
 
 
 def check_friction(peer):
@@ -130,12 +157,17 @@ def exercise(peer, full=False):
         phases.clear()
         return fixture.result(action.send_goal_async(g,
             feedback_callback=lambda m: phases.append((m.feedback.phase, m.feedback.pose_index))))
-    def monitor(handle, *, cancel=False, expire=False, timeout=10):
+    def monitor(handle, *, cancel=False, expire=False, timeout=10, inject=False):
         assert handle.accepted
         future = handle.get_result_async()
         start = time.monotonic()
         while not future.done():
             assert time.monotonic() < start + timeout, phases[-4:]
+            if inject and phases:
+                if phases[-1][1] > 0:
+                    peer.feedback_positions = {}
+                elif peer.model.position[0] > .410:
+                    peer.feedback_positions = {0: .414474, 2: -.299649}
             if not expire or not any(p == 3 for p, _ in phases):
                 lease.publish(GoalInfo(goal_id=handle.goal_id, stamp=peer.node.get_clock().now().to_msg()))
             if cancel and any(p == 3 for p, _ in phases):
@@ -146,13 +178,18 @@ def exercise(peer, full=False):
         reply = future.result()
         print('Terminal', reply.status, reply.result.message, phases[-3:], flush=True)
         return reply
-    # A live request to drop the effort owner must not succeed.
+    # Releasing a claimed motion or effort interface requires global DISABLE.
     switch = peer.node.create_client(SwitchController, '/controller_manager/switch_controller')
     assert switch.wait_for_service(timeout_sec=3)
-    request = SwitchController.Request(deactivate_controllers=['gravity_identification_controller'],
+    owner = 'gravity_id_arm_controller' if peer.pos_vel_gravity else 'gravity_identification_controller'
+    request = SwitchController.Request(deactivate_controllers=[owner],
                                        strictness=SwitchController.Request.STRICT)
     assert not fixture.result(switch.call_async(request), 4).ok
     peer.node.destroy_client(switch)
+    other = goal(peer)
+    other.mode = 4 if peer.pos_vel_gravity else 7
+    other.pose_set_id[0] = 'STANDARD_12_V1'
+    assert not send(other).accepted
     bad = goal(peer)
     bad.mode = 0
     assert not send(bad).accepted
@@ -197,7 +234,9 @@ def exercise(peer, full=False):
     if not peer.wide and not full:
         check_arrival(peer, action, lease)
     if full:
-        reply = monitor(send(goal(peer)), timeout=465 if peer.wide else 220)
+        reply = monitor(send(goal(peer)), timeout=465 if peer.wide else 220, inject=peer.measured)
+        if peer.measured:
+            assert '第 1 姿 J1、J3 超过 0.030 rad，待复核' in reply.result.message, reply.result
         assert reply.status == GoalStatus.STATUS_SUCCEEDED and reply.result.success
         assert {i for p, i in phases if p == 5} == set(range(12)), phases
         for j in range(1, 5):
@@ -207,11 +246,16 @@ def exercise(peer, full=False):
     time.sleep(.4)
     assert not peer.stops and not peer.errors, (len(peer.stops), peer.errors[:3])
     assert abs(initial[6] - peer.model.position[6]) < .0001
-    assert all(d == 'MIT' and m.active_joint_mask == 127 for _, d, m in peer.frames)
+    drive = 'POS_VEL' if peer.pos_vel_gravity else 'MIT'
+    assert all(d == drive and m.active_joint_mask == 127 for _, d, m in peer.frames)
     assert not peer.model.fault_code and peer.model.enabled_joint_mask == 127
     assert not json.loads(peer.trigger('trajectory_drive_status'))['hold_for_switch']
-    assert any(abs(v) > .1 for v in peer.frames[-1][2].effort)
-    print('PASS bounded MIT chain, no gripper displacement, fault, latched hold or implicit disable')
+    if peer.pos_vel_gravity:
+        assert all(m.control_mode == 2 and m.lease_id and all(v > 0 for v in m.velocity_limit)
+                   and not hasattr(m, 'effort') for _, _, m in peer.frames)
+    else:
+        assert any(abs(v) > .1 for v in peer.frames[-1][2].effort)
+    print('PASS', drive, 'chain, no gripper displacement, fault, latched hold or implicit disable')
     action.destroy()
 
 
@@ -225,15 +269,24 @@ def return_after_timeout(peer, command):
     assert not peer.stops and peer.model.enabled_joint_mask == 127
     assert peer.model.position[0] > .35
     first = len(peer.frames)
-    peer.trigger('safe_stop')
-    fixture.wait_until(lambda: peer.stops and peer.model.disabled_verified and
-                       not peer.model.enabled_joint_mask, 12, 'RETURN to verified DISABLE')
-    assert any(m.mode == 2 for _, _, m in peer.frames[first:])
+    if peer.pos_vel_gravity:
+        # The factory RETURN would be a MIT command. Use the dedicated JTC.
+        home = ['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_home.py',
+                '--support-confirmed', '--manager-pid', command[-1]]
+        subprocess.run(home, check=True, timeout=90)
+        assert not peer.model.lease_id and peer.stops and peer.model.disabled_verified
+        assert len(peer.frames) > first and all(
+            drive == 'POS_VEL' and m.mode == 1 for _, drive, m in peer.frames[first:])
+    else:
+        peer.trigger('safe_stop')
+        fixture.wait_until(lambda: peer.stops and peer.model.disabled_verified and
+                           not peer.model.enabled_joint_mask, 12, 'RETURN to verified DISABLE')
+        assert any(m.mode == 2 for _, _, m in peer.frames[first:])
     assert all(abs(q) <= .05 for q in peer.model.position[:6]), peer.model.position
     last = len(peer.frames)
     stop = peer.stops[-1].sequence
     assert stop and peer.model.last_command_sequence == stop
-    print('PASS pose timeout then RETURN to DISABLE', stop, flush=True)
+    print('PASS pose timeout then verified home and DISABLE', stop, flush=True)
     subprocess.run(command, check=True, timeout=25)
     runtime = json.loads(peer.trigger('trajectory_drive_status'))
     assert not runtime['ready'] and not runtime['prepared']
@@ -280,26 +333,33 @@ def reset_shutdown(peer, command):
     print('PASS inhibited gravity recovery used external proof, no new motion or DISABLE frames')
 
 
-def main(gravity_test=exercise, friction_test=check_friction):
+def main(gravity_test=exercise, friction_test=check_friction, speed_limit=.2):
     """Use the same isolated setup and teardown for optional Bridge stimuli."""
     parser = argparse.ArgumentParser()
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--wide', action='store_true', help='run the complete large-range gravity path')
     parser.add_argument('--home-start', action='store_true',
                         help='start wide gravity near HOME, add --wide for all 12 poses')
-    parser.add_argument('--preset', choices=['gravity', 'friction'], default='gravity')
+    parser.add_argument('--preset', choices=['gravity', 'gravity_pos_vel', 'friction'], default='gravity')
+    parser.add_argument('--measured', action='store_true', help='standard MIT with J1/J3 offsets')
     shutdown_case = parser.add_mutually_exclusive_group()
     shutdown_case.add_argument('--reset', action='store_true', help='only exercise simulated gravity reset cleanup')
     shutdown_case.add_argument('--return-after-timeout', action='store_true')
     args = parser.parse_args()
     if (args.reset or args.return_after_timeout) and (
-            args.preset != 'gravity' or args.full or args.wide or args.home_start):
-        parser.error('shutdown tests require the default gravity preset')
+            args.preset == 'friction' or args.full or args.wide or args.home_start):
+        parser.error('shutdown tests require a standard gravity preset')
+    if args.measured and (args.preset != 'gravity' or args.wide or args.home_start or not args.full):
+        parser.error('--measured requires --full and standard MIT gravity')
     if args.preset == 'friction' and (args.full or args.wide or args.home_start):
         parser.error('--wide, --home-start and --full apply only to gravity')
     rclpy.init()
     peer = Peer(full_feedback=True, feedback_period=.004, status_period=.05)
     peer.wide = args.wide or args.home_start
+    peer.pos_vel_gravity = args.preset == 'gravity_pos_vel'
+    peer.measured = args.measured
+    if peer.measured or (peer.pos_vel_gravity and (args.full or args.wide)):
+        peer.prepare_sensor()
     if args.home_start:
         # A measured HOME start. J2 and J3 are both outside the sampling interval.
         peer.model.position = [-.0700, -.0105, -.0280, .0181, .0143, -.0158, -1.]
@@ -311,13 +371,17 @@ def main(gravity_test=exercise, friction_test=check_friction):
         client = peer.node.create_client(ListControllers, '/controller_manager/list_controllers')
         package = Path(fixture.get_package_share_directory('microros_stm32h723_bridge'))
         process = subprocess.Popen(['ros2', 'launch', 'microros_stm32h723_bridge',
-            'trajectory_mit.launch.py', 'enable_gripper:=true', 'identification:=' + args.preset,
+            'trajectory_pos_vel.launch.py' if peer.pos_vel_gravity else 'trajectory_mit.launch.py',
+            'enable_gripper:=true', 'identification:=' + args.preset,
+            'pos_vel_velocity_limit:=' + str(speed_limit),
             'gains_file:=' + str(package / 'config/arm_gripper_mit_gains.yaml')],
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         assert client.wait_for_service(timeout_sec=15)
         fixture.wait_until(lambda: ready(peer, client, args.preset), 25, 'strict ID group activation')
         runtime = json.loads(peer.trigger('trajectory_drive_status'))
-        assert runtime['identification'] == args.preset and runtime['drive_mode'] == 'MIT'
+        assert runtime['identification'] == args.preset
+        assert runtime['drive_mode'] == ('POS_VEL' if peer.pos_vel_gravity else 'MIT')
+        assert runtime['gravity_profiles_version'] == 1
         shutdown = ['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_shutdown.py',
                     '--manager-pid', str(runtime['manager_pid'])]
         if args.reset:
@@ -325,7 +389,7 @@ def main(gravity_test=exercise, friction_test=check_friction):
         elif args.return_after_timeout:
             return_after_timeout(peer, shutdown)
         else:
-            if args.preset == 'gravity':
+            if args.preset in ('gravity', 'gravity_pos_vel'):
                 gravity_test(peer, args.full or args.wide)
             else:
                 friction_test(peer)

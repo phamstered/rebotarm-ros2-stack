@@ -699,3 +699,34 @@ def test_gravity_permit_cannot_override_new_snapshot(monkeypatch, change):
         shutdown.drain(graph.peer)
     assert len(graph.permits) == 1
     assert [n for n, _ in graph.writes] == ['transition']
+
+
+@pytest.mark.parametrize('bad', [None, 'type', 'effort', 'version', 'preset', 'gripper'])
+def test_pos_vel_gravity_shutdown_validates_readonly_group(monkeypatch, bad):
+    graph = Graph(monkeypatch, 'POS_VEL')
+    graph.runtime.update(identification='gravity_pos_vel', launch_drive_mode='POS_VEL',
+                         gravity_profiles_version=1, prepared=False, resident_switch=True)
+    graph.controllers = {n: Obj(name=n, type=t, state='active', claimed_interfaces=[])
+                         for n, t in shutdown.POS_VEL_GRAVITY_CONTROLLERS.items()}
+    graph.controllers['gravity_id_arm_controller'].claimed_interfaces = [
+        f'joint{j}/{k}' for j in range(1, 7) for k in ('position', 'velocity')]
+    graph.controllers['gravity_id_gripper_controller'].claimed_interfaces = [
+        'gripper_finger_left_joint/position', 'gripper_finger_left_joint/velocity']
+    reader = graph.controllers['gravity_identification_controller']
+    if bad == 'type':
+        reader.type = shutdown.GRAVITY_ID_CONTROLLERS[reader.name]
+    elif bad == 'effort':
+        reader.claimed_interfaces.append('joint2/effort')
+    elif bad == 'version':
+        del graph.runtime['gravity_profiles_version']
+    elif bad == 'preset':
+        graph.runtime['identification'] = 'gravity'
+    elif bad == 'gripper':
+        graph.controllers['gravity_id_gripper_controller'].claimed_interfaces.pop()
+    if bad:
+        with pytest.raises(RuntimeError):
+            shutdown.drain(graph.peer)
+        assert not graph.writes
+    else:
+        assert shutdown.drain(graph.peer) == list(shutdown.POS_VEL_GRAVITY_CONTROLLERS)
+        assert not graph.controllers

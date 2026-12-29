@@ -30,11 +30,12 @@ bool MicroRosSystem::gravity_reset_proof_locked(
 {
   const auto timeout = std::min(motor_control_status_timeout_, std::chrono::milliseconds(500));
   MotorModeGate::Snapshot current;
-  if (!managed_drive_ || identification_ != "gravity" || pos_vel_drive_ || launch_pos_vel_ ||
+  if (!managed_drive_ || !gravity_identification_active() || pos_vel_drive_ != launch_pos_vel_ ||
     !active_.load() || !motion_inhibited_.load() || activation_in_progress_.load() ||
     rearm_ != Rearm::Blocked || !first_hold_ack_ || !drive_boot_id_ || !drive_epoch_ ||
-    drive_lease_id_ || configured_joint_mask_ != 0x7fU || position_claimed_mask_ != 0x7fU ||
-    velocity_claimed_mask_ != 0x7fU || effort_claimed_mask_ != 0x3fU ||
+    (launch_pos_vel_ ? (!drive_lease_id_ || !drive_source_id_) : drive_lease_id_ != 0) ||
+    configured_joint_mask_ != 0x7fU || position_claimed_mask_ != 0x7fU ||
+    velocity_claimed_mask_ != 0x7fU || effort_claimed_mask_ != (launch_pos_vel_ ? 0U : 0x3fU) ||
     request.manager_pid != static_cast<uint64_t>(::getpid()) ||
     request.previous_boot_id != drive_boot_id_ || request.previous_control_epoch != drive_epoch_ ||
     !request.last_publish_seq || request.last_publish_seq != publish_timing_.last_seq ||
@@ -67,7 +68,7 @@ void MicroRosSystem::prepare_gravity_release(
   const auto now = MotorModeGate::Clock::now();
   response->success = gravity_reset_proof_locked(*request, now);
   if (!response->success) {
-    response->message = "Gravity release requires a retired MIT group and matching new-boot DISABLE";
+    response->message = "Gravity release requires a retired identification group and matching new-boot DISABLE";
     return;
   }
   gravity_release_ = *request;
@@ -96,8 +97,14 @@ bool MicroRosSystem::gravity_release_allowed_locked(
       status_.last_command_sequence != current.last_command_sequence ||
       current.protocol_version != 4 || current.control_epoch != drive_epoch_ ||
       current.verified_joint_mask != 0x7fU || current.fault_code || current.error_code ||
-      current.switching || current.operation_state == 1 || current.owner_source_id ||
-      current.lease_id ||
+      current.switching || current.operation_state == 1 || current.lease_id ||
+      current.owner_source_id != (launch_pos_vel_ ? drive_source_id_ : 0) ||
+      // V2 DISABLE revokes the lease but retains the owner and selected axes.
+      (launch_pos_vel_ && (!drive_source_id_ || !drive_lease_id_ ||
+      current.selected_joint_mask != 0x7fU || current.pos_vel_supported_mask != 0x7fU ||
+      current.operation_state != 2 || current.reject_code ||
+      !std::all_of(current.control_modes.begin(), current.control_modes.end(),
+      [](auto mode) {return mode == msg::JointCommandV2::CONTROL_POS_VEL;}))) ||
       !motor_mode_gate_.confirms_disable(disable_sequence_, sequence_, now, timeout))
     {
       return false;
@@ -109,10 +116,11 @@ bool MicroRosSystem::gravity_release_allowed_locked(
     return false;
   }
   // Called by both prepare and perform. Never admit a new claim or a partial
-  // release. The six arm joints own effort, the gripper owns only q and dq.
-  if (position_claimed_mask_ != 0x7fU || velocity_claimed_mask_ != 0x7fU ||
-    effort_claimed_mask_ != 0x3fU || joint_names_.size() != kJointCount ||
-    stop.size() != 3 * kJointCount - 1)
+  // release. Only the MIT arm additionally owns six effort interfaces.
+  if (pos_vel_drive_ != launch_pos_vel_ ||
+    position_claimed_mask_ != 0x7fU || velocity_claimed_mask_ != 0x7fU ||
+    effort_claimed_mask_ != (launch_pos_vel_ ? 0U : 0x3fU) || joint_names_.size() != kJointCount ||
+    stop.size() != 2 * kJointCount + (launch_pos_vel_ ? 0 : 6))
   {
     return false;
   }
@@ -121,7 +129,7 @@ bool MicroRosSystem::gravity_release_allowed_locked(
         return std::count(stop.begin(), stop.end(), joint_names_[i] + suffix) == 1;
       };
     if (!has("/position") || !has("/velocity") ||
-      (configured_protocol_indices_[i] != 6 && !has("/effort")))
+      (!launch_pos_vel_ && configured_protocol_indices_[i] != 6 && !has("/effort")))
     {
       return false;
     }

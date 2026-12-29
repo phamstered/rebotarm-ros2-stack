@@ -216,6 +216,11 @@ private:
   bool managed_drive_{false};
   std::string identification_{"none"};
   double identification_time_{0.0};
+  int64_t identification_source_ns_{0};
+  bool gravity_identification_active() const
+  {
+    return identification_ == "gravity" || identification_ == "gravity_pos_vel";
+  }
   bool identification_ready(int64_t stamp);
   double pos_vel_raw_speed_cap_{0.2};
   // Guarded by motor_control_mutex_. A cold launch or an explicitly prepared

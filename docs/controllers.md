@@ -16,14 +16,15 @@
 - CAN：`relay_real.yaml`（`mode: real`）
 - micro-ROS teleop：`relay_microros_arm.yaml`（`mode: ros2_control`）
 
-## 两种受管辨识预设
+## 受管辨识预设
 
 | 模式 | 机械臂位置与速度 | 六轴 effort | 夹爪 |
 |---|---|---|---|
 | 重力辨识 · MIT | `gravity_id_arm_controller` | `gravity_identification_controller` | `gravity_id_gripper_controller` 保持当前位置，必须配置 |
+| 重力辨识 · POS_VEL | `gravity_id_arm_controller` | 无。`gravity_identification_controller` 只读取状态 | `gravity_id_gripper_controller` 保持当前位置，必须配置 |
 | 摩擦辨识 · MIT | `arm_trajectory_controller` | `gravity_compensation_controller` | 配置后由 `gripper_trajectory_controller` 保持 |
 
-二者都启用 `joint_state_broadcaster`。激活只建立保持，需在辨识页单独确认运动。重力模式只加载表中对应控制器和广播器，专用 JTC 接收整臂目标，普通 MoveIt、遥操和 J4 标定入口无法复用这些控制器。ROS 内部只允许可信的任务源访问控制接口。不要向专用 JTC 另发目标。重力模式的 `gravity_id/source_time` 是 MicroRosSystem 导出的只读状态接口，用于关联同一帧的角度、速度和实测力矩。STM32 消息和固件无需更改。
+三个预设都启用 `joint_state_broadcaster`。激活只建立保持，需在辨识页单独确认运动。重力模式只加载表中对应控制器和广播器，专用 JTC 接收整臂目标，普通 MoveIt、遥操和 J4 标定入口无法复用这些控制器。ROS 内部只允许可信的任务源访问控制接口。不要向专用 JTC 另发目标。MIT 重力控制器使用 `gravity_id/source_time`。POS_VEL 仅允许 `PosVelGravityIdentificationController` 读取 `gravity_id/pos_vel_source_time` 与 `gravity_id/pos_vel_velocity_limit`，不认领命令接口。两者按源时间关联同一帧的角度、速度和实测力矩。STM32 消息和固件无需更改。
 
 见[模式切换](./trajectory-session)、[自动重力辨识](./gravity-identification)和[摩擦往返与参数应用](./identification-compensation)。
 

@@ -40,6 +40,8 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(yaml-cpp REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(Threads REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/JointCommand.msg"
@@ -55,6 +57,12 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/GravityIdentification.action"
   DEPENDENCIES std_msgs action_msgs builtin_interfaces
 )
+
+# Both pluginlib DSOs must see the same bounded command mailbox.
+set(TRACE_LIBRARY ${PROJECT_NAME}_gravity_trace)
+add_library(${TRACE_LIBRARY} SHARED src/gravity_trace.cpp)
+target_include_directories(${TRACE_LIBRARY} PRIVATE include)
+target_link_libraries(${TRACE_LIBRARY} PRIVATE OpenSSL::Crypto Threads::Threads)
 
 set(HARDWARE_LIBRARY ${PROJECT_NAME}_hardware)
 add_library(${HARDWARE_LIBRARY} SHARED
@@ -79,6 +87,7 @@ ament_target_dependencies(${HARDWARE_LIBRARY}
   std_srvs
 )
 target_link_libraries(${HARDWARE_LIBRARY} yaml-cpp)
+target_link_libraries(${HARDWARE_LIBRARY} ${TRACE_LIBRARY})
 rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
 target_link_libraries(${HARDWARE_LIBRARY} "${cpp_typesupport_target}")
 
@@ -110,7 +119,7 @@ ament_target_dependencies(${GRAVITY_CONTROLLER_LIBRARY}
   std_msgs
   std_srvs
 )
-target_link_libraries(${GRAVITY_CONTROLLER_LIBRARY} pinocchio::pinocchio)
+target_link_libraries(${GRAVITY_CONTROLLER_LIBRARY} pinocchio::pinocchio ${TRACE_LIBRARY})
 target_link_libraries(${GRAVITY_CONTROLLER_LIBRARY} "${cpp_typesupport_target}")
 pluginlib_export_plugin_description_file(
   controller_interface gravity_compensation_controller.xml)
@@ -155,7 +164,7 @@ install(FILES
   microros_stm32h723_bridge.xml
   gravity_compensation_controller.xml
   DESTINATION share/${PROJECT_NAME})
-install(TARGETS ${HARDWARE_LIBRARY} ${GRAVITY_CONTROLLER_LIBRARY}
+install(TARGETS ${TRACE_LIBRARY} ${HARDWARE_LIBRARY} ${GRAVITY_CONTROLLER_LIBRARY}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
@@ -270,6 +279,15 @@ if(BUILD_TESTING)
   ament_add_gtest(test_managed_gravity test/test_managed_gravity.cpp)
   target_include_directories(test_managed_gravity PRIVATE include)
   target_link_libraries(test_managed_gravity "${cpp_typesupport_target}")
+  ament_add_gtest(test_gravity_trace test/test_gravity_trace.cpp)
+  target_include_directories(test_gravity_trace PRIVATE include)
+  target_link_libraries(test_gravity_trace ${TRACE_LIBRARY})
+  add_test(NAME managed_gravity_trace
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_trace.py)
+  add_test(NAME managed_gravity_measured_window
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_window.py)
+  add_test(NAME managed_gravity_pos_vel_window
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_window.py --preset gravity_pos_vel)
   add_test(NAME managed_gravity_lifecycle
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py)
   add_test(NAME managed_gravity_home_lifecycle
@@ -278,10 +296,18 @@ if(BUILD_TESTING)
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --reset)
   add_test(NAME managed_gravity_return_lifecycle
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --return-after-timeout)
+  add_test(NAME managed_gravity_pos_vel_return
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py
+      --preset gravity_pos_vel --return-after-timeout)
+  add_test(NAME managed_gravity_pos_vel_reset
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py
+      --preset gravity_pos_vel --reset)
   add_test(NAME managed_friction_lifecycle
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_controller.py --preset friction)
   set_tests_properties(managed_gravity_lifecycle managed_gravity_home_lifecycle managed_friction_lifecycle
-    managed_gravity_reset_lifecycle managed_gravity_return_lifecycle
+    managed_gravity_reset_lifecycle managed_gravity_return_lifecycle managed_gravity_trace
+    managed_gravity_pos_vel_return managed_gravity_pos_vel_reset
+    managed_gravity_measured_window managed_gravity_pos_vel_window
     PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE
     ENVIRONMENT "ROS_DOMAIN_ID=203;ROS_LOCALHOST_ONLY=1;FASTRTPS_DEFAULT_PROFILES_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../../joint_state_relay/config/fastdds_udp.xml")
   ament_add_gtest(test_gravity_identification_fit test/test_gravity_identification_fit.cpp)

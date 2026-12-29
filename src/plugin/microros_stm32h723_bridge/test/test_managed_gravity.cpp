@@ -241,3 +241,82 @@ TEST(ManagedGravity, RegressesOnlyIndependentPoseMedians)
   EXPECT_EQ(1., fit.gravity_scales[0]);
   EXPECT_EQ(0., fit.torque_biases_nm[5]);
 }
+
+TEST(ManagedGravity, DriveAndMeasuredPoliciesRequireExplicitRouting)
+{
+  Goal goal;
+  goal.joint_mask = 30;
+  goal.pose_set_id = {"STANDARD_12_J13_V1", "0,0,0,0,0,0"};
+  goal.lock_gripper = true;
+  goal.settle_time_s = 1.5;
+  goal.capture_window_s = 1;
+  goal.max_effort_nm = 10;
+  goal.max_velocity_rad_s = .15;
+  goal.command_timeout_ms = 100;
+  for (int mode = 0; mode <= 255; ++mode) {
+    goal.mode = mode;
+    goal.pose_set_id[0] = "STANDARD_12_J13_V1";
+    EXPECT_EQ(gi::valid_managed_goal(goal, "wide"), mode == 6);
+    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true));
+    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", false, .02));
+    goal.pose_set_id[0] = "STANDARD_12_V1";
+    EXPECT_EQ(gi::valid_managed_goal(goal, "wide"), mode == 4);
+    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true));
+    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true, .03, .149));
+    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true, .03, NAN));
+    EXPECT_EQ(gi::valid_managed_goal(goal, "wide", true, .03, .15), mode == 7);
+    goal.pose_set_id[0] = "wide";
+    EXPECT_EQ(gi::valid_managed_goal(goal, "wide"), mode == 5);
+    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true, .03, .1));
+    EXPECT_EQ(gi::valid_managed_goal(goal, "wide", true, .03, .2), mode == 8);
+    EXPECT_FALSE(gi::valid_managed_goal(goal, "different", true, .03, .2));
+  }
+}
+
+TEST(ManagedGravity, MeasuredAppliesOnlyToJ1J3AndReviewPersistsAcrossSamples)
+{
+  gi::PoseError e{{}, {}, .03, true};
+  for (size_t i = 0; i < 6; ++i) {
+    const bool selected = i == 0 || i == 2;
+    e.measured.fill(0);
+    e.measured[i] = -.03;
+    EXPECT_EQ(e.review_mask(), 0);
+    EXPECT_TRUE(e.within());
+    e.measured[i] = .030001;
+    EXPECT_EQ(e.within(), selected);
+    EXPECT_EQ(e.review_mask(), selected ? (1u << i) : 0);
+    e.measured[i] = -.055;
+    EXPECT_EQ(e.within(), selected);
+    e.measured[i] = .055001;
+    EXPECT_FALSE(e.within());
+    e.measured[i] = NAN;
+    EXPECT_FALSE(e.within());
+  }
+  const auto target = gi::gravity_poses(gi::kCenters, gi::kAmplitudes, nullptr).front();
+  for (const auto q : {std::pair{.408751, -.301175}, std::pair{.414474, -.299649}}) {
+    auto measured = target;
+    measured[0] = q.first;
+    measured[2] = q.second;
+    gi::PoseError strict{measured, target, .03};
+    gi::PoseError relaxed{measured, target, .03, true};
+    gi::Capture capture;
+    EXPECT_FALSE(capture.at_pose(strict, 0, false));
+    EXPECT_TRUE(capture.at_pose(relaxed, 0, false));
+    EXPECT_EQ(relaxed.review_mask(), 5);
+    EXPECT_EQ(gi::review_note(0, 5), "第 1 姿 J1、J3 超过 0.030 rad，待复核");
+    EXPECT_TRUE(gi::ready_for_next(relaxed, measured, {}, .02, .01));
+    EXPECT_FALSE(gi::ready_for_next(strict, measured, {}, .02, .01));
+    auto velocity = gi::ArmValues{};
+    velocity[4] = .020001;
+    EXPECT_FALSE(gi::ready_for_next(relaxed, measured, velocity, .02, .01));
+    relaxed.measured[0] += .011;  // Closer to target but no longer at the captured position.
+    EXPECT_TRUE(relaxed.within());
+    EXPECT_FALSE(gi::ready_for_next(relaxed, measured, {}, .02, .01));
+    capture.first = 1;
+    relaxed.measured[2] = target[2] + .055001;
+    EXPECT_THROW(capture.at_pose(relaxed, 0, false), std::runtime_error);
+    capture = {};
+    relaxed.measured[2] = target[2] + .100001;
+    EXPECT_THROW(capture.at_pose(relaxed, 0, false), std::runtime_error);
+  }
+}

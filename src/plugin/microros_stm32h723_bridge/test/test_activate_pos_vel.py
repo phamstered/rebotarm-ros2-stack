@@ -57,8 +57,9 @@ class Manager:
             raise RuntimeError('deadline')
         if client is activation.ListControllers:
             return SimpleNamespace(controller=[
-                SimpleNamespace(name=name, state=state,
-                                claimed_interfaces=['joint1/position'] if self.polluted else [])
+                SimpleNamespace(name=name, state=state, type=getattr(self, 'types', {}).get(name),
+                                claimed_interfaces=['joint1/position'] if self.polluted else
+                                getattr(self, 'claims', {}).get(name, []) if state == 'active' else [])
                 for name, state in self.controllers.items()])
         if client is activation.LoadController:
             assert not self.requests
@@ -102,6 +103,7 @@ class Manager:
         lease = int(active and ((self.drive == 'POS_VEL') != self.unexpected_lease))
         return SimpleNamespace(success=True, message=json.dumps(dict(
             identification=getattr(self, 'preset', 'none'), manager_pid=self.pid, managed=True, drive_mode=self.drive, motion_inhibited=self.inhibit,
+            launch_drive_mode=self.drive, prepared=False, gravity_profiles_version=getattr(self, 'version', 1),
             active=active, ready=active, inactive_write_cycles=writes, lease_id=lease, joint_mask=self.mask,
             hold_for_switch=self.hold_for_switch,
             first_pos_vel_ack=active and self.ack and self.drive == 'POS_VEL',
@@ -276,3 +278,43 @@ def test_identification_refuses_stale_hardware_and_wrong_group(manager):
         with pytest.raises(ValueError):
             activation.activate(manager, manager.pid, *options, identification='gravity')
     assert not manager.requests and not manager.controllers
+
+
+@pytest.mark.parametrize('bad', [None, 'version', 'type', 'effort', 'incomplete', 'lease'])
+def test_pos_vel_gravity_verifies_reader_and_all_claims(manager, bad):
+    from trajectory_shutdown import POS_VEL_GRAVITY_CONTROLLERS
+    manager.drive, manager.mask, manager.preset = 'POS_VEL', 127, 'gravity_pos_vel'
+    manager.types = dict(POS_VEL_GRAVITY_CONTROLLERS)
+    manager.claims = {
+        'gravity_id_arm_controller': [f'joint{j}/{k}' for j in range(1, 7) for k in ('position', 'velocity')],
+        'gravity_id_gripper_controller': ['gripper_finger_left_joint/position', 'gripper_finger_left_joint/velocity'],
+    }
+    if bad == 'version':
+        manager.version = 0
+    elif bad == 'type':
+        manager.types['gravity_identification_controller'] = 'microros_stm32h723_bridge/GravityIdentificationController'
+    elif bad == 'effort':
+        manager.claims['gravity_identification_controller'] = ['joint1/effort']
+    elif bad == 'incomplete':
+        manager.claims['gravity_id_arm_controller'].pop()
+    elif bad == 'lease':
+        manager.unexpected_lease = True
+
+    def activate():
+        activation.activate(manager, manager.pid, 'POS_VEL', False, True, identification='gravity_pos_vel')
+
+    if bad:
+        with pytest.raises(RuntimeError):
+            activate()
+        if bad in ('version', 'type'):
+            assert not manager.requests
+    else:
+        activate()
+        assert manager.switches == [set(manager.types)] and len(manager.requests) == 1
+
+
+@pytest.mark.parametrize('options', [('MIT', True, True), ('POS_VEL', False, False), ('POS_VEL', True, True)])
+def test_pos_vel_gravity_refuses_incompatible_presets(manager, options):
+    with pytest.raises(ValueError):
+        activation.activate(manager, manager.pid, *options, identification='gravity_pos_vel')
+    assert not manager.requests

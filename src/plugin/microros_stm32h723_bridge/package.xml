@@ -35,6 +35,7 @@
   <depend>builtin_interfaces</depend>
   <depend>std_srvs</depend>
   <depend>yaml-cpp</depend>
+  <depend>libssl-dev</depend>
 
   <exec_depend>controller_manager</exec_depend>
   <exec_depend>joint_state_broadcaster</exec_depend>

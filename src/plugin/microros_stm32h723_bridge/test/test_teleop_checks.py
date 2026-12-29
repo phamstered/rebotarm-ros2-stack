@@ -247,6 +247,8 @@ def test_manager_query_reports_service_and_preserves_failure(status):
 @pytest.mark.parametrize('flags', [
     ['--profile=trajectory_mit', '--identification=gravity'],
     ['--profile=trajectory_pos_vel', '--identification=gravity', '--gripper=true'],
+    ['--profile=trajectory_pos_vel', '--identification=gravity_pos_vel'],
+    ['--profile=trajectory_mit', '--identification=gravity_pos_vel', '--gripper=true'],
     ['--profile=trajectory_pos_vel', '--identification=friction'],
     ['--identification=gravity', '--gripper=true'],
     ['--profile=trajectory_mit', '--identification=custom'],

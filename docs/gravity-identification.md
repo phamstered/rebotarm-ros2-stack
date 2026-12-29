@@ -1,6 +1,6 @@
 # 全臂自动重力辨识
 
-使用 **控制模式 → 重力辨识 · MIT** 可在受管会话中完成 12 个姿态的静置采样和拟合。**即使只选择一个拟合轴，六个关节都会运动。** 受管预设保持夹爪，旧版整组 MIT 指令也会作用于夹爪。 内置姿态采用关节空间插值，无 MoveIt 碰撞规划。实机使用前须核对机械臂支撑、整条运动路径、周围净空、急停和结束后的停机安排。
+使用 **控制模式 → 重力辨识 · MIT** 或 **重力辨识 · POS_VEL** 可在受管会话中完成 12 个姿态的静置采样和拟合。**即使只选择一个拟合轴，六个关节都会运动。** 受管预设保持夹爪，旧版整组 MIT 指令也会作用于夹爪。 内置姿态采用关节空间插值，无 MoveIt 碰撞规划。实机使用前须核对机械臂支撑、整条运动路径、周围净空、急停和结束后的停机安排。
 
 只需复核记录时，可以在 [Debug Desk](https://phamstered.github.io/rebotarm-debug-desk/gravity-identification) 直接分析已有样本。摩擦力的自动往返由 `friction_sweep.hpp` 生成轨迹，使用受管 MIT JointTrajectoryController。两种辨识的结果应用及逐轴限幅见[运行时补偿](./identification-compensation)。
 
@@ -8,21 +8,31 @@
 
 重力力矩来自 Pinocchio 计算的 URDF 模型。使用默认 `rebotarm_gazebo/urdf/rebotarm.urdf` 和内置姿态时，J1 的轴线平行于重力方向，J6 的模型力矩变化很小。这两轴的比例与偏置无法可靠分离。默认阈值为 0.15 N·m，建议先选择 **J2–J5**，即 `joint_mask=30`。
 
-节点在启动命令流前用实际模型核验所有选中轴。任何一个轴的模型跨度不足都会拒绝整次任务，结果消息列出问题轴。检查模型、安装方向和拟合轴选择，避免降低阈值来强行获得结果。已进入运动流程后，实际姿态仍须通过第二次拟合检查。
+节点在开始换姿前用实际模型核验所有选中轴。任何一个轴的模型跨度不足都会拒绝整次任务，结果消息列出问题轴。检查模型、安装方向和拟合轴选择，避免降低阈值来强行获得结果。已进入运动流程后，实际姿态仍须通过第二次拟合检查。
 
 ## 2. 受管模式的操作顺序
 
-1. 先更新控制栈，再加载该 overlay 编译并重启配套 Bridge。使用原生桌面、默认 `/stm32` 话题和七轴配置。受管模式不启动旧节点。普通 Trajectory、POS_VEL 或只启动 Bridge 都无法接收此任务。
+1. 先更新控制栈，再加载该 overlay 编译并重启配套 Bridge。使用原生桌面、默认 `/stm32` 话题和七轴配置。受管模式不启动旧节点。普通 Trajectory（包括普通 POS_VEL）或单独的 Bridge 无法接收此任务。
 2. 支撑好机械臂和夹爪，允许夹爪释放，确认无人处于行程内且急停可用。选择重力辨识预设，确认后完整重建控制会话。切换期间会失去保持力。等待驱动和[控制器组合](./controllers)核验通过。激活后以当前位置保持，不开始换姿。
 3. 在「重力与摩擦力辨识 → 自动重力任务」选择拟合轴、行程、速度和上限。核对实测起点、接近首姿的路径和后续全部姿态，确认支撑和线缆不干涉运动。大行程还要单独确认六轴范围。确认后任一轴起点偏移超过 0.003 rad 须重新预览。
-4. 任务启动后，`gravity_identification_controller` 负责模型前馈和采样，逐段调用 `/gravity_id_arm_controller/follow_joint_trajectory`。每段为两个零端速节点，三次插值，时长向上取整到毫秒，指定峰值速度为 0.001–0.15 rad/s。夹爪维持原目标。仅 MicroRosSystem 发布 `/stm32/joint_commands_masked`。
-5. 每个姿态要求 JTC 成功返回，六轴实测位置误差不超过 0.03 rad，速度绝对值不超过 0.02 rad/s，静置和采样漂移不超过 0.01 rad。每姿至少 5 个不同源时刻的样本。控制器校验模型力矩、实测姿态、七轴 MIT 身份、反馈和订阅。预检及运动中都保留逐轴限幅。`command_timeout_ms` 在受管任务中限制用于执行的关节反馈年龄，最多 250 ms。
+4. `gravity_identification_controller` 逐段调用 `/gravity_id_arm_controller/follow_joint_trajectory`。每段为两个零端速节点，三次插值，时长向上取整到毫秒，指定峰值速度为 0.001–0.15 rad/s。POS_VEL 还受已核验的电机速度上限约束。夹爪保持原位。仅 MicroRosSystem 发布运动命令。
+5. 每姿要求 JTC 成功，六轴位置满足下述容差，速度绝对值 ≤0.02 rad/s，静置和采样漂移 ≤0.01 rad。默认静稳 1.5 秒、采样 1 秒，每姿至少需要 5 个不同源时刻的样本。控制器核验模型力矩、实测姿态、七轴身份、反馈和订阅。`command_timeout_ms` 约束用于执行的关节反馈年龄，最多 250 ms。
 6. 正常完成时保持末姿。取消时只取消本任务的 JTC 目标，待动作终态和新鲜静止反馈确认，不回零、不自行失能。若取消后 2 秒仍无 JTC 终态，控制器请求 `hold_for_switch` 并锁住任务，须核验实际状态。故障、断电或驱动失效时不得假定仍有保持力。紧急情况按现场停机流程处置。
 7. 复核拟合值和残差并导出报告。受管模式禁止自动写入或热加载。支撑并退出专用模式后，按[运行时补偿](./identification-compensation)手动应用到普通补偿控制器。
 
-若任务因到位超时失败，等待终态与停稳核验后再单独决定是否退出。确认支撑与路径后执行的 [回零退出](./trajectory-shutdown#重力辨识后回零退出) 会先完成 MIT RETURN，再核验本次关闭回执并卸载控制器。辨识是否采到有效样本与退出是否成功分别记录。
+若任务因到位超时失败，等待终态与停稳核验后再单独决定是否退出。确认支撑与路径后执行的 [回零退出](./trajectory-shutdown#重力辨识后回零退出) 按实际模式执行 MIT RETURN 或专用 POS_VEL JTC 回程，再核验本次关闭回执并卸载控制器。辨识是否采到有效样本与退出是否成功分别记录。
 
 ### 换姿成功后等待采样精度
+
+**控制目标决定去哪，实测角度决定计算哪一个姿态。** 控制器在同一帧读取六轴角度、速度和反馈力矩。逐帧用实际角度 `q` 计算 `G(q)`，每个姿态分别取模型和实测力矩的中位数，再逐轴拟合 `实测力矩 ≈ 比例 × G(q) + 偏置`。不使用目标角代替实测角，不加减命令力矩，不启用积分。静摩擦、线缆拉力和外界支撑都会影响结果。该拟合不直接修改 URDF 的质量、质心或惯量。
+
+| 选择 | 允许的目标偏差 | 下发内容 |
+|---|---|---|
+| MIT 小行程或大行程，默认 | 六轴均 ≤0.030 rad | `joint_commands_masked`，专用控制器计算前馈 |
+| MIT 小行程，勾选放宽 J1、J3 | J1、J3 ≤0.055 rad，其他轴 ≤0.030 rad | 同上，增益和前馈限幅不变 |
+| POS_VEL 小行程或大行程 | 六轴均 ≤0.030 rad | `joint_commands_v2` 的位置和正速度上限，不发送力矩 |
+
+例如第 1 姿 J1 目标 0.450、反馈 0.414474，J3 目标 −0.350、反馈 −0.299649，偏差为 0.035526 和 0.050351 rad。只有第二行允许这两个偏差继续进入静稳检查。若位置在静稳和采样时仍满足门限，拟合使用实测角。采样窗口内任何一帧 J1 或 J3 超出 0.030 rad，采样反馈和终态会按姿态标记复核。若后续姿态失败，已记录的标记也保留。下一段从最新实测位置出发，须再核验上一姿的目标误差、相对静稳基准的漂移和速度，并重算路径、关节限位及模型力矩。
 
 受管小行程和大行程都按六轴实测反馈判定到位，包括不参与拟合的轴。专用 JTC 的位置目标容差是 0.1 rad。采样使用更严格的 `position_tolerance_rad`，默认 0.03 rad。
 
@@ -34,7 +44,7 @@
 
 ### 大行程从 HOME 附近起步
 
-受管大行程（`mode=5`）有两种合法起点。六轴都在各自采样区间内时，仍按原路径启动。若有轴在区间外，六轴都必须满足 `|实测角 − HOME| ≤ 0.1 rad`。HOME 取配套 `rebotarm.srdf` 的 `arm/home`，J1–J6 依次为 `[0, −0.01, −0.01, 0, 0, 0]` rad。该预设无需运行 MoveIt。实测角必须在 URDF 硬限位内，从 HOME 附近起步还要求模型允许该 HOME。不能把区间内的轴和 HOME 附近的轴拼成另一种合法起点。
+受管大行程（MIT `mode=5` 或 POS_VEL `mode=8`）有两种合法起点。六轴都在各自采样区间内时，仍按原路径启动。若有轴在区间外，六轴都必须满足 `|实测角 − HOME| ≤ 0.1 rad`。HOME 取配套 `rebotarm.srdf` 的 `arm/home`，J1–J6 依次为 `[0, −0.01, −0.01, 0, 0, 0]` rad。该预设无需运行 MoveIt。实测角必须在 URDF 硬限位内，从 HOME 附近起步还要求模型允许该 HOME。不能把区间内的轴和 HOME 附近的轴拼成另一种合法起点。
 
 例如实测为 `[−0.0700, −0.0105, −0.0280, 0.0181, 0.0143, −0.0158]` rad 时，J2、J3 位于采样区间外，六轴相对 HOME 的最大偏差为 0.0700 rad。可在核对首段和其余路径后确认。若仅把 J1 改为 0.100001 rad，则拒绝启动。确认后的实测起点仍逐轴复核 0.003 rad，不能叠加两种容差。
 
@@ -44,9 +54,27 @@
 
 若 STM32 重启并导致驱动中断，旧任务不能恢复。确认机械臂受支撑、夹爪可释放后，使用桌面「强制退出并恢复初始状态」。新启动需提供有效关闭回执，旧插件须已禁止运动。详见[重力辨识组的跨重启释放](./trajectory-shutdown#重力辨识组的跨重启释放)。关闭与释放过程不回零、不自动启动新任务。
 
-Action 为 `/gravity_identification_controller/identify`，沿用 `GravityIdentification` 消息。常规行程为 `mode=4`，`pose_set_id` 第一项固定为 `STANDARD_12_V1`。大行程为 `mode=5`，第一项为下文六轴范围预览。第二项都是已确认的 J1–J6 起点，单位为整数微弧度，以逗号连接。只接受 `lock_gripper=true`、`write_yaml=false`、`hot_reload=false` 和空输出路径。任务轴掩码须在 1–63 之间。
+Action 为 `/gravity_identification_controller/identify`，沿用 `GravityIdentification` 消息。`pose_set_id` 必须正好两项。第二项是已确认的 J1–J6 起点，以逗号分隔的整数微弧度。只接受 `lock_gripper=true`、`write_yaml=false`、`hot_reload=false` 和空输出路径，拟合轴掩码须在 1–63 之间。
+
+| 插件 | `mode` | `pose_set_id` 第一项 |
+|---|---:|---|
+| MIT | 4 | `STANDARD_12_V1` |
+| MIT | 5 | 大行程六轴范围预览 |
+| MIT | 6 | `STANDARD_12_J13_V1`，仅在基础容差等于 0.030 rad 时接受 |
+| POS_VEL | 7 | `STANDARD_12_V1` |
+| POS_VEL | 8 | 大行程六轴范围预览 |
+
+`gravity_profiles.hpp` 是编译能力标记。运行中的插件还须提供 `gravity_profiles_version=1` 和匹配的实际驱动。旧任务不自动放宽，错误插件、模式编号或预览会被拒绝。POS_VEL 需要协议 4、同一启动和控制代次、匹配的控制源与非零租约、七轴支持和实际读回、七轴使能与 TRACK。采集器只读，不认领命令接口。两种驱动都执行相同的保守模型力矩预检及在线检查，POS_VEL 中该值不限制电机实际输出。
 
 Bridge 根据已接受的 ROS 目标 UUID 在 `/gravity_identification_controller/lease` 发送带时戳的 `action_msgs/msg/GoalInfo`。首个租约须在 3 秒内到达，之后超过 1 秒未续约会中止，其他目标、重复或过期的时间戳不能续约。桌面停止续约时 Bridge 也会取消任务。受管控制器不发布 V1 指令，不接受旧模式编号。直接发送单次 Action 不能替代桌面的租约和确认流程。
+
+### 可选的原始记录
+
+在启动控制会话前，给 Controller Manager 的进程环境设置 `REBOTARM_DYNAMICS_TRACE_DIR`，值为已存在且可写的绝对目录。默认关闭。每个目标按 ROS UUID 生成一个 `.jsonl` 文件。写入在后台完成，环境或文件异常不会要求控制线程等待。分析前先核对模型 SHA-256、开头和末尾、`dropped=0` 及源时间。`.part` 或不完整记录不应用于拟合。
+
+- `start` 记录目标、掩码、驱动、模型摘要、静稳和采样参数。MIT 使用 `rebotarm.gravity.trace.v1`，模式 6 另含 `tolerance_by_joint_rad`。POS_VEL 使用 `rebotarm.gravity.trace.v2`。
+- `state` 同帧记录 `q`、`dq`、`effort` 和 `gravity`。`CAPTURING` 对应采样阶段，`HOLD_SETTLE` 仅供诊断。`event` 可核对换姿、到位、已采窗口和失败原因。`end` 记录结局、原因与丢弃计数。
+- `command` 记录实际发出的前六轴字段和最新状态中的已接纳序号。接纳序号可以落后于发送序号。MIT 含 `dq_ref/kp/kd/ff`。POS_VEL 含 `source_id/lease_id/velocity_limit`，没有前馈项。比较两种驱动时先核对实测姿态、负载、模型和测量波动，不能只看同一个姿态编号。
 
 ## 旧版独占模式的接口与启动
 
@@ -168,9 +196,15 @@ YAML 的 `joint_mask` 标记有效项，`gravity_scales` 和 `torque_biases_nm` 
 
 受管测试使用真实 ros2_control、专用 JTC 和模拟 MCU。只在与真实设备隔离且无其他节点的环境中运行。省略 `--full` 可单独验证保持、无效目标、互斥、取消、租约中断和失能退出。用 `--wide` 验证完整大行程，或用 `--preset friction` 验证摩擦预设。`--home-start` 从上述实测示例启动大行程并检查中止和租约，`--wide --home-start` 还完成 12 姿的采样和拟合。
 
+`--full --measured` 注入首姿 J1、J3 偏差。该用例和完整 POS_VEL 拟合需要 Python Pinocchio，按实测角生成独立模拟反馈。两种 `smoke_gravity_window.py` 测试覆盖首姿采样、命令镜像、第二段启动、取消与退出，无需 Python Pinocchio。模拟结果不代表实机定位精度或热安全。
+
 ```bash
 ROS_DOMAIN_ID=203 ROS_LOCALHOST_ONLY=1 python3 \
   src/plugin/microros_stm32h723_bridge/test/smoke_gravity_controller.py --full
+ROS_DOMAIN_ID=203 ROS_LOCALHOST_ONLY=1 python3 \
+  src/plugin/microros_stm32h723_bridge/test/smoke_gravity_controller.py --full --measured
+ROS_DOMAIN_ID=203 ROS_LOCALHOST_ONLY=1 python3 \
+  src/plugin/microros_stm32h723_bridge/test/smoke_gravity_controller.py --preset gravity_pos_vel --full
 ```
 
 ### 旧版独占模式

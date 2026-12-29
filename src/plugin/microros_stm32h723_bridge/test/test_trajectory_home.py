@@ -251,3 +251,19 @@ def test_transaction_never_replays_or_releases_on_partial_evidence(initial, fail
     else:
         home.complete_home(*args)
     assert operations == expected
+
+
+def test_gravity_pos_vel_home_binds_controller_and_runtime():
+    live = runtime(identification='gravity_pos_vel', launch_drive_mode='POS_VEL', prepared=False,
+                   gravity_profiles_version=1, first_mit_ack=False)
+    proof = home.Evidence(live, status())
+    assert proof.action_name == '/gravity_id_arm_controller/follow_joint_trajectory'
+    for invalid in (dict(identification='none'), dict(identification='gravity'), dict(lease_id=8),
+                    dict(source_id='100'), dict(launch_drive_mode='MIT'), dict(prepared=True),
+                    dict(first_mit_ack=True), dict(gravity_profiles_version=0)):
+        with pytest.raises(RuntimeError):
+            proof.check_runtime(dict(live, **invalid))
+    with pytest.raises(RuntimeError):
+        home.Evidence(runtime(identification='gravity'), status())
+    with pytest.raises(RuntimeError):
+        home.check_controllers([], 63, True)
