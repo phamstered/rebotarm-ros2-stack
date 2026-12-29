@@ -16,6 +16,7 @@ from rclpy.utilities import remove_ros_args
 from std_srvs.srv import Trigger
 
 from trajectory_services import READS, read_service, wait_service
+from trajectory_shutdown import check_pos_vel_gravity
 
 
 MANAGER = '/controller_manager'
@@ -73,9 +74,12 @@ def require_unique_session(node, discover_until=None):
 def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False, *, resident=None, identification='none'):
     if drive not in ('MIT', 'POS_VEL') or (gravity and drive != 'MIT'):
         raise ValueError('incompatible trajectory drive and gravity settings')
-    if identification not in ('none', 'gravity', 'friction') or (identification != 'none' and (
-            not gravity or drive != 'MIT' or resident or (identification == 'gravity' and not gripper))):
-        raise ValueError('identification requires a fresh MIT group and gravity ID requires a gripper')
+    pos_vel_gravity = identification == 'gravity_pos_vel'
+    if identification != 'none' and (resident or not (
+            (identification == 'friction' and drive == 'MIT' and gravity) or
+            (identification == 'gravity' and drive == 'MIT' and gravity and gripper) or
+            (pos_vel_gravity and drive == 'POS_VEL' and not gravity and gripper))):
+        raise ValueError('identification requires a matching fresh group and gravity ID requires a gripper')
     selected = ['joint_state_broadcaster', 'arm_trajectory_controller']
     if gripper:
         selected.append('gripper_trajectory_controller')
@@ -86,7 +90,7 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False, *
     if not gravity:
         preload.append(GRAVITY)
 
-    if identification == 'gravity':
+    if identification == 'gravity' or pos_vel_gravity:
         # Separate JTC endpoints keep ordinary MoveIt/teleop/gripper commands out.
         selected = ['joint_state_broadcaster', 'gravity_id_arm_controller',
                     'gravity_id_gripper_controller', 'gravity_identification_controller']
@@ -108,6 +112,8 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False, *
         if (snapshot.get('manager_pid') != manager_pid or snapshot.get('managed') is not True
                 or snapshot.get('identification', 'none') != identification
                 or snapshot.get('drive_mode') != drive
+                or (pos_vel_gravity and (snapshot.get('gravity_profiles_version') != 1
+                    or snapshot.get('launch_drive_mode') != drive or snapshot.get('prepared') is not False))
                 or snapshot.get('joint_mask') != (127 if gripper else 63)):
             raise RuntimeError(f"unexpected session: expected PID {manager_pid}, "
                                f"observed PID {snapshot.get('manager_pid')} drive={snapshot.get('drive_mode')} "
@@ -132,6 +138,8 @@ def activate(node, manager_pid, drive='POS_VEL', gravity=False, gripper=False, *
         states = call(node, controllers, ListControllers.Request(), deadline).controller
         expected = {name: 'active' if name in active else 'inactive' for name in loaded}
         actual = {c.name: c.state for c in states}
+        if pos_vel_gravity and loaded:
+            check_pos_vel_gravity(states, active=bool(active))
         unexpected_claims = {c.name: list(c.claimed_interfaces) for c in states
                              if c.name not in active and c.claimed_interfaces}
         if len(states) != len(expected) or actual != expected or unexpected_claims:
@@ -231,7 +239,7 @@ def main():
     parser.add_argument('drive', choices=('MIT', 'POS_VEL'))
     parser.add_argument('gravity', choices=('true', 'false'))
     parser.add_argument('gripper', choices=('true', 'false'))
-    parser.add_argument('--identification', choices=('none', 'gravity', 'friction'), default='none')
+    parser.add_argument('--identification', choices=('none', 'gravity', 'gravity_pos_vel', 'friction'), default='none')
     args = parser.parse_args(remove_ros_args(args=sys.argv)[1:])
     rclpy.init()
     node = rclpy.create_node('activate_trajectory')

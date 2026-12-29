@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "microros_stm32h723_bridge/managed_gravity.hpp"
+#include "microros_stm32h723_bridge/gravity_trace.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -66,6 +67,7 @@ struct Settings
   ArmValues limits{};
   ArmRanges hard{}, wide{};
   double speed{}, drift{}, tolerance{}, span{};
+  bool pos_vel{};
 };
 
 struct Session
@@ -78,6 +80,8 @@ struct Session
   ArmRanges approach{};
   Observations data;
   Capture capture;
+  ArmValues previous_reference{};
+  std::array<uint8_t, 12> review{};
   std::shared_future<Motion::SharedPtr> sent;
   Motion::SharedPtr child;
   std::shared_future<Motion::WrappedResult> result;
@@ -92,11 +96,12 @@ class Runner : public std::enable_shared_from_this<Runner>
 {
 public:
   std::atomic<bool> active{false};
-  std::atomic<double> task_limit{0};
+  std::atomic<double> task_limit{0}, motor_speed{0};
   std::atomic<bool> overflow{false};
   Readings readings;
   Settings config;
   GravityCompensation model;
+  std::unique_ptr<gravity_trace::Recorder> trace;
 
   void configure(const Node::SharedPtr & node)
   {
@@ -110,7 +115,8 @@ public:
       [weak](const rclcpp_action::GoalUUID &, std::shared_ptr<const Action::Goal> goal) {
         auto self = weak.lock();
         return self && self->active && !self->session_ && !self->latched_ &&
-               valid_managed_goal(*goal, preview(self->config.wide)) ?
+               valid_managed_goal(*goal, preview(self->config.wide),
+                 self->config.pos_vel, self->config.tolerance, self->motor_speed.load()) ?
                rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE : rclcpp_action::GoalResponse::REJECT;
       },
       [](const std::shared_ptr<Handle>) {return rclcpp_action::CancelResponse::ACCEPT;},
@@ -119,6 +125,12 @@ public:
           auto & task = self->session_.emplace();
           task.handle = handle;
           task.deadline = Clock::now() + 3s;
+          if (self->trace) {
+            const auto g = handle->get_goal();
+            self->trace->start({
+              handle->get_goal_id(), g->mode, g->joint_mask, g->settle_time_s, g->capture_window_s,
+              self->config.tolerance, self->config.speed, self->config.drift, g->max_effort_nm});
+          }
         }
       });
     lease_ = node->create_subscription<Lease>(
@@ -146,7 +158,13 @@ public:
   }
 
 private:
-  bool is_wide() const {return session_->handle->get_goal()->mode == kManagedWide;}
+  bool is_wide() const {return wide_profile(session_->handle->get_goal()->mode);}
+
+  PoseError pose_error(const ArmValues & measured, std::size_t pose) const
+  {
+    return {measured, session_->poses.at(pose), config.tolerance,
+      session_->handle->get_goal()->mode == kManagedMeasured};
+  }
 
   ArmRanges check_path(const ArmValues & from, const ArmValues & to, bool first)
   {
@@ -160,7 +178,7 @@ private:
         const auto g = model.compute({q.begin(), q.end()});
         for (std::size_t j = 0; j < kArmDof; ++j) {
           if (!(std::abs(g[j]) <= effort_limit(j, config.limits[j], limit))) {
-            throw std::runtime_error("J" + std::to_string(j + 1) + " 模型力矩超出辨识前馈上限");
+            throw std::runtime_error("J" + std::to_string(j + 1) + " 模型力矩超出辨识上限");
           }
         }
       });
@@ -209,20 +227,25 @@ private:
     auto & task = *session_;
     if (!jtc_->action_server_is_ready()) {throw std::runtime_error("辨识 JTC 未就绪");}
     const auto node = node_.lock();
-    if (!node || !node->count_subscribers("/stm32/joint_commands_masked") ||
+    const auto topic = config.pos_vel ? "/stm32/joint_commands_v2" : "/stm32/joint_commands_masked";
+    if (!node || !node->count_subscribers(topic) ||
       !node->count_subscribers("/stm32/joint_commands"))
     {
-      throw std::runtime_error("缺少 MIT 或失能命令订阅");
+      throw std::runtime_error(config.pos_vel ?
+        "缺少 POS_VEL 或失能命令订阅" : "缺少 MIT 或失能命令订阅");
     }
     if (task.pose == 0) {check_start();}
-    else if (largest_delta(latest_.position, task.poses.at(task.pose - 1)) > config.tolerance ||
-      !stationary(latest_.position, latest_.position, latest_.velocity, config.speed, config.drift))
+    else if (!ready_for_next(pose_error(latest_.position, task.pose - 1),
+      task.previous_reference, latest_.velocity, config.speed, config.drift))
     {
       throw std::runtime_error("上一采样姿态不再稳定，拒绝继续换姿");
     }
     const auto & to = task.poses.at(task.pose);
     task.approach = check_path(latest_.position, to, task.pose == 0);
-    const auto ms = duration_ms(latest_.position, to, task.handle->get_goal()->max_velocity_rad_s);
+    // The ROS goal is float32. Do not let rounding lift the cubic peak above the hardware cap.
+    const double requested = task.handle->get_goal()->max_velocity_rad_s;
+    const auto ms = duration_ms(latest_.position, to,
+      config.pos_vel ? std::min(requested, motor_speed.load()) : requested);
     Move::Goal goal;
     goal.trajectory.joint_names = joints;
     auto & points = goal.trajectory.points;
@@ -234,6 +257,7 @@ private:
     task.phase = PHASE_MOVING;
     task.deadline = Clock::now() + std::chrono::milliseconds(ms) + 5s;
     task.sent = jtc_->async_send_goal(goal);
+    if (trace) {trace->event("move", task.pose, &to);}
   }
 
   void progress()
@@ -249,6 +273,9 @@ private:
     f->pose_count = 12;
     f->active_joint_mask = task.handle->get_goal()->joint_mask;
     f->message = task.failure;
+    if (task.phase == PHASE_CAPTURING) {
+      f->message = review_note(task.pose, task.review.at(task.pose));
+    }
     if (task.phase == PHASE_HOLD_SETTLE && task.capture.waiting) {
       f->message = "等待到位，最多 5 秒，暂不采样。" + task.capture.waiting->detail(task.pose);
     }
@@ -266,16 +293,22 @@ private:
     auto result = std::make_shared<Action::Result>();
     result->success = fit.success && !task.handle->is_canceling() && task.failure.empty();
     result->message = task.failure.empty() ? fit.message : task.failure;
+    for (std::size_t i = 0; i < task.review.size(); ++i) {
+      if (task.review[i]) {result->message += "\n" + review_note(i, task.review[i]);}
+    }
     if (result->success) {
       result->gravity_scales.assign(fit.gravity_scales.begin(), fit.gravity_scales.end());
       result->torque_biases_nm.assign(fit.torque_biases_nm.begin(), fit.torque_biases_nm.end());
       result->rmse_per_joint.assign(fit.rmse_per_joint.begin(), fit.rmse_per_joint.end());
       result->rmse_total = fit.rmse_total;
       task.handle->succeed(result);
+      if (trace) {trace->finish("success", result->message.c_str());}
     } else if (task.handle->is_canceling()) {
       task.handle->canceled(result);
+      if (trace) {trace->finish("canceled", result->message.c_str());}
     } else {
       task.handle->abort(result);
+      if (trace) {trace->finish("failed", result->message.c_str());}
     }
     task_limit.store(0);
     session_.reset();
@@ -288,6 +321,10 @@ private:
       task.failure = message;
       task.phase = PHASE_ABORTING;
       task.cancel_at = Clock::now();
+      if (trace) {
+        const auto target = task.pose < task.poses.size() ? &task.poses[task.pose] : nullptr;
+        trace->event("abort", task.pose, target, message.c_str());
+      }
     }
   }
 
@@ -314,13 +351,35 @@ private:
 
   void consume(const Reading & r)
   {
+    if (!trace || !session_) {process(r); return;}
+    // The boundary samples belong to the window just entered/completed, even
+    // when process() advances the pose immediately after appending its last row.
+    const auto & task = *session_;
+    const auto pose = task.pose;
+    auto phase = task.phase;
+    const auto target = pose < task.poses.size() ? &task.poses[pose] : nullptr;
+    try {
+      process(r);
+    } catch (...) {
+      trace->state(r, phase, pose, target);
+      throw;
+    }
+    if (task.phase == PHASE_CAPTURING || task.pose > pose) {phase = PHASE_CAPTURING;}
+    trace->state(r, phase, pose, target);
+    if (task.pose > pose) {
+      trace->event("captured", pose, target, review_note(pose, task.review.at(pose)).c_str());
+    }
+  }
+
+  void process(const Reading & r)
+  {
     const auto delta = r.stamp - latest_.stamp;
     latest_ = r;
     if (delta != 0) {last_read_ = Clock::now();}
     if (!session_) {return;}
     auto & task = *session_;
     if (!(r.stamp > 0) || (task.phase != PHASE_ARMING && (delta < 0 || delta >= .25))) {
-      fail("受管 MIT 控制或反馈时效失效");
+      fail(config.pos_vel ? "受管 POS_VEL 控制或反馈时效失效" : "受管 MIT 控制或反馈时效失效");
       return;
     }
     if (!task.failure.empty() || delta == 0 || task.phase == PHASE_ARMING) {return;}
@@ -339,14 +398,18 @@ private:
     }
     for (std::size_t j = 0; j < kArmDof; ++j) {
       if (std::abs(r.model[j]) > effort_limit(j, config.limits[j], goal->max_effort_nm)) {
-        fail("J" + std::to_string(j + 1) + " 实测姿态下重力前馈超限");
+        fail("J" + std::to_string(j + 1) + " 实测姿态下模型重力矩超限");
         return;
       }
     }
     if (task.phase != PHASE_HOLD_SETTLE && task.phase != PHASE_CAPTURING) {return;}
-    const PoseError error{r.position, task.poses[task.pose], config.tolerance};
+    const auto error = pose_error(r.position, task.pose);
     if (!task.capture.at_pose(error, task.pose, Clock::now() >= task.arrival_deadline)) {return;}
-    if (task.capture.append(r, config.speed, config.drift, goal->settle_time_s, goal->capture_window_s)) {
+    const bool complete = task.capture.append(
+      r, config.speed, config.drift, goal->settle_time_s, goal->capture_window_s);
+    if (task.capture.first) {task.review.at(task.pose) |= error.review_mask();}
+    if (complete) {
+      task.previous_reference = task.capture.reference;
       task.data.add_pose(task.capture);
       task.capture = {};
       if (++task.pose == task.poses.size()) {task.phase = PHASE_FITTING;}
@@ -379,6 +442,7 @@ private:
       task.phase = PHASE_HOLD_SETTLE;
       const auto goal = task.handle->get_goal();
       task.arrival_deadline = Clock::now() + 5s;
+      if (trace) {trace->event("arrival", task.pose, &task.poses[task.pose]);}
       task.deadline = task.arrival_deadline + std::chrono::milliseconds(
         static_cast<int64_t>(1000 * (goal->settle_time_s + goal->capture_window_s)));
     }
@@ -439,17 +503,20 @@ private:
 };
 }  // namespace managed
 
-// The hardware plugin is the sole command publisher. This controller owns
-// exactly six effort interfaces; JTC owns all position and velocity targets.
-class GravityIdentificationController final : public controller_interface::ControllerInterface
+// The plugin class is fixed when loading the controller. JTC owns all motion
+// targets. Only the MIT variant can claim and write the six effort interfaces.
+class GravityIdentificationController : public controller_interface::ControllerInterface
 {
   using Callback = controller_interface::CallbackReturn;
   using Configuration = controller_interface::InterfaceConfiguration;
   using Return = controller_interface::return_type;
 
 public:
+  explicit GravityIdentificationController(bool pos_vel = false) : pos_vel_(pos_vel) {}
+
   Configuration command_interface_configuration() const override
   {
+    if (pos_vel_) {return {controller_interface::interface_configuration_type::NONE, {}};}
     Configuration out{controller_interface::interface_configuration_type::INDIVIDUAL, {}};
     for (const auto & joint : managed::joints) {out.names.push_back(joint + "/effort");}
     return out;
@@ -463,7 +530,8 @@ public:
         out.names.push_back(joint + field);
       }
     }
-    out.names.push_back("gravity_id/source_time");
+    if (pos_vel_) {out.names.push_back("gravity_id/pos_vel_velocity_limit");}
+    out.names.push_back(pos_vel_ ? "gravity_id/pos_vel_source_time" : "gravity_id/source_time");
     return out;
   }
 
@@ -495,6 +563,7 @@ public:
       auto next = std::make_shared<managed::Runner>();
       next->model.initialize(path, managed::joints);
       auto & c = next->config;
+      c.pos_vel = pos_vel_;
       const auto limits = node->get_parameter("effort_limits").as_double_array();
       if (limits.size() != 6) {throw std::invalid_argument("expected six effort limits");}
       for (std::size_t j = 0; j < 6; ++j) {
@@ -517,6 +586,7 @@ public:
       }
       positions_.resize(6);
       effort_.resize(6);
+      next->trace = gravity_trace::Recorder::from_environment(path);
       next->configure(node);
       runner_ = std::move(next);
       return Callback::SUCCESS;
@@ -537,6 +607,11 @@ public:
     }
     for (std::size_t i = 0; i < outputs.names.size(); ++i) {
       if (command_interfaces_[i].get_name() != outputs.names[i]) {return Callback::ERROR;}
+    }
+    if (pos_vel_) {
+      const auto speed = state_interfaces_.at(inputs.names.size() - 2).get_value();
+      if (!std::isfinite(speed) || speed <= 0) {return Callback::ERROR;}
+      runner_->motor_speed.store(speed);
     }
     runner_->active.store(true);
     return Callback::SUCCESS;
@@ -572,21 +647,34 @@ public:
     for (std::size_t j = 0; j < 6; ++j) {
       if (!std::isfinite(effort_[j])) {return Return::ERROR;}
       reading.model[j] = effort_[j];
+      if (pos_vel_) {continue;}
       const auto cap = gravity_identification::effort_limit(
         j, runner_->config.limits[j], requested > 0 ? requested : 28.);
       effort_[j] = gravity_identification::bounded_effort(effort_[j], cap);
     }
-    for (std::size_t j = 0; j < 6; ++j) {command_interfaces_[j].set_value(effort_[j]);}
+    if (!pos_vel_) {
+      for (std::size_t j = 0; j < 6; ++j) {command_interfaces_[j].set_value(effort_[j]);}
+    }
     if (!runner_->readings.push(reading)) {runner_->overflow.store(true);}
     return Return::OK;
   }
 
 private:
+  const bool pos_vel_;
   GravityCompensation feedforward_;
   std::vector<double> positions_, effort_;
   std::shared_ptr<managed::Runner> runner_;
 };
+
+class PosVelGravityIdentificationController final : public GravityIdentificationController
+{
+public:
+  PosVelGravityIdentificationController() : GravityIdentificationController(true) {}
+};
 }  // namespace microros_stm32h723_bridge
 
+PLUGINLIB_EXPORT_CLASS(
+  microros_stm32h723_bridge::PosVelGravityIdentificationController,
+  controller_interface::ControllerInterface)
 PLUGINLIB_EXPORT_CLASS(
   microros_stm32h723_bridge::GravityIdentificationController, controller_interface::ControllerInterface)

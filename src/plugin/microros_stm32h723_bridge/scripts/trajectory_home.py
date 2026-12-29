@@ -9,11 +9,15 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import trajectory_drive_guard as guard
+from trajectory_shutdown import check_pos_vel_gravity
 
 ARM = [f'joint{i}' for i in range(1, 7)]
 JTC = '/arm_trajectory_controller'
 ACTION = JTC + '/follow_joint_trajectory'
 GRIPPER = '/gripper_trajectory_controller'
+ID_JTC = '/gravity_id_arm_controller'
+ID_GRIPPER = '/gravity_id_gripper_controller'
+IDENTIFY = '/gravity_identification_controller/identify'
 HARDWARE = '/microros_stm32h723_hardware/'
 ZERO = .05
 
@@ -70,7 +74,11 @@ def at_home(positions):
     return len(positions) >= 6 and all(abs(q) <= ZERO for q in positions[:6])
 
 
-def check_controllers(controllers, mask):
+def check_controllers(controllers, mask, gravity=False):
+    if gravity:
+        require(mask == 127, 'gravity identification requires all seven axes')
+        check_pos_vel_gravity(controllers, active=True)
+        return
     expected = {'joint_state_broadcaster', JTC[1:]}
     if mask == 127:
         expected.add(GRIPPER[1:])
@@ -119,6 +127,8 @@ class Evidence:
     def __init__(self, runtime, status, manager_pid=None):
         self.mask, self.cap = runtime['joint_mask'], runtime['motor_speed_limit']
         self.pid = runtime['manager_pid']
+        self.gravity = runtime.get('identification') == 'gravity_pos_vel'
+        self.action_name = ID_JTC + '/follow_joint_trajectory' if self.gravity else ACTION
         require(type(self.mask) is int and self.mask in (63, 127) and
                 type(self.pid) is int and self.pid > 0 and type(self.cap) in (float, int),
                 'expected a managed full-arm POS_VEL profile')
@@ -142,6 +152,12 @@ class Evidence:
         self.target = None
 
     def check_runtime(self, runtime):
+        require(runtime.get('identification', 'none') == ('gravity_pos_vel' if self.gravity else 'none'),
+                'unexpected POS_VEL identification profile')
+        if self.gravity:
+            require(self.mask == 127 and runtime.get('gravity_profiles_version') == 1 and
+                    runtime.get('prepared') is False and runtime.get('launch_drive_mode') == 'POS_VEL'
+                    and runtime.get('first_mit_ack') is False, 'invalid POS_VEL gravity profile')
         require(guard.runtime_matches(runtime, self.status, 'POS_VEL', self.mask, self.cap, self.phase)
                 and runtime.get('manager_pid') == self.pid and runtime.get('first_pos_vel_ack') is True
                 and runtime.get('hold_for_switch') is (self.phase == 'stationary'),
@@ -233,10 +249,8 @@ def run(node, manager_pid):
     from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
     from unique_identifier_msgs.msg import UUID
 
-    action = ActionClient(node, FollowJointTrajectory, ACTION)
     triggers = {name: node.create_client(Trigger, HARDWARE + name)
                 for name in ('trajectory_drive_status', 'hold_for_switch', 'disable')}
-    cancel = node.create_client(CancelGoal, ACTION + '/_action/cancel_goal')
     manager = node.create_client(ListControllers, '/controller_manager/list_controllers')
     parameters = node.create_client(GetParameters, '/controller_manager/get_parameters')
     qos = QoSProfile(depth=20, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -293,9 +307,10 @@ def run(node, manager_pid):
     node.create_subscription(JointState, '/stm32/joint_states', on_joint, qos)
     node.create_subscription(JointCommand, '/stm32/joint_commands', on_legacy, qos)
     node.create_subscription(JointCommandV2, '/stm32/joint_commands_v2', on_command, qos)
-    for name in (ACTION, GRIPPER + '/follow_joint_trajectory', '/move_action', '/execute_trajectory'):
+    for name in (ACTION, GRIPPER + '/follow_joint_trajectory', '/move_action', '/execute_trajectory',
+                 ID_JTC + '/follow_joint_trajectory', ID_GRIPPER + '/follow_joint_trajectory', IDENTIFY):
         node.create_subscription(GoalStatusArray, name + '/_action/status', on_goals, goal_qos)
-    for name in (JTC, GRIPPER):
+    for name in (JTC, GRIPPER, ID_JTC, ID_GRIPPER):
         node.create_subscription(JointTrajectory, name + '/joint_trajectory', on_external_trajectory, qos)
 
     def wait_for(done, seconds, label, monitor=False):
@@ -327,10 +342,11 @@ def run(node, manager_pid):
 
     def check_idle(home):
         response = result(manager.call_async(ListControllers.Request()), 3., 'active JTC check')
-        check_controllers(response.controller, evidence.mask)
+        check_controllers(response.controller, evidence.mask, evidence.gravity)
         evidence.check_runtime(runtime())
         require(evidence.stationary(time.monotonic(), home), 'stationary evidence lost')
-        require(action.server_is_ready() and node.count_publishers(ACTION + '/_action/status') == 1
+        require(action.server_is_ready() and node.count_publishers(evidence.action_name + '/_action/status') == 1
+                and (not evidence.gravity or node.count_publishers(IDENTIFY + '/_action/status') == 1)
                 and all(unique_hardware_publisher(node.get_publishers_info_by_topic(topic))
                         for topic in ('/stm32/joint_commands_v2', '/stm32/joint_commands')),
                 'missing or duplicate trajectory server or hardware publisher')
@@ -368,10 +384,13 @@ def run(node, manager_pid):
                 f'arm JTC failed: status={reply.status} code={reply.result.error_code} '
                 + reply.result.error_string)
 
-    wait_for(lambda: status is not None and action.server_is_ready() and
-             all(c.service_is_ready() for c in (*triggers.values(), manager, parameters, cancel)),
-             6., 'POS_VEL services, status and JTC discovery')
+    wait_for(lambda: status is not None and
+             all(c.service_is_ready() for c in (*triggers.values(), manager, parameters)),
+             6., 'POS_VEL services and status')
     evidence = Evidence(runtime(), status, manager_pid)
+    action = ActionClient(node, FollowJointTrajectory, evidence.action_name)
+    cancel = node.create_client(CancelGoal, evidence.action_name + '/_action/cancel_goal')
+    wait_for(lambda: action.server_is_ready() and cancel.service_is_ready(), 6., 'profile JTC discovery')
     description = result(parameters.call_async(GetParameters.Request(names=['robot_description'])),
                          3., 'robot description').values[0].string_value
     limits = arm_limits(description)

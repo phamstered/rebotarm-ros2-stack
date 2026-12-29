@@ -11,20 +11,31 @@ per-axis effort limits in `config/arm_controllers.yaml`. See
 for applying selected rows of a live Desk report and checking the readback.
 
 [Automatic gravity identification](../../../docs/gravity-identification.md)
-uses the managed MIT profile with `identification:=gravity` and a gripper.
-The effort-only `gravity_identification_controller` owns the `~/identify` action,
-checks the goal-specific lease, and sends one pose at a time to a dedicated
-arm JTC. Only MicroRosSystem writes masked MIT commands. The gripper JTC holds
-position. All six arm axes move regardless of the fit mask. Use J2–J5 (mask 30)
-with the supplied model. Activation alone does not start a trial. Completion
-does not apply parameters. The separate V1 `/StartGravityID` action still
-requires exclusive `state_only:=true` with verified DISABLE. Do not run both.
+supports two explicit seven-axis sessions. Both hold the gripper, use the
+dedicated arm JTC and `gravity_identification_controller/identify`, and
+require a fresh goal lease. Only MicroRosSystem publishes motor commands.
+Use J2–J5 (mask 30) with the supplied model. All six arm axes move. Activation
+does not start a trial and completion does not apply parameters.
 
-After a pose timeout, wait for the task result and stop confirmation. A
-separately confirmed MIT safe return ends in the plugin's own DISABLE. The
+- MIT (`identification:=gravity`) claims six effort outputs and sends masked
+  commands with model feed-forward. Standard profile 6 explicitly allows
+  0.055 rad for J1 and J3 only. Captures beyond 0.030 rad are flagged.
+  Profiles 4 and 5 retain the configured limits.
+- POS_VEL (`identification:=gravity_pos_vel`) uses a separate read-only
+  controller and V2 position/positive speed limits. Profiles 7 and 8 require
+  matching firmware identity and lease. Model checks do not cap motor torque.
+
+Both pair model gravity at measured angles with effort from the same feedback
+frame. To record traces, set `REBOTARM_DYNAMICS_TRACE_DIR` to a writable
+absolute directory before starting the manager. See the linked guide for
+the schemas and validation steps. The separate `/StartGravityID` action
+requires exclusive `state_only:=true` and verified DISABLE.
+
+After a pose timeout wait for the result and stop confirmation. A separately
+confirmed return uses MIT RETURN or the dedicated POS_VEL JTC. The
 [shutdown checks](../../../docs/trajectory-shutdown.md) verify both feedback
-streams and the same lifecycle's stop sequence before the full gravity group
-can release its 20 interfaces. A return request alone cannot release them.
+streams and the same lifecycle's stop sequence before releasing the complete
+group of 20 MIT or 14 POS_VEL command interfaces.
 
 Managed wide gravity also admits a measured start within 0.1 rad of the
 supplied arm HOME on **all six axes** and within URDF hard limits. Only the
@@ -38,7 +49,7 @@ Settling starts over after convergence. A persistent error aborts the trial,
 as does exceeding the 0.1 rad goal band or leaving tolerance during capture.
 
 The friction preset (`identification:=friction`) uses the standard managed MIT
-trajectory and compensation controllers. Switching either preset requires a
+trajectory and compensation controllers. Switching presets requires a
 supported, verified stop and a fresh manager. No automatic MoveIt or sweep starts.
 The original `friction_sweep` API requires symmetric travel. For a confirmed
 small sweep, `friction_sweep_directional` verifies the direction against the
@@ -60,9 +71,9 @@ must be between 0.001 and 0.15 rad/s. The header-only `friction_sweep_wide`
 checks one axis and returns to the measured seed after both speed passes.
 Neither path provides collision avoidance.
 Both gravity paths check modeled effort before arming and while moving.
-The task cap defaults to 10 Nm and accepts up to 28 Nm. For normal poses
+The task cap defaults to 10 Nm and accepts up to 28 Nm. For legacy poses
 above 10 Nm use mode 3 with an empty `pose_set_id` so older nodes reject
-the request. Wide travel always uses mode 2. Per-axis
+the request. Legacy wide travel uses mode 2. Per-axis
 `effort_limits` default to the MIT encoding range (28/10 Nm). The final
 feed-forward always respects the lower of the task, configuration, encoding
 and firmware caps (24.3/6.3 Nm).

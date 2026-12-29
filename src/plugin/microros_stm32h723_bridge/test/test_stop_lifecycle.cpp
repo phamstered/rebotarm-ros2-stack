@@ -263,7 +263,7 @@ struct MicroRosSystemTestAccess
     for (const auto & joint : s.joint_names_) {
       stop.push_back(joint + "/position");
       stop.push_back(joint + "/velocity");
-      if (joint != s.joint_names_.back()) {stop.push_back(joint + "/effort");}
+      if (!s.launch_pos_vel_ && joint != s.joint_names_.back()) {stop.push_back(joint + "/effort");}
     }
     return stop;
   }
@@ -378,14 +378,105 @@ struct MicroRosSystemTestAccess
     EXPECT_EQ(s.effort_claimed_mask_, 0x3fU);
   }
 
-  static void check_retired_gravity(MicroRosSystem & s)
+  static void check_pos_vel_gravity(MicroRosSystem & s)
+  {
+    using Result = hardware_interface::return_type;
+    prepare(s);
+    s.identification_ = "gravity_pos_vel";
+    s.launch_pos_vel_ = true;
+    s.managed_drive_ = true;
+    s.pos_vel_drive_ = true;
+    s.drive_boot_id_ = 31;
+    s.drive_epoch_ = 9;
+    s.drive_source_id_ = 43;
+    s.drive_lease_id_ = 8;
+    s.required_joint_mask_ = 127;
+    s.required_joints_active_ = true;
+    s.first_hold_ack_ = true;
+    s.position_claimed_mask_ = s.velocity_claimed_mask_ = 127;
+    s.effort_claimed_mask_ = 0;
+    s.status_received_at_ = MotorModeGate::Clock::now();
+    s.status_received_ = true;
+    s.status_.header.stamp = s.node_->now();
+    s.status_.mode = msg::HardwareStatus::MODE_TRACK;
+    s.status_.active_joint_mask = 127;
+    s.status_.last_command_sequence = 41;
+    MotorModeGate::Snapshot m;
+    m.protocol_version = 4;
+    m.boot_id = 31; m.control_epoch = 9; m.owner_source_id = 43; m.lease_id = 8;
+    m.selected_joint_mask = m.verified_joint_mask = m.pos_vel_supported_mask = 127;
+    m.enabled_joint_mask = 127;
+    m.control_modes.fill(2);
+    m.operation_state = 2; m.last_command_sequence = 41;
+    m.mode = msg::HardwareStatus::MODE_TRACK;
+    auto stamp = s.node_->now().nanoseconds();
+    auto observe = [&](MotorModeGate::Snapshot frame) {
+        frame.source_stamp = ++stamp;
+        s.motor_mode_gate_.observe(frame, MotorModeGate::Clock::now());
+      };
+    observe(m);
+    EXPECT_TRUE(s.identification_ready(stamp));
+    s.effort_claimed_mask_ = 1;
+    EXPECT_FALSE(s.identification_ready(stamp));
+    s.effort_claimed_mask_ = 0;
+    EXPECT_FALSE(s.identification_ready(stamp - 300000000));
+    auto wrong = m; wrong.lease_id++; observe(wrong);
+    EXPECT_FALSE(s.identification_ready(stamp));
+    wrong = m; wrong.owner_source_id++; observe(wrong);
+    EXPECT_FALSE(s.identification_ready(stamp));
+    wrong = m; wrong.control_modes[6] = 1; observe(wrong);
+    EXPECT_FALSE(s.identification_ready(stamp));
+    wrong = m; wrong.pos_vel_supported_mask = 63; observe(wrong);
+    EXPECT_FALSE(s.identification_ready(stamp));
+    wrong = m; wrong.protocol_version = 3; observe(wrong);
+    EXPECT_FALSE(s.identification_ready(stamp));
+    const auto stop = gravity_group(s);
+    EXPECT_EQ(stop.size(), 14U);
+    observe(m);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    s.disable_requested_ = true;
+    s.command_mode_ = msg::JointCommand::MODE_DISABLE;
+    s.sequence_ = s.disable_sequence_ = 42;
+    s.status_.mode = m.mode = msg::HardwareStatus::MODE_DISABLE;
+    s.status_.last_command_sequence = m.last_command_sequence = 42;
+    m.lease_id = m.enabled_joint_mask = 0;
+    m.disabled_verified = true;
+    for (int fault = 0; fault < 7; ++fault) {
+      wrong = m;
+      switch (fault) {
+        case 0: wrong.owner_source_id = 0; break;
+        case 1: wrong.owner_source_id++; break;
+        case 2: wrong.selected_joint_mask = 63; break;
+        case 3: wrong.lease_id = 8; break;
+        case 4: wrong.control_modes[1] = 1; break;
+        case 5: wrong.disabled_verified = false; break;
+        case 6: wrong.reject_code = 1; break;
+      }
+      observe(wrong);
+      EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::ERROR);
+    }
+    observe(m);
+    auto partial = stop;
+    partial.pop_back();
+    EXPECT_EQ(s.prepare_command_mode_switch({}, partial), Result::ERROR);
+    partial.push_back("joint1/effort");
+    EXPECT_EQ(s.prepare_command_mode_switch({}, partial), Result::ERROR);
+    EXPECT_EQ(s.prepare_command_mode_switch({}, stop), Result::OK);
+    EXPECT_EQ(s.perform_command_mode_switch({}, stop), Result::OK);
+  }
+
+  static void check_retired_gravity(MicroRosSystem & s, bool pos_vel = false)
   {
     using Result = hardware_interface::return_type;
     using Permit = srv::PrepareGravityRelease;
     prepare(s);
     s.set_state(rclcpp_lifecycle::State(2, "inactive"));
     s.managed_drive_ = true;
-    s.identification_ = "gravity";
+    s.identification_ = pos_vel ? "gravity_pos_vel" : "gravity";
+    s.launch_pos_vel_ = pos_vel;
+    s.pos_vel_drive_ = pos_vel;
+    s.drive_source_id_ = pos_vel ? 45 : 0;
+    s.drive_lease_id_ = pos_vel ? 7 : 0;
     s.motion_inhibited_ = true;
     s.rearm_ = MicroRosSystem::Rearm::Blocked;
     s.first_hold_ack_ = true;
@@ -393,7 +484,7 @@ struct MicroRosSystemTestAccess
     s.drive_boot_id_ = 31;
     s.drive_epoch_ = 9;
     s.position_claimed_mask_ = s.velocity_claimed_mask_ = 0x7f;
-    s.effort_claimed_mask_ = 0x3f;
+    s.effort_claimed_mask_ = pos_vel ? 0 : 0x3f;
     const auto now = MotorModeGate::Clock::now();
     s.status_received_at_ = now;
     s.status_received_ = true;
@@ -485,6 +576,12 @@ struct MicroRosSystemTestAccess
   }
 };
 
+TEST(MotorModeAdmission, PosVelGravityRequiresBoundLeaseAndPostStopOwner)
+{
+  MicroRosSystem system;
+  MicroRosSystemTestAccess::check_pos_vel_gravity(system);
+}
+
 TEST(MotorModeAdmission, GravityReturnRequiresOwnTerminalDisableAndFreshProof)
 {
   MicroRosSystem system;
@@ -495,6 +592,8 @@ TEST(MotorModeAdmission, RetiredGravityRequiresExplicitBoundReceiptAndCompleteRe
 {
   MicroRosSystem system;
   MicroRosSystemTestAccess::check_retired_gravity(system);
+  MicroRosSystem pos_vel;
+  MicroRosSystemTestAccess::check_retired_gravity(pos_vel, true);
 }
 
 TEST(MotorModeAdmission, PublishTimingIsSessionScopedAndSurvivesSequenceWrap)

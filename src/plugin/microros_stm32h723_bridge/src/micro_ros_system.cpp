@@ -1,4 +1,5 @@
 #include "microros_stm32h723_bridge/micro_ros_system.hpp"
+#include "microros_stm32h723_bridge/gravity_trace.hpp"
 #include "microros_stm32h723_bridge/mit_effort_limits.hpp"
 
 #include <algorithm>
@@ -135,9 +136,10 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
     }
     managed_drive_ = trajectory_drive != "legacy";
     identification_ = parameter_or(info_, "identification", "none");
-    if (identification_ != "none" && (trajectory_drive != "MIT" ||
-      (identification_ != "gravity" && identification_ != "friction") ||
-      (identification_ == "gravity" && configured_joint_mask_ != 0x7fU)))
+    if (identification_ != "none" &&
+      !(identification_ == "friction" && trajectory_drive == "MIT") &&
+      !(gravity_identification_active() && configured_joint_mask_ == 0x7fU && managed_drive_ &&
+      (identification_ == "gravity_pos_vel") == (trajectory_drive == "POS_VEL")))
     {
       throw std::runtime_error("invalid identification preset, drive or joint mask");
     }
@@ -240,7 +242,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
       prepare_drive_service_ = node_->create_service<srv::PrepareTrajectoryDrive>(
         "~/prepare_trajectory_drive",
         std::bind(&MicroRosSystem::prepare_trajectory_drive, this, std::placeholders::_1, std::placeholders::_2));
-      if (identification_ == "gravity") {
+      if (gravity_identification_active()) {
         gravity_release_service_ = node_->create_service<srv::PrepareGravityRelease>(
           "~/prepare_gravity_release",
           std::bind(&MicroRosSystem::prepare_gravity_release, this, std::placeholders::_1, std::placeholders::_2));
@@ -279,8 +281,13 @@ std::vector<hardware_interface::StateInterface> MicroRosSystem::export_state_int
     interfaces.emplace_back(
       joint_names_[i], hardware_interface::HW_IF_EFFORT, &state_effort_[protocol_index]);
   }
-  if (identification_ == "gravity") {
-    interfaces.emplace_back("gravity_id", "source_time", &identification_time_);
+  if (gravity_identification_active()) {
+    if (launch_pos_vel_) {
+      // The six arm joints have unit position scale. Only the gripper is converted.
+      interfaces.emplace_back("gravity_id", "pos_vel_velocity_limit", &pos_vel_raw_speed_cap_);
+    }
+    interfaces.emplace_back(
+      "gravity_id", launch_pos_vel_ ? "pos_vel_source_time" : "source_time", &identification_time_);
   }
   return interfaces;
 }
@@ -312,7 +319,7 @@ hardware_interface::return_type MicroRosSystem::prepare_command_mode_switch(
 {
   // Identification owns a single group for this entire activation. In
   // particular never drop or swap its effort owner while the arm is loaded.
-  if (identification_ == "gravity" && !stop_interfaces.empty()) {
+  if (gravity_identification_active() && !stop_interfaces.empty()) {
     std::scoped_lock lock(status_mutex_, motor_control_mutex_);
     if (!gravity_release_allowed_locked(start_interfaces, stop_interfaces)) {
       gravity_release_deadline_ = {};
@@ -384,7 +391,7 @@ hardware_interface::return_type MicroRosSystem::perform_command_mode_switch(
   {
     return hardware_interface::return_type::ERROR;
   }
-  if (identification_ == "gravity" && !stop_interfaces.empty()) {
+  if (gravity_identification_active() && !stop_interfaces.empty()) {
     std::lock_guard<std::mutex> lock(motor_control_mutex_);
     gravity_release_deadline_ = {};
   }
@@ -618,10 +625,11 @@ hardware_interface::return_type MicroRosSystem::read(const rclcpp::Time &, const
   state_position_ = snapshot.position;
   state_velocity_ = snapshot.velocity;
   state_effort_ = snapshot.effort;
-  if (identification_ == "gravity") {
+  if (gravity_identification_active()) {
     // Bind q, dq and measured effort to ONE independently sourced sample.
     // Invalid admission stops the task, but never suppresses the normal
     // gravity update (or overrides an explicit hardware stop).
+    identification_source_ns_ = snapshot.source_ns;
     identification_time_ = identification_ready(snapshot.source_ns) ?
       static_cast<double>(snapshot.source_ns) * 1e-9 : 0.0;
   }
@@ -743,6 +751,7 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
            hardware_interface::return_type::ERROR;
   }
 
+  const auto trace_token = gravity_identification_active() ? gravity_trace::active_goal() : 0;
   msg::JointCommand message;
   message.header.stamp = node_->now();
   message.mode = command_mode_.load();
@@ -841,6 +850,30 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
         managed_disable_sent_at_ = std::chrono::steady_clock::now();
       }
     }
+    // Mirror only frames actually published. A retained status snapshot
+    // acknowledges an earlier frame; it cannot prove receipt of this command.
+    if (trace_token) {
+      gravity_trace::Command c;
+      c.source_ns = identification_source_ns_;
+      c.mode = message.mode;
+      c.sequence = message.sequence;
+      c.q = message.position;
+      c.dq = message.velocity;
+      c.kp = message.kp;
+      c.kd = message.kd;
+      c.ff = message.effort;
+      MotorModeGate::Snapshot status;
+      if (motor_mode_gate_.fresh_snapshot(
+          status, MotorModeGate::Clock::now(), motor_control_status_timeout_))
+      {
+        c.boot_id = status.boot_id;
+        c.epoch = status.control_epoch;
+        c.accepted = status.last_command_sequence;
+        c.status_source_ns = status.source_stamp;
+        c.fault = status.fault_code;
+      }
+      gravity_trace::published(trace_token, c);
+    }
   }
   return hardware_interface::return_type::OK;
 }
@@ -921,7 +954,7 @@ bool MicroRosSystem::identification_ready(int64_t stamp)
 {
   if (motion_inhibited_.load() || disable_requested_.load() || switch_hold_requested_.load() ||
     safe_stop_requested_.load() || position_claimed_mask_.load() != 127 ||
-    velocity_claimed_mask_.load() != 127 || effort_claimed_mask_.load() != 63 ||
+    velocity_claimed_mask_.load() != 127 || effort_claimed_mask_.load() != (launch_pos_vel_ ? 0u : 63u) ||
     !required_joints_active_.load())
   {
     return false;
@@ -934,14 +967,19 @@ bool MicroRosSystem::identification_ready(int64_t stamp)
     };
   MotorModeGate::Snapshot drive;
   const auto & hw = status_.header.stamp;
-  return first_hold_ack_ && !pos_vel_drive_.load() && status_received_ && !status_.fault_code &&
+  return first_hold_ack_ && pos_vel_drive_.load() == launch_pos_vel_ &&
+         status_received_ && !status_.fault_code && status_.active_joint_mask == 127 &&
          now - status_received_at_ < std::chrono::milliseconds(250) &&
          status_.mode <= msg::HardwareStatus::MODE_TRACK && status_.last_command_sequence &&
          hw.nanosec < 1000000000U &&
          fresh(static_cast<int64_t>(hw.sec) * 1000000000LL + hw.nanosec) && fresh(stamp) &&
          drive_ready_locked() &&
          motor_mode_gate_.fresh_snapshot(drive, now, std::chrono::milliseconds(250)) &&
+         drive.protocol_version == 4 && drive.verified_joint_mask == 127 &&
          drive.enabled_joint_mask == 127 && drive.selected_joint_mask == 127 &&
+         (!launch_pos_vel_ || (drive.pos_vel_supported_mask == 127 &&
+         drive.mode == msg::JointCommandV2::MODE_TRACK && status_.mode == msg::HardwareStatus::MODE_TRACK &&
+         !drive.reject_code)) &&
          drive.mode <= msg::HardwareStatus::MODE_TRACK && drive.last_command_sequence &&
          fresh(static_cast<int64_t>(drive.source_stamp));
 }
@@ -963,6 +1001,15 @@ bool MicroRosSystem::drive_ready_locked(const char * inhibit_stage)
       drive_lease_id_, drive_boot_id_, drive_epoch_, now, motor_control_status_timeout_) :
     motor_mode_gate_.mit_rejection(required_joint_mask_, require_motor_control_status_, now,
       motor_control_status_timeout_, managed_drive_, drive_boot_id_, drive_epoch_);
+  if (!reason && gravity_identification_active() && launch_pos_vel_) {
+    MotorModeGate::Snapshot drive;
+    if (!pos_vel_drive_ || !motor_mode_gate_.fresh_snapshot(drive, now, motor_control_status_timeout_) ||
+      drive.protocol_version != 4 || drive.pos_vel_supported_mask != 127 || drive.verified_joint_mask != 127 ||
+      drive.reject_code)
+    {
+      reason = "gravity POS_VEL requires verified seven-axis protocol 4 without rejected commands";
+    }
+  }
   // MIT has no firmware lease to revoke on a missing first frame. Enforce
   // the deadline on both write and feedback, even if the helper has exited.
   if (!reason && managed_drive_ && !pos_vel_drive_ && active_.load() &&
@@ -1037,8 +1084,25 @@ bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & tar
   message.mode = msg::JointCommandV2::MODE_TRACK;
   message.active_joint_mask = configured_joint_mask_;
   message.position = encoded.position; message.velocity_limit = encoded.velocity_limit;
+  const auto trace_token = gravity_identification_active() ? gravity_trace::active_goal() : 0;
   ControlTiming::publish(control_timing_.get(), message.sequence,
     [&] { pos_vel_publisher_->publish(message); });
+  if (trace_token) {
+    gravity_trace::Command c;
+    c.source_ns = identification_source_ns_;
+    c.mode = message.mode;
+    c.sequence = message.sequence;
+    c.q = message.position;
+    c.velocity_limit = message.velocity_limit;
+    c.boot_id = message.boot_id;
+    c.epoch = message.control_epoch;
+    c.source_id = message.source_id;
+    c.lease_id = message.lease_id;
+    c.accepted = status.last_command_sequence;
+    c.status_source_ns = status.source_stamp;
+    c.fault = status.fault_code;
+    gravity_trace::published(trace_token, c);
+  }
   publish_timing_.record(MotorModeGate::Clock::now(), message.sequence);
   if (!first_hold_sequence_) {
     first_hold_sequence_ = message.sequence;
@@ -1253,6 +1317,7 @@ void MicroRosSystem::report_trajectory_drive(
   json << std::boolalpha << std::setprecision(17)
     << "{\"schema_version\":1,\"managed\":" << report.managed
     << ",\"identification\":\"" << identification_ << "\""
+    << ",\"gravity_profiles_version\":1"
     << ",\"resident_switch\":" << report.managed
     << ",\"launch_drive_mode\":\"" << (report.launch_pos_vel ? "POS_VEL" : "MIT") << "\""
     << ",\"prepared\":" << report.prepared

@@ -75,6 +75,7 @@ class Peer:
         self.drop_commands = False
         # Optional measurement faults for isolated endpoint-tolerance tests.
         self.feedback_position_override = None
+        self.feedback_positions = {}
         self.feedback_velocity_override = None
         self.status_pub = self.node.create_publisher(
             MotorControlStatus, ROOT + '/motor_control_status', qos_profile_sensor_data)
@@ -172,6 +173,8 @@ class Peer:
         joints.velocity = [float((self.model.position[i] - old[i]) / self.feedback_period) for i in self.feedback_indices]
         if self.feedback_position_override is not None:
             joints.position[0] = self.feedback_position_override
+        for i, value in self.feedback_positions.items():
+            joints.position[i] = value
         if self.feedback_velocity_override is not None:
             joints.velocity[0] = self.feedback_velocity_override
         joints.effort = self.feedback_effort()

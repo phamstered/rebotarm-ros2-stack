@@ -22,7 +22,7 @@ The [headless Runtime](docs/runtime.md) runs perception, task admission, motion 
 
 ## 重力与摩擦力辨识
 
-[自动重力辨识](docs/gravity-identification.md) 可选择 **重力辨识 · MIT**，由专用 JTC 换姿，`gravity_identification_controller` 负责六轴重力前馈、静置采样和拟合。该模式需要夹爪。先支撑并确认短暂关闭输出，重建模式后保持当前位置，再单独确认 12 个姿态。旧版 `/StartGravityID` 只供独占总线的独立环境使用。
+[自动重力辨识](docs/gravity-identification.md) 支持 **重力辨识 · MIT** 与 **重力辨识 · POS_VEL**。两者都由专用 JTC 换姿、保持夹爪，并用同帧实测角和力矩拟合。MIT 小行程可单独放宽 J1、J3 采样容差。POS_VEL 只发送位置和速度上限。先支撑并确认短暂关闭输出，重建模式后保持当前位置，再单独确认 12 个姿态。旧版 `/StartGravityID` 只供独占总线的独立环境使用。
 
 **摩擦辨识 · MIT** 和普通 MIT 轨迹模式均可使用受管 MIT 轨迹控制器执行单轴往返，默认两档速度，小行程可选[三档对照](docs/identification-compensation.md#三档小行程)。小行程优先对称，靠近限位时按实测位置预览单侧或偏置路线，支持从配套模型的 HOME 开始。重力任务的力矩值默认 10 N·m，可设置至 28 N·m，输出仍受逐轴配置和 MIT 前馈上限约束。两种辨识默认使用常规行程，也可预览并单独确认 URDF 中间 90% 与各自软限位的交集。桌面端可独立复算两类数据。参见[自动往返、参数应用与恢复](docs/identification-compensation.md)。摩擦补偿默认关闭，若要使用自动往返，需先更新控制栈，再在其 overlay 下重新编译 Debug Desk Bridge。
 

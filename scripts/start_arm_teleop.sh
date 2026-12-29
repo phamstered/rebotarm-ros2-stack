@@ -46,7 +46,7 @@ usage() {
     echo "  --position-controller=teleop|trajectory|teaching|none  Select the position controller (default: teleop)."
     echo "  --profile=trajectory_mit|trajectory_pos_vel  Fixed JTC + gravity / JTC without effort profile."
     echo "  --trajectory-drive=legacy|MIT|POS_VEL  Explicit managed trajectory drive (default: legacy)."
-    echo "  --identification=gravity|friction  Cold MIT preset. Gravity requires --gripper=true."
+    echo "  --identification=gravity|gravity_pos_vel|friction  Cold preset. Gravity requires --gripper=true."
     echo "  --control-rate-hz=100|200|250   Managed trajectory manager Hz. Default 100."
     echo "  --pos-vel-speed=N  Positive motor-side speed cap in rad/s (default: 0.2)."
     echo "  --support-confirmed=true  On-site support confirmed; managed drive requires prior verified DISABLE and --clean=false."
@@ -206,6 +206,11 @@ fi
 
 case "$IDENTIFICATION" in
     none) ;;
+    gravity_pos_vel)
+        if [[ "$TRAJECTORY_PROFILE" != trajectory_pos_vel || "$ENABLE_GRIPPER" != true ]]; then
+            echo "ERROR: gravity_pos_vel identification requires --profile=trajectory_pos_vel and --gripper=true." >&2
+            exit 2
+        fi ;;
     gravity|friction)
         if [[ "$TRAJECTORY_PROFILE" != trajectory_mit ||
               ( "$IDENTIFICATION" == gravity && "$ENABLE_GRIPPER" != true ) ]]; then
@@ -311,9 +316,11 @@ elif [[ "$ENABLE_JOINT4_CALIBRATION" == "true" ]]; then
     SELECTED_EFFORT_CONTROLLER="joint4_calibration_controller"
 fi
 
-if [[ "$IDENTIFICATION" == gravity ]]; then
+if [[ "$IDENTIFICATION" == gravity || "$IDENTIFICATION" == gravity_pos_vel ]]; then
     GRIPPER_CONTROLLER=gravity_id_gripper_controller
-    SELECTED_EFFORT_CONTROLLER=gravity_identification_controller
+    if [[ "$IDENTIFICATION" == gravity ]]; then
+        SELECTED_EFFORT_CONTROLLER=gravity_identification_controller
+    fi
 fi
 
 if [[ ! "$DOMAIN_ID" =~ ^[0-9]+$ ]]; then
@@ -896,7 +903,7 @@ if [[ "$ENABLE_GRIPPER" == "true" && "$GRIPPER_CONTROLLER" != "none" ]]; then
     ACTIVE_COMMAND_CONTROLLERS+=("$GRIPPER_CONTROLLER")
 fi
 selected_controllers_ready() {
-    if [[ "$IDENTIFICATION" == gravity ]]; then
+    if [[ "$IDENTIFICATION" == gravity || "$IDENTIFICATION" == gravity_pos_vel ]]; then
         local name
         for name in joint_state_broadcaster gravity_id_arm_controller gravity_id_gripper_controller gravity_identification_controller; do
             controller_has_state "$name" active "$controller_list" || return 1
@@ -990,6 +997,12 @@ for joint_index in {1..6}; do
     fi
     if [[ "$POSITION_CONTROLLER" != "none" && "$POSITION_CONTROLLER" != "teaching" ]] && \
         ! grep -Eq "joint${joint_index}/position \[available\] \[claimed\]" <<<"$hardware_interfaces"; then
+        interfaces_valid="false"
+    fi
+    if [[ "$IDENTIFICATION" == gravity_pos_vel ]] && {
+        ! grep -Eq "joint${joint_index}/velocity \[available\] \[claimed\]" <<<"$hardware_interfaces" ||
+        grep -Eq "/effort \[available\] \[claimed\]" <<<"$hardware_interfaces"
+    }; then
         interfaces_valid="false"
     fi
     if [[ -n "$SELECTED_EFFORT_CONTROLLER" ]] && \

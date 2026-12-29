@@ -3,13 +3,11 @@
 
 #include <charconv>
 #include <optional>
+#include "microros_stm32h723_bridge/gravity_profiles.hpp"
 #include "microros_stm32h723_bridge/gravity_identification_path.hpp"
 
 namespace microros_stm32h723_bridge::gravity_identification
 {
-// Separate wire values make accidental routing to a legacy V1 action fail closed.
-constexpr uint8_t kManaged = 4;
-constexpr uint8_t kManagedWide = 5;
 constexpr double kStartTolerance = 0.003;
 // The managed preset runs without move_group. Keep this reference in sync
 // with arm/home in rebotarm.srdf and the desktop preview. It is never a goal.
@@ -83,7 +81,9 @@ inline std::optional<ArmValues> confirmed_start(const std::string & text)
 }
 
 template<class Goal>
-bool valid_managed_goal(const Goal & goal, const std::string & wide_preview)
+bool valid_managed_goal(
+  const Goal & goal, const std::string & wide_preview, bool pos_vel = false,
+  double tolerance = .03, double motor_speed = 0.0)
 {
   if (goal.pose_set_id.size() != 2 || !confirmed_start(goal.pose_set_id[1]) ||
     !goal.joint_mask || (goal.joint_mask & ~DEFAULT_JOINT_MASK) || !goal.lock_gripper ||
@@ -91,8 +91,18 @@ bool valid_managed_goal(const Goal & goal, const std::string & wide_preview)
   {
     return false;
   }
-  if (goal.mode == kManaged ? goal.pose_set_id[0] != "STANDARD_12_V1" :
-    (goal.mode != kManagedWide || wide_preview.empty() || goal.pose_set_id[0] != wide_preview))
+  // A direct Action client must satisfy the same speed bound as the Bridge.
+  if (pos_vel && (!std::isfinite(motor_speed) || motor_speed < 0.001 ||
+    goal.max_velocity_rad_s > static_cast<float>(motor_speed))) {return false;}
+  if (pos_vel_profile(goal.mode) != pos_vel ||
+    (goal.mode != kManaged && goal.mode != kManagedMeasured && goal.mode != kManagedPosVel &&
+    !wide_profile(goal.mode)) || (goal.mode == kManagedMeasured && tolerance != .03))
+  {
+    return false;
+  }
+  if (wide_profile(goal.mode) ?
+    (wide_preview.empty() || goal.pose_set_id[0] != wide_preview) :
+    goal.pose_set_id[0] != standard_tag(goal.mode))
   {
     return false;
   }
@@ -124,6 +134,30 @@ struct PoseError
 {
   ArmValues measured, target;
   double tolerance;
+  bool measured_j13{false};
+
+  double limit(std::size_t joint) const
+  {
+    return measured_j13 && (joint == 0 || joint == 2) ? kMeasuredTolerance : tolerance;
+  }
+
+  bool within() const
+  {
+    for (std::size_t j = 0; j < kArmDof; ++j) {
+      if (!(std::abs(measured[j] - target[j]) <= limit(j))) {return false;}
+    }
+    return true;
+  }
+
+  uint8_t review_mask() const
+  {
+    if (!measured_j13) {return 0;}
+    uint8_t mask = 0;
+    for (std::size_t j : {0u, 2u}) {
+      if (std::abs(measured[j] - target[j]) > tolerance) {mask |= 1u << j;}
+    }
+    return mask;
+  }
 
   double maximum() const
   {
@@ -140,15 +174,30 @@ struct PoseError
   {
     std::string detail = "第 " + std::to_string(pose + 1) + " 姿，采样容差 " +
       std::to_string(tolerance) + " rad";
+    if (measured_j13) {detail += "（J1、J3 为 0.055 rad）";}
     for (std::size_t j = 0; j < kArmDof; ++j) {
       const auto delta = std::abs(measured[j] - target[j]);
-      if (delta <= tolerance) {continue;}
+      if (delta <= limit(j)) {continue;}
       detail += "\nJ" + std::to_string(j + 1) + " 目标 " + std::to_string(target[j]) +
         "，实测 " + std::to_string(measured[j]) + "，偏差 " + std::to_string(delta) + " rad";
     }
     return detail;
   }
 };
+
+inline std::string review_note(std::size_t pose, uint8_t mask)
+{
+  if (!mask) {return {};}
+  return "第 " + std::to_string(pose + 1) + " 姿 " +
+         (mask == 5 ? "J1、J3" : (mask == 1 ? "J1" : "J3")) + " 超过 0.030 rad，待复核";
+}
+
+inline bool ready_for_next(
+  const PoseError & previous, const ArmValues & reference, const ArmValues & velocity,
+  double speed, double drift)
+{
+  return previous.within() && stationary(previous.measured, reference, velocity, speed, drift);
+}
 
 // Source time, never executor ticks, earns settling and capture credit.
 struct Capture
@@ -164,7 +213,8 @@ struct Capture
   bool at_pose(const PoseError & error, std::size_t pose, bool timed_out)
   {
     const auto maximum = error.maximum();
-    if (maximum > error.tolerance) {
+    const bool inside_tolerance = error.within();
+    if (!inside_tolerance) {
       if (first || maximum > 0.1) {
         const std::string reason = first ? "采样中偏离目标" : "换姿后位置偏差超过 0.1 rad";
         throw std::runtime_error(reason + "。" + error.detail(pose));
@@ -176,7 +226,7 @@ struct Capture
     if (timed_out && waiting) {
       throw std::runtime_error("换姿后等待到位超时（5 秒）。" + waiting->detail(pose));
     }
-    if (maximum <= error.tolerance) {waiting.reset();}
+    if (inside_tolerance) {waiting.reset();}
     return !waiting;
   }
 

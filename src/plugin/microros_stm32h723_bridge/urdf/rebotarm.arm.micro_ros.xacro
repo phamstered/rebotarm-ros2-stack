@@ -41,6 +41,13 @@
       </sensor>
     </xacro:if>
 
+    <xacro:if value="${'$(arg identification)' == 'gravity_pos_vel'}">
+      <sensor name="gravity_id">
+        <state_interface name="pos_vel_velocity_limit"/>
+        <state_interface name="pos_vel_source_time"/>
+      </sensor>
+    </xacro:if>
+
     <joint name="joint1">
       <command_interface name="position">
         <param name="min">-2.8</param>

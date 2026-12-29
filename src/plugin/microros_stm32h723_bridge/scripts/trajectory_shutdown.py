@@ -36,6 +36,30 @@ GRAVITY_ID_CONTROLLERS = {
 }
 
 
+POS_VEL_GRAVITY_CONTROLLERS = {
+    **GRAVITY_ID_CONTROLLERS,
+    'gravity_identification_controller': PACKAGE + '/PosVelGravityIdentificationController',
+}
+
+
+def check_pos_vel_gravity(controllers, *, active):
+    """Used before acquiring a lease, after group activation and before homing."""
+    expected = POS_VEL_GRAVITY_CONTROLLERS
+    claims = {
+        'gravity_id_arm_controller': {f'joint{j}/{field}' for j in range(1, 7)
+                                      for field in ('position', 'velocity')},
+        'gravity_id_gripper_controller': {'gripper_finger_left_joint/position',
+                                          'gripper_finger_left_joint/velocity'},
+    }
+    if len(controllers) != len(expected) or {c.name for c in controllers} != set(expected):
+        raise RuntimeError('unexpected POS_VEL gravity controller group')
+    for c in controllers:
+        required = claims.get(c.name, set()) if active else set()
+        if (c.type != expected[c.name] or c.state != ('active' if active else 'inactive') or
+                len(c.claimed_interfaces) != len(required) or set(c.claimed_interfaces) != required):
+            raise RuntimeError(f'invalid POS_VEL gravity controller type, state or claims: {c.name}')
+
+
 def manager_identity(pid, proc=Path('/proc')):
     """Bind a PID to an installed manager and its profile launch, including start times."""
     manager = proc / str(pid)
@@ -208,20 +232,27 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
     if drive == 'MIT':
         allowed_active.add('gravity_compensation_controller')
     preset = runtime.get('identification', 'none')
-    if preset not in ('none', 'gravity', 'friction') or (preset != 'none' and drive != 'MIT'):
+    pos_vel_gravity = preset == 'gravity_pos_vel'
+    if preset != 'none' and not (
+            (preset in ('gravity', 'friction') and drive == 'MIT') or
+            (pos_vel_gravity and drive == 'POS_VEL' and runtime.get('launch_drive_mode') == drive and
+             runtime.get('gravity_profiles_version') == 1 and runtime.get('prepared') is False)):
         raise RuntimeError('invalid identification drive')
     expected = CONTROLLERS
     retired_gravity_sequence = 0
-    if preset == 'gravity':
+    if preset == 'gravity' or pos_vel_gravity:
         if runtime['joint_mask'] != 127:
             raise RuntimeError('gravity identification requires all seven axes')
-        expected = GRAVITY_ID_CONTROLLERS
+        expected = POS_VEL_GRAVITY_CONTROLLERS if pos_vel_gravity else GRAVITY_ID_CONTROLLERS
         allowed_active = set(expected)
         if firmware != identity and not unbound:
             seq = runtime.get('last_publish_seq')
             if (not reset_cleanup or runtime.get('resident_switch') is not True or
-                    runtime.get('first_mit_ack') is not True or runtime.get('first_pos_vel_ack') is not False or
-                    runtime.get('lease_id') != 0 or type(seq) is not int or not 0 < seq < 2**32):
+                    runtime.get('first_mit_ack') is not (not pos_vel_gravity) or
+                    runtime.get('first_pos_vel_ack') is not pos_vel_gravity or
+                    type(runtime.get('lease_id')) is not int or
+                    (not 0 < runtime['lease_id'] < 2**32 if pos_vel_gravity else runtime['lease_id'] != 0) or
+                    type(seq) is not int or not 0 < seq < 2**32):
                 raise RuntimeError('cannot verify retired gravity group; preserve manager')
             retired_gravity_sequence = seq
     states = {}
@@ -233,6 +264,8 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
                 (entry.state == 'active' and (name not in allowed_active or not runtime['active']))):
             raise RuntimeError(f'unexpected controller {name} type={entry.type} state={entry.state}')
         states[name] = entry.state
+    if pos_vel_gravity and 'active' in states.values():
+        check_pos_vel_gravity(controllers, active=True)
     if retired_gravity_sequence and 'active' in states.values() and (
             set(states) != set(expected) or set(states.values()) != {'active'}):
         raise RuntimeError('only the entire active gravity group may release after reset')
