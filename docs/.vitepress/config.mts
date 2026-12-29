@@ -31,6 +31,7 @@ export default defineConfig({
           { text: 'Robot Runtime', link: '/runtime' },
           { text: '构建与运行', link: '/build-run' },
           { text: '控制栈与后端', link: '/controllers' },
+          { text: '工作台与规划碰撞检查', link: '/worktable' },
           { text: '轨迹模式切换状态机', link: '/trajectory-session' },
           { text: 'Motor Control V2 / POS_VEL', link: '/motor-control-v2' },
           { text: 'VLA 集成 (scheme B)', link: '/vla-integration' },

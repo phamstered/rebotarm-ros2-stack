@@ -1,0 +1,23 @@
+# Keep the Humble planning pipeline and its planner_configs defaults.
+# A colliding start must fail. Do not perturb it and prepend an unchecked motion.
+planning_plugin: ompl_interface/OMPLPlanner
+start_state_max_bounds_error: 0.1
+# Limit path deviations during time parameterization and retain denser
+# waypoints for the planning pipeline's final validity check.
+path_tolerance: 0.002
+resample_dt: 0.02
+request_adapters: >-
+    default_planner_request_adapters/AddTimeOptimalParameterization
+    default_planner_request_adapters/ResolveConstraintFrames
+    default_planner_request_adapters/FixWorkspaceBounds
+    default_planner_request_adapters/FixStartStateBounds
+    default_planner_request_adapters/FixStartStatePathConstraints
+
+# Check intermediate states more densely near the table. OMPL still uses
+# discrete collision checks. This is a fraction of the state space extent.
+arm:
+  longest_valid_segment_fraction: 0.0005
+arm_with_gripper:
+  longest_valid_segment_fraction: 0.0005
+gripper:
+  longest_valid_segment_fraction: 0.005

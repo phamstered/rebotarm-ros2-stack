@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "microros_stm32h723_bridge/gravity_identification_fit.hpp"
+#include "microros_stm32h723_bridge/gravity_table.hpp"
 #include "microros_stm32h723_bridge/identification_range.hpp"
 #include "microros_stm32h723_bridge/mit_effort_limits.hpp"
 
@@ -17,6 +18,17 @@ namespace microros_stm32h723_bridge
 {
 namespace gravity_identification
 {
+
+constexpr ArmValues kCenters{0., -0.70, -0.80, 0., 0., 0.};
+constexpr ArmValues kAmplitudes{0.45, 0.40, 0.45, 0.30, 0.25, 0.35};
+
+inline bool matches_table_preset(
+  const ArmValues & centers, const ArmValues & amplitudes, bool wide)
+{
+  // The wide path is derived entirely from validated URDF endpoints.
+  // For the standard path the desktop confirms the stock V2 poses.
+  return wide || (centers == kCenters && amplitudes == kAmplitudes);
+}
 
 using ArmRanges = std::array<identification::Range, kArmDof>;
 constexpr ArmRanges kSoftLimits{{
@@ -60,6 +72,24 @@ inline bool matches_preview(
          ids[0] == "URDF_90" && ids[1] == expected;
 }
 
+// Old standalone servers ignore arbitrary named sets in mode 0. A distinct
+// wire mode prevents dispatch to one of them. Preserve the original inner
+// mode, effort bounds and range token, without accepting client pose lists.
+constexpr uint8_t kTableStandalone = 9;
+
+inline int standalone_mode(
+  uint8_t mode, const std::vector<std::string> & ids, const std::string & expected,
+  float max_effort_nm)
+{
+  if (mode != kTableStandalone || ids.size() < 2 || ids[0] != table::kTag) {return -1;}
+  const int inner = ids[1] == "0" ? MODE_FULL_ARM_GRAVITY :
+    (ids[1] == "2" ? MODE_URDF_90 : (ids[1] == "3" ? MODE_EXTENDED_EFFORT : -1));
+  if (inner < 0 || (inner == MODE_FULL_ARM_GRAVITY &&
+    (ids.size() != 2 || max_effort_nm > 10.0F))) {return -1;}
+  const std::vector<std::string> preview_ids(ids.begin() + 2, ids.end());
+  return matches_preview(inner, preview_ids, expected, max_effort_nm) ? inner : -1;
+}
+
 // The V1 wire encodes float32. Round inward when a boundary is between floats.
 inline double inward(double value, float toward)
 {
@@ -95,8 +125,8 @@ inline std::vector<ArmValues> gravity_poses(
   constexpr std::array<ArmValues, 12> signs{{
     {+1, +1, +1, +1, +1, +1},
     {-1, +1, +1, -1, +1, -1},
-    {+1, -1, +1, +1, -1, +1},
-    {-1, -1, +1, -1, -1, -1},
+    {+1, -1, +0, +1, -1, +1},
+    {-1, -1, +0, -1, -1, -1},
     {+1, +1, -1, +1, +1, -1},
     {-1, +1, -1, -1, +1, +1},
     {+1, -1, -1, +1, -1, -1},
@@ -106,17 +136,24 @@ inline std::vector<ArmValues> gravity_poses(
     {+0, +1, +0, +1, -1, +0},
     {+0, -1, +0, -1, +1, +0},
   }};
-  std::vector<ArmValues> poses(signs.size());
-  for (std::size_t i = 0; i < signs.size(); ++i) {
+  // V2 keeps the elbow away from the table through poses 3 and 4.
+  // The wide route also avoids folding the wrist into the upper arm on
+  // entry and keeps shoulder torque below the default 10 Nm on poses 5/6.
+  auto pattern = signs;
+  if (wide) {
+    pattern[0][2] = 0;
+    pattern[2] = {+1, 0, -1, -1, -1, +1};
+    pattern[4][1] = pattern[5][1] = -1;
+  }
+  std::vector<ArmValues> poses(pattern.size());
+  for (std::size_t i = 0; i < pattern.size(); ++i) {
     for (std::size_t j = 0; j < kArmDof; ++j) {
+      const double sign = pattern[i][j];
       if (!wide) {
-        poses[i][j] = std::clamp(centers[j] + signs[i][j] * amplitudes[j],
+        poses[i][j] = std::clamp(centers[j] + sign * amplitudes[j],
           kSoftLimits[j].lower, kSoftLimits[j].upper);
         continue;
       }
-      // The nominal shoulder sign at the larger amplitude would require
-      // 12.33 Nm on the supplied model, above the default 10 Nm task limit.
-      const double sign = (j == 1 && (i == 4 || i == 5)) ? -1.0 : signs[i][j];
       const auto & range = (*wide)[j];
       const double low = inward(range.lower, INFINITY);
       const double high = inward(range.upper, -INFINITY);
@@ -152,12 +189,12 @@ inline double smooth_rate(double t) {return 6.0 * t * (1.0 - t);}
 template<typename Evaluate>
 inline void preflight_segment(
   const ArmValues & start, const ArmValues & target, const ArmRanges * ranges,
-  Evaluate evaluate)
+  Evaluate evaluate, std::size_t destination = 0)
 {
   if (ranges && (!inside(start, *ranges) || !inside(target, *ranges))) {
     throw std::invalid_argument("wide sweep starts or ends outside the confirmed limits");
   }
-  const double count = std::ceil(largest_delta(start, target) / 0.005);
+  const double count = std::ceil(largest_delta(start, target) / table::kGridRad);
   if (!std::isfinite(count) || count >= std::numeric_limits<int>::max()) {
     throw std::invalid_argument("invalid gravity approach distance");
   }
@@ -167,6 +204,7 @@ inline void preflight_segment(
     for (std::size_t j = 0; j < kArmDof; ++j) {
       q[j] = i == steps ? target[j] : start[j] + (target[j] - start[j]) * i / steps;
     }
+    table::require_clearance(q, table::kPlanMm, destination);
     evaluate(q);
   }
 }

@@ -40,6 +40,7 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(yaml-cpp REQUIRED)
+find_package(urdf REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
 
@@ -96,6 +97,7 @@ pluginlib_export_plugin_description_file(hardware_interface microros_stm32h723_b
 set(GRAVITY_CONTROLLER_LIBRARY ${PROJECT_NAME}_gravity_controller)
 add_library(${GRAVITY_CONTROLLER_LIBRARY} SHARED
   src/gravity_compensation.cpp
+  src/gravity_table.cpp
   src/gravity_compensation_controller.cpp
   src/gravity_identification_controller.cpp
   src/joint4_calibration_controller.cpp
@@ -106,6 +108,7 @@ target_include_directories(${GRAVITY_CONTROLLER_LIBRARY} PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 ament_target_dependencies(${GRAVITY_CONTROLLER_LIBRARY}
+  urdf
   action_msgs
   control_msgs
   trajectory_msgs
@@ -128,12 +131,14 @@ set(GRAVITY_IDENTIFICATION_NODE gravity_identification_node)
 add_executable(${GRAVITY_IDENTIFICATION_NODE}
   src/gravity_identification_node.cpp
   src/gravity_compensation.cpp
+  src/gravity_table.cpp
 )
 target_include_directories(${GRAVITY_IDENTIFICATION_NODE} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
 )
 ament_target_dependencies(${GRAVITY_IDENTIFICATION_NODE}
+  urdf
   ament_index_cpp
   controller_manager_msgs
   rcl_interfaces
@@ -142,7 +147,7 @@ ament_target_dependencies(${GRAVITY_IDENTIFICATION_NODE}
   sensor_msgs
   std_msgs
 )
-target_link_libraries(${GRAVITY_IDENTIFICATION_NODE} pinocchio::pinocchio)
+target_link_libraries(${GRAVITY_IDENTIFICATION_NODE} pinocchio::pinocchio ${TRACE_LIBRARY})
 target_link_libraries(${GRAVITY_IDENTIFICATION_NODE} "${cpp_typesupport_target}")
 
 
@@ -282,6 +287,21 @@ if(BUILD_TESTING)
   ament_add_gtest(test_gravity_trace test/test_gravity_trace.cpp)
   target_include_directories(test_gravity_trace PRIVATE include)
   target_link_libraries(test_gravity_trace ${TRACE_LIBRARY})
+  ament_add_pytest_test(test_gravity_geometry test/test_gravity_geometry.py)
+  ament_add_gtest(test_gravity_table test/test_gravity_table.cpp src/gravity_table.cpp)
+  target_include_directories(test_gravity_table PRIVATE include)
+  target_compile_definitions(test_gravity_table PRIVATE
+    GAZEBO_SHARE="${CMAKE_CURRENT_SOURCE_DIR}/../../rebotarm_gazebo")
+  ament_target_dependencies(test_gravity_table urdf)
+  target_link_libraries(test_gravity_table ${TRACE_LIBRARY})
+  add_test(NAME managed_gravity_table
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_table.py)
+  add_test(NAME managed_gravity_pos_vel_table
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_table.py --preset gravity_pos_vel)
+  add_test(NAME managed_gravity_capture_table
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_table.py)
+  add_test(NAME managed_gravity_pos_vel_capture_table
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_table.py --preset gravity_pos_vel)
   add_test(NAME managed_gravity_trace
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_trace.py)
   add_test(NAME managed_gravity_measured_window
@@ -308,8 +328,14 @@ if(BUILD_TESTING)
     managed_gravity_reset_lifecycle managed_gravity_return_lifecycle managed_gravity_trace
     managed_gravity_pos_vel_return managed_gravity_pos_vel_reset
     managed_gravity_measured_window managed_gravity_pos_vel_window
+    managed_gravity_table managed_gravity_pos_vel_table
+    managed_gravity_capture_table managed_gravity_pos_vel_capture_table
     PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE
     ENVIRONMENT "ROS_DOMAIN_ID=203;ROS_LOCALHOST_ONLY=1;FASTRTPS_DEFAULT_PROFILES_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../../joint_state_relay/config/fastdds_udp.xml")
+  set_property(TEST managed_gravity_table managed_gravity_pos_vel_table
+    APPEND PROPERTY ENVIRONMENT "TEST_GRAVITY_PHASE=3")
+  set_property(TEST managed_gravity_capture_table managed_gravity_pos_vel_capture_table
+    APPEND PROPERTY ENVIRONMENT "TEST_GRAVITY_PHASE=5")
   ament_add_gtest(test_gravity_identification_fit test/test_gravity_identification_fit.cpp)
   target_include_directories(test_gravity_identification_fit PRIVATE include)
 endif()

@@ -1,5 +1,6 @@
 #include "microros_stm32h723_bridge/micro_ros_system.hpp"
 #include "microros_stm32h723_bridge/gravity_trace.hpp"
+#include "microros_stm32h723_bridge/gravity_table.hpp"
 #include "microros_stm32h723_bridge/mit_effort_limits.hpp"
 
 #include <algorithm>
@@ -538,6 +539,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
     safe_stop_requested_.store(false);
     switch_hold_requested_.store(false);
     switch_hold_started_ = false;
+    gravity_table_hold_.store(false);
     motion_inhibited_.store(false);
     session_fault_.store(false);
     disable_sequence_ = 0;
@@ -674,7 +676,7 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     return hardware_interface::return_type::OK;
   }
   auto targets = command_position_;
-  if (switch_hold_requested_.load() && !explicit_disable) {
+  auto freeze_measured = [&]() {
     if (!switch_hold_started_) {
       // read() has copied the fresh robot state on this same control thread.
       // Freeze once: later JTC updates cannot resume the interrupted trajectory.
@@ -682,7 +684,7 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
         std::string error;
         if (!measured_hold_targets(state_position_, switch_hold_target_, error)) {
           inhibit_motion(error.c_str());
-          return hardware_interface::return_type::ERROR;
+          return false;
         }
       } else {
         switch_hold_target_ = state_position_;
@@ -690,6 +692,10 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
       switch_hold_started_ = true;
     }
     targets = switch_hold_target_;
+    return true;
+  };
+  if (switch_hold_requested_.load() && !explicit_disable && !freeze_measured()) {
+    return hardware_interface::return_type::ERROR;
   }
   if (!explicit_disable && (!all_finite(targets) || !all_finite(command_effort_))) {
     inhibit_motion("Non-finite position or effort command");
@@ -744,6 +750,31 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
       [this](const auto index) {return std::abs(command_effort_[index]) > 1e-9;})))
   {
     command_mode_.store(msg::JointCommand::MODE_TRACK);
+  }
+
+  // The action executor can lag one or more writes. In the two gravity
+  // presets only, freeze on this very write, including after JTC success
+  // and during an explicit return. Never intercept DISABLE or restart a
+  // frozen goal. Existing fresh-state and firmware admission still apply.
+  if (gravity_identification_active() && !switch_hold_started_.load() &&
+    command_mode_.load() != msg::JointCommand::MODE_DISABLE)
+  {
+    const auto clearance = [](const auto & positions) {
+        gravity_identification::ArmValues q;
+        std::copy_n(positions.begin(), q.size(), q.begin());
+        return gravity_identification::table::minimum(q);
+      };
+    const auto measured = clearance(state_position_);
+    const auto reference = clearance(targets);
+    const auto h = measured.mm < reference.mm ? measured : reference;
+    if (!(h.mm >= gravity_identification::table::kLiveMm)) {
+      gravity_table_hold_.store(true);
+      switch_hold_requested_.store(true);
+      safe_stop_requested_.store(false);
+      if (!freeze_measured()) {return hardware_interface::return_type::ERROR;}
+      command_mode_.store(msg::JointCommand::MODE_HOLD);
+      RCLCPP_ERROR(node_->get_logger(), "Gravity table hold: %s clearance %.3f mm", h.link, h.mm);
+    }
   }
 
   if (pos_vel_drive_ && command_mode_.load() != msg::JointCommand::MODE_DISABLE) {
@@ -1282,6 +1313,11 @@ void MicroRosSystem::request_safe_stop(
     response->message = "motion inhibited; RETURN cannot resume old commands; inspect firmware hold/protection status";
     return;
   }
+  if (gravity_table_hold_.load()) {
+    response->success = false;
+    response->message = "Gravity table hold latched. RETURN blocked. Verify support before DISABLE";
+    return;
+  }
   safe_stop_requested_.store(true);
   response->success = true;
   response->message = "safe return requested; monitor /stm32/status for DISABLE confirmation";
@@ -1317,7 +1353,8 @@ void MicroRosSystem::report_trajectory_drive(
   json << std::boolalpha << std::setprecision(17)
     << "{\"schema_version\":1,\"managed\":" << report.managed
     << ",\"identification\":\"" << identification_ << "\""
-    << ",\"gravity_profiles_version\":1"
+    << ",\"gravity_profiles_version\":1,\"gravity_table_version\":2"
+    << ",\"gravity_table_hold\":" << gravity_table_hold_.load()
     << ",\"resident_switch\":" << report.managed
     << ",\"launch_drive_mode\":\"" << (report.launch_pos_vel ? "POS_VEL" : "MIT") << "\""
     << ",\"prepared\":" << report.prepared

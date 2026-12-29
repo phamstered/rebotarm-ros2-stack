@@ -257,6 +257,8 @@ ros2 launch rebotarm_moveit_config real_move_group.launch.py enable_gripper:=tru
 
 `enable_gripper:=true` 会把 `gripper_trajectory_controller` 加入 MoveIt 控制器表，并从展开后的硬件 xacro 读取夹爪 scale、offset 和 0–0.05 m 限位。规划组是 `arm`、`gripper`、`arm_with_gripper`。`arm_with_gripper` 可以同时做 `link6` 位姿和夹爪关节目标；没有单独的七轴 IK。六轴规划上限为 2 rad/s、2 rad/s²，默认缩放 1.0；夹爪为 0.02 m/s、0.04 m/s²。这是规划上限，不改 MIT 增益、固件限幅或重力补偿。起点容差 0.01 rad。`demo.launch.py` 仍只用于 mock。
 
+规划副本已包含 [z=0 固定工作台](./worktable)。实机和仿真通过同一份工作台几何与 SRDF 检查活动连杆和两指。更新后按现场流程安全重启规划服务，核对运行中 `move_group` 的 URDF 与 SRDF。该保护仅覆盖经过规划的运动，自动辨识另见[桌面净空](./gravity-identification#桌面净空)。
+
 环境碰撞依据 Planning Scene 中的已知障碍物；上位机显示 RGBD 点云不等于点云已注册为碰撞环境。可在无硬件的隔离域运行真实规划/障碍物拒绝验证：
 
 ```bash

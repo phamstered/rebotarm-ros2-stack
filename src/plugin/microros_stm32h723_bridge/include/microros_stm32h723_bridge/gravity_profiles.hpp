@@ -26,6 +26,6 @@ constexpr bool wide_profile(uint32_t mode)
 
 constexpr const char * standard_tag(uint32_t mode)
 {
-  return mode == kManagedMeasured ? "STANDARD_12_J13_V1" : "STANDARD_12_V1";
+  return mode == kManagedMeasured ? "STANDARD_12_J13_V2" : "STANDARD_12_V2";
 }
 }  // namespace microros_stm32h723_bridge::gravity_identification

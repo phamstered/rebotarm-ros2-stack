@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import sys
 import types
+import xml.etree.ElementTree as ET
 import yaml
 import unittest
 from unittest.mock import patch
@@ -30,7 +31,7 @@ class RealMoveGroupTests(unittest.TestCase):
             "launch_ros": types.ModuleType("launch_ros"),
             "launch_ros.actions": types.SimpleNamespace(Node=Node),
             "moveit_configs_utils": types.SimpleNamespace(MoveItConfigsBuilder=Builder),
-            "xacro": types.SimpleNamespace(process_file=lambda *args, **kwargs: types.SimpleNamespace(toxml=lambda: '<robot name="real_robot"><ros2_control><hardware><param name="gripper_position_scale">-0.008612826752</param><param name="gripper_position_offset">0.004282757541</param></hardware><joint name="gripper_finger_left_joint"><command_interface name="position"><param name="min">0</param><param name="max">0.05</param></command_interface></joint></ros2_control></robot>' )),
+            "xacro": types.SimpleNamespace(process_file=lambda *args, **kwargs: types.SimpleNamespace(toxml=lambda: '<robot name="real_robot"><link name="base_link"/><ros2_control><hardware><param name="gripper_position_scale">-0.008612826752</param><param name="gripper_position_offset">0.004282757541</param></hardware><joint name="gripper_finger_left_joint"><command_interface name="position"><param name="min">0</param><param name="max">0.05</param></command_interface></joint></ros2_control></robot>' )),
         }
         with patch.dict(sys.modules, modules):
             spec = importlib.util.spec_from_file_location("real_launch", SOURCE)
@@ -43,6 +44,9 @@ class RealMoveGroupTests(unittest.TestCase):
         config = node["parameters"][0]
         self.assertTrue(config["robot_description"].startswith('<robot name="real_robot">'))
         self.assertIn('name="real_robot"', config["robot_description_semantic"])
+        robot = ET.fromstring(config["robot_description"])
+        self.assert_table(robot)
+        self.assertEqual(len(robot.findall("ros2_control")), 1)
         self.assertFalse(config["moveit_manage_controllers"])
         self.assertFalse(config["use_sim_time"])
         self.assertNotIn("name", node)  # Do not globally rename MoveIt helper nodes.
@@ -87,6 +91,38 @@ class RealMoveGroupTests(unittest.TestCase):
             self.assertTrue(value["has_acceleration_limits"])
             self.assertEqual(value["max_velocity"], 2.0)
             self.assertEqual(value["max_acceleration"], 2.0)
+
+    def assert_table(self, robot):
+        self.assertEqual(len(robot.findall("link[@name='worktable']")), 1)
+        table = robot.find("link[@name='worktable']")
+        self.assertIsNone(table.find("inertial"))
+        joint = robot.find("joint[@name='worktable_fixed']")
+        self.assertEqual(joint.get("type"), "fixed")
+        self.assertEqual(joint.find("parent").get("link"), "base_link")
+        self.assertEqual(joint.find("child").get("link"), "worktable")
+        self.assertEqual(joint.find("origin").get("rpy"), "0 0 0")
+        self.assertEqual(joint.find("origin").get("xyz"), "0 0 0")
+        collision = table.find("collision")
+        self.assertEqual(collision.find("origin").get("rpy"), "0 0 0")
+        x, y, z = map(float, collision.find("origin").get("xyz").split())
+        dx, dy, dz = map(float, collision.find("geometry/box").get("size").split())
+        self.assertEqual((x, y, z + dz / 2), (0, 0, 0))
+        self.assertGreaterEqual(min(dx / 2, dy / 2, dz), 1.2)
+
+    def test_same_planning_table_and_only_fixed_base_exempt(self):
+        config = SOURCE.parents[1] / "config"
+        self.assert_table(ET.parse(config / "worktable.urdf"))
+        urdf = ET.parse(config / "rebotarm_moveit.urdf.xacro")
+        includes = [x.get("filename") for x in urdf.findall("{http://www.ros.org/wiki/xacro}include")]
+        self.assertEqual(includes.count("$(find rebotarm_moveit_config)/config/worktable.urdf"), 1)
+        srdf = ET.parse(config / "rebotarm.srdf")
+        pairs = [{x.get("link1"), x.get("link2")} for x in srdf.findall("disable_collisions")]
+        self.assertEqual([pair for pair in pairs if "worktable" in pair], [{"base_link", "worktable"}])
+        self.assertIsNone(srdf.find(".//joint[@name='worktable_fixed']"))
+        ompl = yaml.safe_load((config / "ompl_planning.yaml").read_text())
+        self.assertNotIn("FixStartStateCollision", ompl["request_adapters"])
+        for group in ("arm", "arm_with_gripper"):
+            self.assertTrue(0 < ompl[group]["longest_valid_segment_fraction"] <= .0005)
 
     def test_real_description_and_bounded_execution_contract(self):
         self.check_config(False)

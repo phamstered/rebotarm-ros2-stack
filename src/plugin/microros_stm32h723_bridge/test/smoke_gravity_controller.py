@@ -61,11 +61,11 @@ def goal(peer, mask=30):
     start = ','.join(str(round(float(p) * 1e6)) for p in peer.model.position[:6])
     wide = getattr(peer, 'wide', False)
     route = ('-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,'
-             '-1000000:1000000,-1500000:1500000') if wide else 'STANDARD_12_V1'
+             '-1000000:1000000,-1500000:1500000') if wide else 'STANDARD_12_V2'
     if peer.measured:
-        route = 'STANDARD_12_J13_V1'
+        route = 'STANDARD_12_J13_V2'
     mode = (8 if wide else 7) if peer.pos_vel_gravity else (6 if peer.measured else 5 if wide else 4)
-    return GravityIdentification.Goal(mode=mode, joint_mask=mask, pose_set_id=[route, start],
+    return GravityIdentification.Goal(mode=mode, joint_mask=mask, pose_set_id=[route, start, "TABLE_Z0_V2"],
         lock_gripper=True, capture_window_s=.2, settle_time_s=.25, max_velocity_rad_s=.15,
         max_effort_nm=10., command_timeout_ms=100.)
 
@@ -186,9 +186,12 @@ def exercise(peer, full=False):
                                        strictness=SwitchController.Request.STRICT)
     assert not fixture.result(switch.call_async(request), 4).ok
     peer.node.destroy_client(switch)
+    old = goal(peer)
+    old.pose_set_id = old.pose_set_id[:2]
+    assert not send(old).accepted
     other = goal(peer)
     other.mode = 4 if peer.pos_vel_gravity else 7
-    other.pose_set_id[0] = 'STANDARD_12_V1'
+    other.pose_set_id[0] = 'STANDARD_12_V2'
     assert not send(other).accepted
     bad = goal(peer)
     bad.mode = 0
@@ -382,6 +385,7 @@ def main(gravity_test=exercise, friction_test=check_friction, speed_limit=.2):
         assert runtime['identification'] == args.preset
         assert runtime['drive_mode'] == ('POS_VEL' if peer.pos_vel_gravity else 'MIT')
         assert runtime['gravity_profiles_version'] == 1
+        assert runtime['gravity_table_version'] == 2
         shutdown = ['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_shutdown.py',
                     '--manager-pid', str(runtime['manager_pid'])]
         if args.reset:

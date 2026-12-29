@@ -4,6 +4,7 @@
 Run after installing this package with ROS_DOMAIN_ID=226. Calls planning
 services only, and starts no controller or hardware process.
 """
+import copy
 import importlib.util
 import math
 import os
@@ -67,6 +68,59 @@ def main():
         wait(validity);wait(planner);wait(scene)
         fk = node.create_client(GetPositionFK, "/compute_fk"); wait(fk)
         urdf=ET.fromstring(params[0]["robot_description"])
+        # Query the live scene before publishing any world objects. Compare the
+        # expanded default xacro with the real launch's hardware override.
+        from moveit_configs_utils import MoveItConfigsBuilder
+        config = MoveItConfigsBuilder("rebotarm", package_name="rebotarm_moveit_config").to_moveit_configs()
+        default_urdf = ET.fromstring(config.robot_description["robot_description"])
+        for tag in ("link[@name='worktable']", "joint[@name='worktable_fixed']"):
+            def signature(model):
+                elements = model.findall(tag)
+                assert len(elements) == 1
+                return [(e.tag, e.attrib) for e in elements[0].iter()]
+            assert signature(urdf) == signature(default_urdf)
+        assert params[0]["ompl"]["arm"]["longest_valid_segment_fraction"] == .0005
+        assert params[0]["ompl"]["path_tolerance"] == .002
+        assert params[0]["ompl"]["resample_dt"] == .02
+
+        def check_table(angles, group="arm", opening=.02, expect_contact=False):
+            query = GetStateValidity.Request()
+            query.group_name = group
+            query.robot_state = state(angles)
+            query.robot_state.joint_state.position[-1] = opening
+            response = call(validity, query)
+            pairs = [{c.contact_body_1, c.contact_body_2} for c in response.contacts]
+            if expect_contact:
+                assert not response.valid and any(
+                    "worktable" in pair and any(n.startswith("gripper_finger_") for n in pair)
+                    for pair in pairs), (angles, group, opening, pairs)
+            else:
+                assert response.valid, (angles, group, opening, pairs)
+            return pairs
+
+        home = [0., -.01, -.01, 0., 0., 0.]
+        old_third = [.45, -1.10, -.35, .30, -.25, .35]
+        safe_third = [.45, -1.10, -.80, .30, -.25, .35]
+        below = [.45, -1.10, -.28, .40, -.25, .35]
+        for group in ("arm", "arm_with_gripper", "gripper", ""):
+            check_table(home, group)
+            check_table(safe_third, group)
+            pairs = check_table(below, group, expect_contact=True)
+            assert {"worktable", "gripper_finger_right"} in pairs, pairs
+        # Keep the fingertips clear while the elbow and wrist intersect.
+        # This catches a guard that considers only the gripper or the TCP.
+        folded = GetStateValidity.Request()
+        folded.group_name = "arm"
+        folded.robot_state = state([.4, -3.07, -1.96, -1.68, .36, -.42])
+        collision = call(validity, folded)
+        bodies = [{c.contact_body_1, c.contact_body_2} for c in collision.contacts]
+        assert not collision.valid and {"worktable", "link3"} in bodies, bodies
+        assert {"worktable", "link6"} in bodies, bodies
+        print("PASS worktable detects elbow and wrist with both fingers above table", flush=True)
+        check_table(old_third)
+        # Geometric stress test at the URDF limit, not a hardware command.
+        check_table(old_third, opening=.0715, expect_contact=True)
+        print("PASS worktable active at startup, HOME and V2 legal, table contacts", pairs, flush=True)
         limits=[]
         for name in names:
             limit=urdf.find(f"joint[@name='{name}']/limit");limits.append((float(limit.get("lower")),float(limit.get("upper"))))
@@ -94,6 +148,46 @@ def main():
             assert stamp>previous;previous=stamp
             assert len(point.velocities)==6 and all(abs(v)<=2.+1e-6 for v in point.velocities)
             assert len(point.accelerations)==6 and all(abs(a)<=2.+1e-6 for a in point.accelerations)
+        def joint_plan(start, end, duration):
+            trial = copy.deepcopy(request)
+            motion = trial.motion_plan_request
+            motion.start_state = state(start)
+            motion.allowed_planning_time = duration
+            for target, angle in zip(motion.goal_constraints[0].joint_constraints, end):
+                target.position = angle
+                target.tolerance_above = target.tolerance_below = .001
+            return call(planner, trial).motion_plan_response
+
+        for start, end in ((valid, below), (below, valid)):
+            rejected = joint_plan(start, end, 1.)
+            assert rejected.error_code.val != 1 and not rejected.trajectory.joint_trajectory.points
+        print("PASS OMPL rejects colliding table goal and start", flush=True)
+
+        # Neither endpoint touches the table. The straight joint-space
+        # interpolation crosses it. Either reject or return a valid detour.
+        a = [-.42, -1.46, -.56, .83, -.99, -1.40]
+        b = [-.42, -1.47, -.36, -.43, .66, .26]
+        check_table(a)
+        check_table(b)
+        check_table([(x + y) / 2 for x, y in zip(a, b)], expect_contact=True)
+        detour = joint_plan(a, b, 4.)
+        trajectory = detour.trajectory.joint_trajectory
+        if detour.error_code.val == 1:
+            assert len(trajectory.points) > 1 and set(trajectory.joint_names) == set(names)
+            previous_q = a
+            for point in trajectory.points:
+                current = [point.positions[trajectory.joint_names.index(name)] for name in names]
+                delta = [v - u for u, v in zip(previous_q, current)]
+                count = max(1, math.ceil(max(map(abs, delta)) / .005))
+                for step in range(1, count + 1):
+                    check_table([v + d * step / count for v, d in zip(previous_q, delta)])
+                previous_q = current
+            assert max(abs(x - y) for x, y in zip(previous_q, b)) <= .0011
+        else:
+            assert not trajectory.points
+        print("PASS table-crossing interpolation blocked or detoured", detour.error_code.val,
+              len(trajectory.points), "points", flush=True)
+
         # Target a known reachable full pose using MoveIt's own FK. The target
         # differs from start, so a zero-motion shortcut cannot satisfy the test.
         def tip_pose(values):

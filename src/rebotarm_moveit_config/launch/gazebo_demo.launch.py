@@ -94,6 +94,8 @@ def generate_launch_description():
             output="log",
             arguments=["-d", LaunchConfiguration("rviz_config")],
             parameters=[
+                moveit_config.robot_description,
+                moveit_config.robot_description_semantic,
                 moveit_config.planning_pipelines,
                 moveit_config.robot_description_kinematics,
                 {"use_sim_time": True},

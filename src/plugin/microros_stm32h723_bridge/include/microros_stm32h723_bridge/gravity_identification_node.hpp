@@ -120,7 +120,8 @@ private:
   void check_model_effort(const std::vector<double> & effort, double maximum) const;
   void check_segment(
     const gravity_identification::ArmValues & start,
-    const gravity_identification::ArmValues & target, const SessionGoal & goal);
+    const gravity_identification::ArmValues & target, const SessionGoal & goal,
+    std::size_t destination);
   gravity_identification::ArmRanges wide_ranges_{};
   std::string wide_preview_;
   std::array<double, gravity_identification::kArmDof> clamp_effort(

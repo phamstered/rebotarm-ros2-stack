@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!-- Planning only. One solid covering the workspace below base_link z=0.
+     The upper face has normal +Z. No inertia, visual or control interface. -->
+<robot name="worktable_geometry">
+  <link name="worktable">
+    <collision>
+      <origin xyz="0 0 -0.75" rpy="0 0 0"/>
+      <geometry><box size="3 3 1.5"/></geometry>
+    </collision>
+  </link>
+  <joint name="worktable_fixed" type="fixed">
+    <parent link="base_link"/>
+    <child link="worktable"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>

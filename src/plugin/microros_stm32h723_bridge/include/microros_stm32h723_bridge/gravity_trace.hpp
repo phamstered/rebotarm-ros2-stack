@@ -14,6 +14,9 @@ using gravity_identification::ArmValues;
 using gravity_identification::Reading;
 using GoalId = std::array<uint8_t, 16>;
 
+// For initialization only. Also used to validate collision meshes.
+std::string fingerprint(const std::string & path);
+
 struct Goal
 {
   GoalId uuid;
