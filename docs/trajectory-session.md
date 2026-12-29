@@ -2,13 +2,13 @@
 
 桌面选择 **Trajectory → MIT / POS_VEL → 启动或重建** 时，先确认机械臂有独立支撑、夹爪可释放。切换会短暂关闭全部电机输出。新会话从实测位置开始，不回零、不续跑旧轨迹。回零和直接关闭输出是独立操作。
 
-## 受管辨识模式
+## 普通轨迹中的辨识任务
 
-重力两种预设使用 [V2 桌面净空检查](./gravity-identification#桌面净空)。旧版驱动不能启动新任务。净空不足触发锁存后须先核验停稳、可靠支撑、失能并重建。摩擦路径没有此专用运动检查。
+`scripts/start_arm_teleop.sh` 采用 `--profile=trajectory_mit` 或 `--profile=trajectory_pos_vel`，辨识需要 `--gripper=true`。使用普通受管七轴轨迹的原有支撑确认和启动流程。旧 `--identification` 预设已移除。
 
-桌面的 **重力辨识 · MIT** 和 **摩擦辨识 · MIT** 均复用受管 MIT 硬件。**重力辨识 · POS_VEL** 使用单独的七轴位置环预设。进入、退出或重建这些预设需先支撑并核实输出关闭，完整重建控制会话，不使用常驻 Manager 热切换。选择预设不会发运动命令。重力预设不启动 MoveIt。摩擦预设由桌面启动或复用 MoveIt，供 Bridge 读取模型和关节限位。往返由标准 JTC 直接执行，不做碰撞规划。若原任务尚未终止，先取消并核验实际停稳。
+[重力辨识](./gravity-identification) 可使用上述两种驱动，[摩擦辨识](./identification-compensation) 仅支持 MIT。通过各自面板启停服务，启动不引发运动。两种任务复用当前控制器和[桌面净空保护](./gravity-identification#桌面净空)。`identification_action_version=2` 表示接口版本，`identification_busy` 表示任务占用，`identification_locked` 表示未能核实停止或触发了保护。使用过任务的会话还会记录 `identification_used`。
 
-`scripts/start_arm_teleop.sh` 仅在 `--profile=trajectory_mit` 下接受 `--identification=gravity` 或 `--identification=friction`。`--identification=gravity_pos_vel` 只与 `--profile=trajectory_pos_vel` 配套。默认 `none`。沿用 `--clean=false` 和 `--support-confirmed=true` 的前提。重力预设还要求 `--gripper=true`。只读驱动状态的 `identification` 必须与目标预设一致，随后校验专用或常规控制器组合。退出时 `trajectory_shutdown.py` 根据该字段限定可卸载的控制器，先核验 DISABLE。操作细节见[重力辨识](./gravity-identification)和[摩擦辨识](./identification-compensation)。
+活动任务必须先取消并核验停稳，不能直接切换控制器、回零或提交其他运动。保护锁存后先核验现场、支撑和关闭输出，再重建会话。正常选择 12 / 24 姿或启停服务不需要重建。
 
 ## 启动、切换与退出
 

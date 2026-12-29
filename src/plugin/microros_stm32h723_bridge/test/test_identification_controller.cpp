@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
 
+#include "microros_stm32h723_bridge/identification_state.hpp"
 #include <array>
 #include <limits>
 
@@ -70,23 +71,55 @@ TEST(IdentificationController, CommitsGuardedUpdatesAndUsesMeasuredVelocity)
   ASSERT_EQ(tick(), return_type::OK);
   EXPECT_NEAR(effort[0], .15, 1e-9);
   EXPECT_EQ(effort[1], baseline[1]);
-  EXPECT_TRUE(node->set_parameter(Parameter("gravity_scales", Values(6, .9))).successful);
-  ASSERT_EQ(tick(), return_type::OK);
-  EXPECT_NEAR(effort[0], .15, 1e-9);
-  EXPECT_NEAR(effort[2], .9 * baseline[2], 1e-9);
-  EXPECT_TRUE(node->set_parameter(Parameter("gravity_scales", Values(6, 1.))).successful);
+  EXPECT_FALSE(node->get_parameter("gravity_enabled").as_bool());
+  EXPECT_EQ(node->get_parameter("gravity_model_id").as_string().find("b601-z-xy-j2-j6-v1/"), 0u);
+  const Values beta{-.91, -.004, .57, -.149, .142, -.024, .079, 0., .0025, -.0007};
+  const Parameter gravity_guard("expected_gravity_params", Values(11, 0.));
+  const Parameter parameters("gravity_beta", beta);
+  const Parameter learned("gravity_enabled", true);
+  EXPECT_FALSE(node->set_parameter(parameters).successful);
+  EXPECT_FALSE(node->set_parameters_atomically({learned, gravity_guard}).successful);
+  EXPECT_FALSE(node->set_parameters_atomically(
+      {Parameter("gravity_beta", Values(9, 1.)), learned, gravity_guard}).successful);
+  EXPECT_TRUE(node->set_parameters_atomically({parameters, learned, gravity_guard}).successful);
+  EXPECT_FALSE(node->set_parameters_atomically({parameters, learned, gravity_guard}).successful);
   v[0] = -.1;
   ASSERT_EQ(tick(), return_type::OK);
   EXPECT_NEAR(effort[0], -.15, 1e-9);
-  auto expected = Values(6, 1.);
-  expected.resize(12, 0.);
-  const Parameter gravity_guard("expected_gravity_params", expected);
-  const Parameter scales("gravity_scales", Values(6, .9));
-  const Parameter biases("torque_biases", Values(6, .1));
-  EXPECT_TRUE(node->set_parameters_atomically({scales, biases, gravity_guard}).successful);
-  EXPECT_FALSE(node->set_parameters_atomically({scales, biases, gravity_guard}).successful);
+  EXPECT_LE(std::abs(effort[2] - baseline[2]), .008001);
+  for (int k = 0; k < 100; ++k) {ASSERT_EQ(tick(), return_type::OK);}
+  namespace gi = microros_stm32h723_bridge::gravity_identification;
+  gi::Parameters p{};
+  std::copy(beta.begin(), beta.end(), p.begin());
+  EXPECT_NEAR(effort[2], gi::predict(gi::regressor(q), p)[2], 1.e-10);
+  namespace id = microros_stm32h723_bridge::identification;
+  auto & task_context = id::compensation_state();
+  EXPECT_EQ(task_context.model_id, node->get_parameter("gravity_model_id").as_string());
+  EXPECT_TRUE(task_context.learned);
+  EXPECT_EQ(task_context.beta, p);
+  task_context.limit.store(10.);
+  task_context.tested_mask.store(1u);
+  task_context.task.store(id::Task::Friction);
   ASSERT_EQ(tick(), return_type::OK);
-  EXPECT_NEAR(effort[0], -.05, 1e-9);
+  EXPECT_NEAR(effort[0], 0., 1e-9);
+  EXPECT_NEAR(effort[2], gi::predict(gi::regressor(q), p)[2], 1.e-10);
+  task_context.tested_mask.store(2u);
+  ASSERT_EQ(tick(), return_type::OK);
+  EXPECT_NEAR(effort[0], -.15, 1.e-9);
+  task_context.task.store(id::Task::Gravity);
+  for (int k = 0; k < 100; ++k) {ASSERT_EQ(tick(), return_type::OK);}
+  EXPECT_NEAR(effort[0], 0., 1e-9);
+  EXPECT_NEAR(effort[2], baseline[2], 1e-9);
+  auto old = beta;
+  old.insert(old.begin(), 1.);
+  const Parameter original("expected_gravity_params", old);
+  const Parameter reset("gravity_enabled", false);
+  EXPECT_FALSE(node->set_parameters_atomically({parameters, reset, original}).successful);
+  task_context.task.store(id::Task::Idle);
+  EXPECT_TRUE(node->set_parameters_atomically({parameters, reset, original}).successful);
+  EXPECT_FALSE(task_context.learned);
+  ASSERT_EQ(tick(), return_type::OK);
+  EXPECT_NEAR(effort[0], -.15, 1.e-9);
   v[0] = std::numeric_limits<double>::quiet_NaN();
   EXPECT_EQ(tick(), return_type::ERROR);
   EXPECT_EQ(controller.on_deactivate(node->get_current_state()), controller_interface::CallbackReturn::SUCCESS);

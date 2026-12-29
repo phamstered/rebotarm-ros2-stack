@@ -1,0 +1,21 @@
+# A preview is server-generated, single use, bound to the request, process,
+# real measured seed and control generation. No caller-supplied waypoints.
+string kind
+string preview_id
+string command_id
+---
+bool success
+bool stop_verified
+uint16 fault_code
+string message
+string report_json
+---
+uint8 phase
+uint16 pose_index
+uint16 pose_count
+uint32 active_joint_mask
+float64[] measured_effort_nm
+float64[] model_effort_nm
+float64[] residual_nm
+string message
+string state_json

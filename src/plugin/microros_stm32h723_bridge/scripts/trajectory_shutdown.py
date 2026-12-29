@@ -28,38 +28,6 @@ CONTROLLERS = {
 }
 
 
-GRAVITY_ID_CONTROLLERS = {
-    'gravity_id_arm_controller': JTC,
-    'gravity_id_gripper_controller': JTC,
-    'gravity_identification_controller': PACKAGE + '/GravityIdentificationController',
-    'joint_state_broadcaster': CONTROLLERS['joint_state_broadcaster'],
-}
-
-
-POS_VEL_GRAVITY_CONTROLLERS = {
-    **GRAVITY_ID_CONTROLLERS,
-    'gravity_identification_controller': PACKAGE + '/PosVelGravityIdentificationController',
-}
-
-
-def check_pos_vel_gravity(controllers, *, active):
-    """Used before acquiring a lease, after group activation and before homing."""
-    expected = POS_VEL_GRAVITY_CONTROLLERS
-    claims = {
-        'gravity_id_arm_controller': {f'joint{j}/{field}' for j in range(1, 7)
-                                      for field in ('position', 'velocity')},
-        'gravity_id_gripper_controller': {'gripper_finger_left_joint/position',
-                                          'gripper_finger_left_joint/velocity'},
-    }
-    if len(controllers) != len(expected) or {c.name for c in controllers} != set(expected):
-        raise RuntimeError('unexpected POS_VEL gravity controller group')
-    for c in controllers:
-        required = claims.get(c.name, set()) if active else set()
-        if (c.type != expected[c.name] or c.state != ('active' if active else 'inactive') or
-                len(c.claimed_interfaces) != len(required) or set(c.claimed_interfaces) != required):
-            raise RuntimeError(f'invalid POS_VEL gravity controller type, state or claims: {c.name}')
-
-
 def manager_identity(pid, proc=Path('/proc')):
     """Bind a PID to an installed manager and its profile launch, including start times."""
     manager = proc / str(pid)
@@ -231,20 +199,14 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
     allowed_active = {'joint_state_broadcaster', 'arm_trajectory_controller', 'gripper_trajectory_controller'}
     if drive == 'MIT':
         allowed_active.add('gravity_compensation_controller')
-    preset = runtime.get('identification', 'none')
-    pos_vel_gravity = preset == 'gravity_pos_vel'
-    if preset != 'none' and not (
-            (preset in ('gravity', 'friction') and drive == 'MIT') or
-            (pos_vel_gravity and drive == 'POS_VEL' and runtime.get('launch_drive_mode') == drive and
-             runtime.get('gravity_profiles_version') == 1 and runtime.get('prepared') is False)):
-        raise RuntimeError('invalid identification drive')
+    if runtime.get('identification', 'none') != 'none':
+        raise RuntimeError('unsupported identification preset')
     expected = CONTROLLERS
     retired_gravity_sequence = 0
-    if preset == 'gravity' or pos_vel_gravity:
-        if runtime['joint_mask'] != 127:
-            raise RuntimeError('gravity identification requires all seven axes')
-        expected = POS_VEL_GRAVITY_CONTROLLERS if pos_vel_gravity else GRAVITY_ID_CONTROLLERS
-        allowed_active = set(expected)
+    if runtime.get('identification_used'):
+        if runtime['joint_mask'] != 127 or runtime.get('identification_action_version') != 2:
+            raise RuntimeError('invalid identification session')
+        pos_vel_gravity = drive == 'POS_VEL'
         if firmware != identity and not unbound:
             seq = runtime.get('last_publish_seq')
             if (not reset_cleanup or runtime.get('resident_switch') is not True or
@@ -264,11 +226,20 @@ def check_snapshot(pid, drive, identity, runtime, components, controllers, *, re
                 (entry.state == 'active' and (name not in allowed_active or not runtime['active']))):
             raise RuntimeError(f'unexpected controller {name} type={entry.type} state={entry.state}')
         states[name] = entry.state
-    if pos_vel_gravity and 'active' in states.values():
-        check_pos_vel_gravity(controllers, active=True)
-    if retired_gravity_sequence and 'active' in states.values() and (
-            set(states) != set(expected) or set(states.values()) != {'active'}):
-        raise RuntimeError('only the entire active gravity group may release after reset')
+    if runtime.get('identification_used') and 'active' in states.values():
+        if {n for n, s in states.items() if s == 'active'} != allowed_active:
+            raise RuntimeError('only the entire active trajectory group may release after identification')
+        claims = {
+            'arm_trajectory_controller': {f'joint{j}/{field}' for j in range(1, 7)
+                                          for field in ('position', 'velocity')},
+            'gripper_trajectory_controller': {'gripper_finger_left_joint/position',
+                                              'gripper_finger_left_joint/velocity'},
+            'gravity_compensation_controller': {f'joint{j}/effort' for j in range(1, 7)},
+        }
+        for c in controllers:
+            required = claims.get(c.name, set()) if c.state == 'active' else set()
+            if len(c.claimed_interfaces) != len(required) or set(c.claimed_interfaces) != required:
+                raise RuntimeError(f'invalid trajectory group claims: {c.name}')
     return DrainSession(firmware, active, runtime['joint_mask'], drive, state.id,
                         retired_hold_sequence, retired_gravity_sequence), states
 
@@ -278,7 +249,7 @@ def drain(peer, *, before=None):
     session, states = peer.snapshot()
     if before:
         before(peer.runtime, states)
-    order = [name for name in {**GRAVITY_ID_CONTROLLERS, **CONTROLLERS} if name in states and
+    order = [name for name in CONTROLLERS if name in states and
              name != 'joint_state_broadcaster']
     if 'joint_state_broadcaster' in states:
         order.append('joint_state_broadcaster')

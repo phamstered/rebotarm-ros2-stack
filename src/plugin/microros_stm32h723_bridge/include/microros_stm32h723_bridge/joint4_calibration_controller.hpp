@@ -73,7 +73,6 @@ private:
 
   GravityCompensation gravity_;
   std::vector<std::string> joints_;
-  std::vector<double> gravity_scales_;
   std::vector<double> effort_limits_;
   std::string model_urdf_path_;
   std::string calibration_joint_{"joint4"};
@@ -88,7 +87,6 @@ private:
   double max_begin_velocity_{0.05};
   double capture_velocity_threshold_{0.01};
   double stable_duration_{1.5};
-  double minimum_gravity_span_{0.25};
   double minimum_payload_sensitivity_span_{0.05};
   double status_publish_rate_{10.0};
 

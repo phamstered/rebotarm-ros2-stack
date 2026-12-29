@@ -9,7 +9,7 @@
 namespace microros_stm32h723_bridge::gravity_identification
 {
 constexpr double kStartTolerance = 0.003;
-// The managed preset runs without move_group. Keep this reference in sync
+// Keep the local planning scene and this reference in sync
 // with arm/home in rebotarm.srdf and the desktop preview. It is never a goal.
 constexpr ArmValues kManagedHome{0., -0.01, -0.01, 0., 0., 0.};
 constexpr double kHomeTolerance = 0.1;
@@ -59,59 +59,6 @@ inline bool in_wide_approach(
   return true;
 }
 
-inline std::optional<ArmValues> confirmed_start(const std::string & text)
-{
-  ArmValues result{};
-  const char * next = text.data();
-  const char * end = next + text.size();
-  for (std::size_t axis = 0; axis < kArmDof; ++axis) {
-    int32_t value = 0;
-    const auto parsed = std::from_chars(next, end, value);
-    if (parsed.ec != std::errc{} || std::string(next, parsed.ptr) != std::to_string(value)) {
-      return std::nullopt;
-    }
-    next = parsed.ptr;
-    if (axis + 1 < kArmDof && (next == end || *next++ != ',')) {return std::nullopt;}
-    result[axis] = value / 1e6;
-  }
-  if (next != end) {return std::nullopt;}
-  return result;
-}
-
-template<class Goal>
-bool valid_managed_goal(
-  const Goal & goal, const std::string & wide_preview, bool pos_vel = false,
-  double tolerance = .03, double motor_speed = 0.0)
-{
-  if (goal.pose_set_id.size() != 3 || goal.pose_set_id[2] != table::kTag ||
-    !confirmed_start(goal.pose_set_id[1]) ||
-    !goal.joint_mask || (goal.joint_mask & ~DEFAULT_JOINT_MASK) || !goal.lock_gripper ||
-    goal.write_yaml || goal.hot_reload || !goal.output_yaml_path.empty())
-  {
-    return false;
-  }
-  // A direct Action client must satisfy the same speed bound as the Bridge.
-  if (pos_vel && (!std::isfinite(motor_speed) || motor_speed < 0.001 ||
-    goal.max_velocity_rad_s > static_cast<float>(motor_speed))) {return false;}
-  if (pos_vel_profile(goal.mode) != pos_vel ||
-    (goal.mode != kManaged && goal.mode != kManagedMeasured && goal.mode != kManagedPosVel &&
-    !wide_profile(goal.mode)) || (goal.mode == kManagedMeasured && tolerance != .03))
-  {
-    return false;
-  }
-  if (wide_profile(goal.mode) ?
-    (wide_preview.empty() || goal.pose_set_id[0] != wide_preview) :
-    goal.pose_set_id[0] != standard_tag(goal.mode))
-  {
-    return false;
-  }
-  return goal.settle_time_s > 0 && goal.settle_time_s <= 60 &&
-         goal.capture_window_s >= 0.1F && goal.capture_window_s <= 60 &&
-         goal.max_velocity_rad_s >= 0.001F && goal.max_velocity_rad_s <= 0.15F &&
-         goal.max_effort_nm > 0 && goal.max_effort_nm <= kIdentificationEffortLimits[0] &&
-         std::isfinite(goal.command_timeout_ms) && goal.command_timeout_ms > 0;
-}
-
 // Two zero-velocity knots give JTC the same cubic path as preflight. Its
 // maximum speed is 1.5 * distance / duration. Round time up to a millisecond.
 inline int64_t duration_ms(const ArmValues & from, const ArmValues & to, double peak)
@@ -125,6 +72,9 @@ struct Reading
 {
   double stamp{};
   ArmValues position{}, velocity{}, measured{}, model{};
+  int64_t source_ns{};
+  uint64_t cycle{};
+  double gripper{};
 };
 
 // Keep the measured snapshot for both live feedback and the terminal result.
@@ -252,26 +202,4 @@ struct Capture
   }
 };
 
-struct Observations
-{
-  std::vector<std::vector<double>> model{kArmDof}, measured{kArmDof};
-
-  void add_pose(const Capture & capture)
-  {
-    if (capture.samples.size() < 5) {throw std::invalid_argument("incomplete pose");}
-    for (std::size_t j = 0; j < kArmDof; ++j) {
-      std::vector<double> x, y;
-      for (const auto & r : capture.samples) {
-        x.push_back(r.model[j]);
-        y.push_back(r.measured[j]);
-      }
-      model[j].push_back(median(std::move(x)));
-      measured[j].push_back(median(std::move(y)));
-    }
-  }
-  JointFitResult fit(uint32_t mask, double span) const
-  {
-    return fit_per_joint(mask, model, measured, span, {}, {});
-  }
-};
 }  // namespace microros_stm32h723_bridge::gravity_identification

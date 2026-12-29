@@ -257,7 +257,7 @@ ros2 launch rebotarm_moveit_config real_move_group.launch.py enable_gripper:=tru
 
 `enable_gripper:=true` 会把 `gripper_trajectory_controller` 加入 MoveIt 控制器表，并从展开后的硬件 xacro 读取夹爪 scale、offset 和 0–0.05 m 限位。规划组是 `arm`、`gripper`、`arm_with_gripper`。`arm_with_gripper` 可以同时做 `link6` 位姿和夹爪关节目标；没有单独的七轴 IK。六轴规划上限为 2 rad/s、2 rad/s²，默认缩放 1.0；夹爪为 0.02 m/s、0.04 m/s²。这是规划上限，不改 MIT 增益、固件限幅或重力补偿。起点容差 0.01 rad。`demo.launch.py` 仍只用于 mock。
 
-规划副本已包含 [z=0 固定工作台](./worktable)。实机和仿真通过同一份工作台几何与 SRDF 检查活动连杆和两指。更新后按现场流程安全重启规划服务，核对运行中 `move_group` 的 URDF 与 SRDF。该保护仅覆盖经过规划的运动，自动辨识另见[桌面净空](./gravity-identification#桌面净空)。
+规划副本已包含 [z=0 固定工作台](./worktable)。实机和仿真通过同一份工作台几何与 SRDF 检查活动连杆和两指。更新后按现场流程安全重启规划服务，核对运行中 `move_group` 的 URDF 与 SRDF。两种自动辨识会独立构造 MoveIt 场景，另见[桌面净空](./gravity-identification#桌面净空)。
 
 环境碰撞依据 Planning Scene 中的已知障碍物；上位机显示 RGBD 点云不等于点云已注册为碰撞环境。可在无硬件的隔离域运行真实规划/障碍物拒绝验证：
 
@@ -330,3 +330,15 @@ ROS_DOMAIN_ID=226 ROS_LOCALHOST_ONLY=1 ctest --test-dir /tmp/handeye-sampling-sm
 
 该测试只在隔离域 226 发布合成关节/TF，不连接生产控制器；覆盖无场景服务、缺失/不完整/过期/非有限值/未来时间戳反馈，
 以及成功采样、恢复、删除和清空。普通 CI 运行补丁应用与启动配置测试，不声称验证了未安装的外部 GUI 插件。
+
+## 升级辨识接口
+
+需配套安装 Humble 的 MoveIt Core、MoveIt 消息与工作区依赖，同时构建 `rebotarm_moveit_config` 和 `microros_stm32h723_bridge`。物理 URDF、规划配置和 SRDF 必须来自同一版本。更新 ROS 接口后重新构建 Bridge 和桌面，核对接口版本 2。旧专用模式、控制器、启动参数和 Action 不能与新版混用。
+
+仅在现场已核验安全、关闭输出且旧控制进程完全退出后升级。旧的生成接口会使 Python 或原生类型支持加载错误。在默认分包工作区根目录运行下面的迁移命令，然后按本页流程构建并在干净终端加载新 overlay。
+
+```bash
+python3 src/plugin/microros_stm32h723_bridge/scripts/prepare_identification_build.py --archive
+```
+
+该命令仅在检测到旧接口时，将该插件原有的 build 和 install 分包目录移动到 `log/before-identification-v2-*`，可重复执行。`scripts/sync_and_build.sh` 在构建前调用该检查。合并安装或非常规链接布局请使用全新的构建和安装目录。构建成功不代表当前运行的进程已切换。

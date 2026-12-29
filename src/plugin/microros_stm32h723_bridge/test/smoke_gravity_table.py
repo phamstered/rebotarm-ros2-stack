@@ -22,7 +22,7 @@ LOW_APPROACH = [0., -1.6, -.6, 1.4, -1.5, -2.2]
 def check_table(peer, full):
     assert not full
     peer.measured = not peer.pos_vel_gravity
-    action = ActionClient(peer.node, gravity.GravityIdentification, gravity.ACTION)
+    action = ActionClient(peer.node, gravity.Identification, gravity.ACTION)
     lease = peer.node.create_publisher(GoalInfo, gravity.LEASE, 1)
     assert action.wait_for_server(timeout_sec=6)
     # Each hardware trip is terminal. Run movement and capture in separate
@@ -32,10 +32,15 @@ def check_table(peer, full):
         if not phase:
             peer.feedback_positions = dict(enumerate(LOW_APPROACH))
             time.sleep(.2)
-        goal = gravity.goal(peer)
-        goal.capture_window_s = 1.
         if not phase:
-            goal.pose_set_id[1] = ','.join(str(round(q * 1e6)) for q in LOW_APPROACH)
+            reason = gravity.control(peer, 'preview', settings=gravity.settings(peer), reject=True)
+            assert '桌面' in reason, reason
+            assert not json.loads(peer.trigger('trajectory_drive_status'))['gravity_table_hold']
+            assert not feedback
+            peer.feedback_positions = {}
+            time.sleep(.2)
+            continue
+        goal = gravity.goal(peer, window_s=1.)
         handle = fixture.result(action.send_goal_async(
             goal, feedback_callback=lambda m: feedback.append(m.feedback.phase)))
         assert handle.accepted
@@ -53,10 +58,7 @@ def check_table(peer, full):
         reply = future.result()
         assert reply.status == GoalStatus.STATUS_ABORTED and not reply.result.success, reply
         assert '桌面净空不足' in reply.result.message and 'gripper_finger' in reply.result.message, reply
-        if phase == 0:
-            assert 3 not in feedback and '预检' in reply.result.message
-        else:
-            assert phase in feedback and '实测姿态' in reply.result.message
+        assert phase in feedback and reply.result.fault_code == 2
         path = Path(os.environ['REBOTARM_DYNAMICS_TRACE_DIR']) / (bytes(handle.goal_id.uuid).hex() + '.jsonl')
         fixture.wait_until(path.is_file, label='trace closed')
         rows = [json.loads(line) for line in path.read_text().splitlines()]
@@ -64,14 +66,13 @@ def check_table(peer, full):
         assert rows[0]['plan_min_mm'] == 80 and rows[0]['live_min_mm'] == 60
         assert rows[-1]['outcome'] == 'failed' and not rows[-1]['dropped']
         assert not any(r.get('event') == 'captured' or r.get('phase') == 'FITTING' for r in rows)
-        if not phase:
-            assert not any(r.get('phase') == 'MOVING' for r in rows)
         print('PASS table guard', phase, reply.result.message, flush=True)
         time.sleep(.35)
         runtime = json.loads(peer.trigger('trajectory_drive_status'))
         assert runtime['gravity_table_hold'] == runtime['hold_for_switch'] == bool(phase)
         if phase:
-            assert not fixture.result(action.send_goal_async(gravity.goal(peer))).accepted
+            assert not fixture.result(action.send_goal_async(goal)).accepted
+            assert gravity.control(peer, 'preview', settings=gravity.settings(peer), reject=True)
             client = peer.node.create_client(Trigger, '/microros_stm32h723_hardware/safe_stop')
             try:
                 assert client.wait_for_service(timeout_sec=5)

@@ -14,6 +14,9 @@ using gravity_identification::ArmValues;
 using gravity_identification::Reading;
 using GoalId = std::array<uint8_t, 16>;
 
+// Same UUID representation in the report, feedback, file header and path.
+std::string trace_id(const GoalId & goal);
+
 // For initialization only. Also used to validate collision meshes.
 std::string fingerprint(const std::string & path);
 
@@ -22,6 +25,16 @@ struct Goal
   GoalId uuid;
   uint32_t mode, mask;
   double settle, window, tolerance, speed, drift, limit;
+  uint32_t count{};
+  uint64_t boot{}, source{};
+  uint32_t epoch{}, lease{};
+  bool friction{}, learned_gravity{};
+  bool triple{};
+  std::array<char, 81> command_id{};
+  std::array<char, 33> preview_id{};
+  uint64_t compensation_revision{};
+  std::array<double, 10> gravity_beta{};
+  double timeout_ms{}, transition_speed{};
 };
 
 struct Command
@@ -41,16 +54,31 @@ struct Command
 uint64_t active_goal() noexcept;
 void published(uint64_t token, const Command & command) noexcept;
 
-// All instance methods run in the controller's mutually exclusive action group.
+// Only set for feedback admitted to the friction sweep, after the JTC
+// acknowledgement. A zero band denotes acceleration, reversal or rest.
+struct SweepFrame
+{
+  int64_t origin_ns{};
+  size_t band{};
+  double target_speed{};
+};
+
+// A single worker produces the task records.
 // File operations and serialization are isolated in the background consumer.
 class Recorder
 {
 public:
   static std::unique_ptr<Recorder> from_environment(const std::string & model_path) noexcept;
+  static std::unique_ptr<Recorder> for_task(const std::string & model_path);
+  bool started() const noexcept;
+  bool flushed() const noexcept;
   ~Recorder();
   void start(const Goal & goal) noexcept;
-  void state(const Reading & value, uint8_t phase, size_t pose, const ArmValues * target) noexcept;
+  void state(
+    const Reading & value, uint8_t phase, size_t pose, const ArmValues * target,
+    SweepFrame sweep = {}) noexcept;
   void event(const char * name, size_t pose, const ArmValues * target, const char * message = "") noexcept;
+  bool intact() const noexcept;
   void finish(const char * outcome, const char * message) noexcept;
 
 private:

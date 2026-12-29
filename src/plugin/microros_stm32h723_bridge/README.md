@@ -2,91 +2,27 @@
 
 ROS 2 Humble `hardware_interface::SystemInterface` for a seven-joint STM32H723 micro-ROS motor controller. The plugin receives `JointState` feedback and publishes fixed-size masked MIT or POS_VEL commands. Serial transport remains owned by `micro-ros-agent`.
 
-The separately switchable `gravity_compensation_controller` reads arm position
-and velocity and claims only effort commands. It combines Pinocchio gravity,
-per-joint scale and torque bias, and optional Coulomb and viscous friction.
-Friction defaults to off. The combined MIT feed-forward is bounded by the
-per-axis effort limits in `config/arm_controllers.yaml`. See
-[identification and runtime compensation](../../../docs/identification-compensation.md)
-for applying selected rows of a live Desk report and checking the readback.
+The standard seven-axis managed trajectory profile provides two independently
+switchable identification action servers inside the hardware process. Gravity
+supports MIT and POS_VEL with 12 or 24 distinct poses. Friction uses MIT and
+a single-axis sweep. Standard arm and gripper JTCs remain loaded. No extra
+identification controller claims command interfaces. Service startup does not
+move the robot. The manager previews, validates and owns each arm action goal.
 
-[Automatic gravity identification](../../../docs/gravity-identification.md)
-supports two explicit seven-axis sessions. Both hold the gripper, use the
-dedicated arm JTC and `gravity_identification_controller/identify`, and
-require a fresh goal lease. Only MicroRosSystem publishes motor commands.
-Use J2–J5 (mask 30) with the supplied model. All six arm axes move. Activation
-does not start a trial and completion does not apply parameters.
+The local MoveIt scene checks the worktable at base_link z=0, self collision
+and the available world geometry. Both tasks check at least 80 mm clearance
+in planning and latch a hold below 60 mm in the live feedback or command.
+An incomplete stop, missing feedback or suspected contact requires investigation.
+Neither cancellation nor server shutdown sends a home command.
 
-- MIT (`identification:=gravity`) claims six effort outputs and sends masked
-  commands with model feed-forward. Standard profile 6 explicitly allows
-  0.055 rad for J1 and J3 only. Captures beyond 0.030 rad are flagged.
-  Profiles 4 and 5 retain the configured limits.
-- POS_VEL (`identification:=gravity_pos_vel`) uses a separate read-only
-  controller and V2 position/positive speed limits. Profiles 7 and 8 require
-  matching firmware identity and lease. Model checks do not cap motor torque.
-
-Both pair model gravity at measured angles with effort from the same feedback
-frame. To record traces, set `REBOTARM_DYNAMICS_TRACE_DIR` to a writable
-absolute directory before starting the manager. See the linked guide for
-the schemas and validation steps. The separate `/StartGravityID` action
-requires exclusive `state_only:=true` and verified DISABLE.
-
-Automatic gravity sessions require the TABLE_Z0_V2 route. The desktop and
-the plugin check the approach and all 11 transitions against a horizontal
-table through base_link (80 mm at planning samples, 60 mm during execution).
-Only the fixed base is exempt. A low measured pose or outgoing reference
-latches a hold on the managed gravity drive. Never request return in this
-state. Verify the stop and support the arm before a supervised DISABLE.
-After any contact, exclude the whole session from calibration. Ordinary
-[MoveIt planning](../../../docs/worktable.md) has a separate fixed table.
-
-After a pose timeout wait for the result and stop confirmation. A separately
-confirmed return uses MIT RETURN or the dedicated POS_VEL JTC. The
-[shutdown checks](../../../docs/trajectory-shutdown.md) verify both feedback
-streams and the same lifecycle's stop sequence before releasing the complete
-group of 20 MIT or 14 POS_VEL command interfaces.
-
-Managed wide gravity also admits a measured start within 0.1 rad of the
-supplied arm HOME on **all six axes** and within URDF hard limits. Only the
-first segment can enter the sampling range from outside. The start remains
-bound to the confirmed position within 0.003 rad. The 12 targets are unchanged.
-
-After JTC success the controller can wait up to 5 s for the measured pose to
-reach sampling accuracy (default 0.03 rad). It sends no extra trajectory.
-Feedback lists out-of-tolerance joints and their target and measured angles.
-Settling starts over after convergence. A persistent error aborts the trial,
-as does exceeding the 0.1 rad goal band or leaving tolerance during capture.
-
-The friction preset (`identification:=friction`) uses the standard managed MIT
-trajectory and compensation controllers. Switching presets requires a
-supported, verified stop and a fresh manager. No automatic MoveIt or sweep starts.
-The original `friction_sweep` API requires symmetric travel. For a confirmed
-small sweep, `friction_sweep_directional` verifies the direction against the
-measured start and URDF limits. It keeps the symmetric plan if both directions
-are available. With only one available direction, it moves 0.12 rad inward
-and back twice at each speed. The start and endpoints must stay at least
-0.01 rad from both limits. The default uses two speeds. For opt-in three-speed
-short sweeps, `triple_friction_profile` selects the confirmed route and
-`friction_sweep_triple` revalidates it. Symmetric sweeps use 0.08/0.14/0.20 rad/s.
-Near a limit the speeds are 0.06/0.11/0.16 rad/s. When a shorter opposite
-endpoint is available, the first motion goes 0.04 rad toward that endpoint
-before measuring against the longer 0.12 rad side. See the
-[route table](../../../docs/identification-compensation.md#三档小行程).
-The optional wide paths require a
-separately confirmed preview of the middle 90% of URDF travel intersected with
-the existing limits. Standalone gravity inner selector 2 checks the six-axis preview, measured
-approach and all 11 transitions against the loaded model. Its peak velocity
-must be between 0.001 and 0.15 rad/s. The header-only `friction_sweep_wide`
-checks one axis and returns to the measured seed after both speed passes.
-Automatic gravity rejects low clearance without rerouting. The friction sweep does not use this check.
-Both gravity paths check modeled effort before arming and while moving.
-The task cap defaults to 10 Nm and accepts up to 28 Nm. For legacy poses
-above 10 Nm use standalone wire mode 9 with `["TABLE_Z0_V2","3"]`.
-Use `["TABLE_Z0_V2","0"]` for standard and `["TABLE_Z0_V2","2","URDF_90",preview]`
-for wide travel, also in mode 9. Per-axis
-`effort_limits` default to the MIT encoding range (28/10 Nm). The final
-feed-forward always respects the lower of the task, configuration, encoding
-and firmware caps (24.3/6.3 Nm).
+The MIT gravity compensation controller defaults to the physical URDF. An
+optional coupled ten-parameter regressor uses a versioned URDF fingerprint.
+Static measurements use actual angle and effort from the same frame. Friction
+fits opposite directions at matched angles and speeds. Automatic runs require
+a complete trace. The two tasks never apply their own results.
+See [gravity identification](../../../docs/gravity-identification.md),
+[friction and runtime compensation](../../../docs/identification-compensation.md)
+and [upgrading the action interfaces](../../../docs/build-run.md).
 
 The package also generates independent `JointCommandV2`, `MotorControlStatus`,
 and `MotorControl` interfaces for POS_VEL tasks. Managed trajectory sessions select
@@ -199,7 +135,7 @@ colcon build --symlink-install --packages-select microros_stm32h723_bridge
 source install/setup.bash
 ```
 
-The target must provide ROS 2 Humble, ros2_control, Pinocchio, yaml-cpp, and micro-ROS Agent. The motor gain file is supplied through the hardware parameters in `urdf/rebotarm.micro_ros.xacro`; the gravity controller resolves its Pinocchio URDF independently.
+The target must provide ROS 2 Humble, ros2_control, Pinocchio, yaml-cpp, MoveIt Core, the matching rebotarm_moveit_config at runtime, and micro-ROS Agent. The motor gain file is supplied through the hardware parameters in `urdf/rebotarm.micro_ros.xacro`; the gravity controller resolves its Pinocchio URDF independently.
 
 ## Mock test
 
@@ -332,7 +268,7 @@ time-aligned feedback comparison or change its existing safety thresholds.
 ## Managed trajectory arrival criteria
 
 For a gravity identification session interrupted by an MCU reboot, see
-[releasing a retired gravity group](../../../docs/trajectory-shutdown.md).
+[releasing the managed trajectory group](../../../docs/trajectory-shutdown.md).
 Only explicit reset recovery may prepare a full release against a different
 boot's verified global DISABLE. The local `~/prepare_gravity_release` service
 binds both sessions and the frozen publish sequence for up to two seconds.

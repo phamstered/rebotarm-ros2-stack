@@ -1,10 +1,8 @@
 #include <gtest/gtest.h>
 
-#include "microros_stm32h723_bridge/action/gravity_identification.hpp"
 #include "microros_stm32h723_bridge/managed_gravity.hpp"
 
 namespace gi = microros_stm32h723_bridge::gravity_identification;
-using Goal = microros_stm32h723_bridge::action::GravityIdentification::Goal;
 
 constexpr gi::ArmRanges kHard{{
     {-2.8, 2.8}, {-3.14, 0}, {-3.14, 0}, {-1.87, 1.57}, {-1.57, 1.57}, {-3.14, 3.14}}};
@@ -78,59 +76,6 @@ TEST(ManagedGravity, HomeEntryStartsAtFeedbackAndClosesPerAxisBeforeSampling)
   EXPECT_FALSE(gi::in_wide_approach(q, wide, limits));
   EXPECT_THROW(gi::preflight_segment(kMeasuredHome, poses[0], &wide, [](auto) {}),
     std::invalid_argument);
-}
-
-TEST(ManagedGravity, RequiresBoundManagedRouteAndConfirmedStart)
-{
-  Goal goal;
-  goal.mode = gi::kManaged;
-  goal.joint_mask = 30;
-  goal.pose_set_id = {"STANDARD_12_V2", "1,-2,3,-4,5,0", "TABLE_Z0_V2"};
-  goal.lock_gripper = true;
-  goal.settle_time_s = .5;
-  goal.capture_window_s = .5;
-  goal.max_effort_nm = 10;
-  goal.max_velocity_rad_s = .15;
-  goal.command_timeout_ms = 100;
-  EXPECT_TRUE(gi::valid_managed_goal(goal, "wide"));
-  auto old = goal;
-  old.pose_set_id.pop_back();
-  EXPECT_FALSE(gi::valid_managed_goal(old, "wide"));
-  old.pose_set_id.push_back("TABLE_Z0_V1");
-  EXPECT_FALSE(gi::valid_managed_goal(old, "wide"));
-  const auto start = gi::confirmed_start(goal.pose_set_id[1]);
-  ASSERT_TRUE(start);
-  EXPECT_DOUBLE_EQ((*start)[1], -.000002);
-  for (const auto bad : {"", "0,0,0,0,0", "0,0,0,0,0,0,1", "1,0,0,0,0,3.1",
-    "-0,0,0,0,0,0", "0,0,0,0,0,0x", "0,0,0,0,0,+2", "99999999999,0,0,0,0,0"})
-  {
-    EXPECT_FALSE(gi::confirmed_start(bad)) << bad;
-  }
-  for (int mode : {0, 1, 2, 3, 5, 6}) {
-    goal.mode = mode;
-    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide"));
-  }
-  goal.mode = gi::kManagedWide;
-  goal.pose_set_id[0] = "wide";
-  EXPECT_TRUE(gi::valid_managed_goal(goal, "wide"));
-  EXPECT_FALSE(gi::valid_managed_goal(goal, "other"));
-  for (int fault = 0; fault < 11; ++fault) {
-    auto invalid = goal;
-    switch (fault) {
-      case 0: invalid.hot_reload = true; break;
-      case 1: invalid.write_yaml = true; break;
-      case 2: invalid.lock_gripper = false; break;
-      case 3: invalid.capture_window_s = .09; break;
-      case 4: invalid.joint_mask = 0; break;
-      case 5: invalid.joint_mask = 65; break;
-      case 6: invalid.max_velocity_rad_s = .16; break;
-      case 7: invalid.max_effort_nm = 29; break;
-      case 8: invalid.max_velocity_rad_s = NAN; break;
-      case 9: invalid.command_timeout_ms = INFINITY; break;
-      case 10: invalid.settle_time_s = 61; break;
-    }
-    EXPECT_FALSE(gi::valid_managed_goal(invalid, "wide")) << fault;
-  }
 }
 
 TEST(ManagedGravity, CubicVelocityBoundAndEndpoints)
@@ -223,61 +168,6 @@ TEST(ManagedGravity, ArrivalReportsEveryOutOfBandJointAndOneBasedPose)
   EXPECT_THROW(error.maximum(), std::runtime_error);
 }
 
-TEST(ManagedGravity, RegressesOnlyIndependentPoseMedians)
-{
-  gi::Observations obs;
-  for (int n = 0; n < 12; ++n) {
-    gi::Capture capture;
-    gi::Reading r;
-    r.model.fill(n * .2);
-    r.measured.fill(n * .24 - .3);
-    for (int i = 0; i <= 12; ++i) {
-      r.stamp = 10 + i * .02;
-      if (i == 12) {r.measured[1] = 20;}
-      const bool done = capture.append(r, .02, .01, .11, .11);
-      EXPECT_EQ(i == 12, done);
-    }
-    obs.add_pose(capture);
-  }
-  const auto fit = obs.fit(30, .15);
-  ASSERT_TRUE(fit.success);
-  EXPECT_NEAR(1.2, fit.gravity_scales[1], 1e-8);
-  EXPECT_NEAR(-.3, fit.torque_biases_nm[1], 1e-8);
-  EXPECT_EQ(1., fit.gravity_scales[0]);
-  EXPECT_EQ(0., fit.torque_biases_nm[5]);
-}
-
-TEST(ManagedGravity, DriveAndMeasuredPoliciesRequireExplicitRouting)
-{
-  Goal goal;
-  goal.joint_mask = 30;
-  goal.pose_set_id = {"STANDARD_12_J13_V2", "0,0,0,0,0,0", "TABLE_Z0_V2"};
-  goal.lock_gripper = true;
-  goal.settle_time_s = 1.5;
-  goal.capture_window_s = 1;
-  goal.max_effort_nm = 10;
-  goal.max_velocity_rad_s = .15;
-  goal.command_timeout_ms = 100;
-  for (int mode = 0; mode <= 255; ++mode) {
-    goal.mode = mode;
-    goal.pose_set_id[0] = "STANDARD_12_J13_V2";
-    EXPECT_EQ(gi::valid_managed_goal(goal, "wide"), mode == 6);
-    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true));
-    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", false, .02));
-    goal.pose_set_id[0] = "STANDARD_12_V2";
-    EXPECT_EQ(gi::valid_managed_goal(goal, "wide"), mode == 4);
-    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true));
-    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true, .03, .149));
-    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true, .03, NAN));
-    EXPECT_EQ(gi::valid_managed_goal(goal, "wide", true, .03, .15), mode == 7);
-    goal.pose_set_id[0] = "wide";
-    EXPECT_EQ(gi::valid_managed_goal(goal, "wide"), mode == 5);
-    EXPECT_FALSE(gi::valid_managed_goal(goal, "wide", true, .03, .1));
-    EXPECT_EQ(gi::valid_managed_goal(goal, "wide", true, .03, .2), mode == 8);
-    EXPECT_FALSE(gi::valid_managed_goal(goal, "different", true, .03, .2));
-  }
-}
-
 TEST(ManagedGravity, MeasuredAppliesOnlyToJ1J3AndReviewPersistsAcrossSamples)
 {
   gi::PoseError e{{}, {}, .03, true};
@@ -298,7 +188,7 @@ TEST(ManagedGravity, MeasuredAppliesOnlyToJ1J3AndReviewPersistsAcrossSamples)
     EXPECT_FALSE(e.within());
   }
   const auto target = gi::gravity_poses(gi::kCenters, gi::kAmplitudes, nullptr).front();
-  for (const auto q : {std::pair{.408751, -.301175}, std::pair{.414474, -.299649}}) {
+  for (const auto & q : {std::pair{.408751, -.301175}, std::pair{.414474, -.299649}}) {
     auto measured = target;
     measured[0] = q.first;
     measured[2] = q.second;

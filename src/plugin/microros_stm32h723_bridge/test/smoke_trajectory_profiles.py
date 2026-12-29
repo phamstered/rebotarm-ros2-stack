@@ -15,7 +15,7 @@ import smoke_managed_trajectory as fixture
 from ament_index_python.packages import get_package_prefix
 from controller_manager_msgs.srv import ListControllers
 from control_msgs.action import FollowJointTrajectory
-from rcl_interfaces.srv import GetParameters, SetParameters
+from rcl_interfaces.srv import GetParameters, SetParametersAtomically
 from rclpy.action import ActionClient
 from rclpy.parameter import Parameter
 from trajectory_msgs.msg import JointTrajectoryPoint
@@ -55,19 +55,26 @@ def check_mit_hold(peer, track, service):
     assert all(abs(float(m.effort[2]) - baseline) < .01 for m in holds())
     # Test lossless per-cycle refresh without moving the mock MCU. Use only a
     # reduction in compensation, via a service in this isolated test domain.
-    params = peer.node.create_client(SetParameters, '/gravity_compensation_controller/set_parameters')
+    params = peer.node.create_client(SetParametersAtomically, '/gravity_compensation_controller/set_parameters_atomically')
     try:
         assert params.wait_for_service(timeout_sec=5)
 
-        def set_scales(joint3):
-            param = Parameter('gravity_scales', value=[1., 1., joint3, 1., 1., 1.])
-            req = SetParameters.Request(parameters=[param.to_parameter_msg()])
-            return fixture.result(params.call_async(req)).results[0].successful
+        def set_model(x):
+            # Independent static basis of the URDF. Alter a first moment
+            # in the mock only. The other columns stay coupled.
+            beta = [-.90628230555, -.004061656, .570050542, -.149171711, .142275654,
+                    -.02365671, .07926433, .000000732, .002507799, -.000706373]
+            beta[2] = x
+            args = [Parameter('gravity_beta', value=beta),
+                    Parameter('gravity_enabled', value=True),
+                    Parameter('expected_gravity_params', value=[0.] * 11)]
+            req = SetParametersAtomically.Request(parameters=[p.to_parameter_msg() for p in args])
+            return fixture.result(params.call_async(req)).result.successful
 
-        assert not set_scales(float('nan'))
-        assert set_scales(.9)
+        assert not set_model(float('nan'))
+        assert set_model(.55)
         fixture.wait_until(
-            lambda: all(abs(float(m.effort[2]) - .9 * baseline) < .01 for m in holds()[-10:]),
+            lambda: all(baseline + .02 < float(m.effort[2]) < baseline + .21 for m in holds()[-10:]),
             3, 'fresh gravity on latched MIT HOLD')
     finally:
         peer.node.destroy_client(params)

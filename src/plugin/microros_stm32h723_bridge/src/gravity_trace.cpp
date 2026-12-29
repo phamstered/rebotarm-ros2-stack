@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "microros_stm32h723_bridge/gravity_regressor.hpp"
 #include "microros_stm32h723_bridge/gravity_trace.hpp"
 
 #include <atomic>
@@ -14,6 +15,7 @@
 #include <locale>
 #include <openssl/evp.h>
 #include <sstream>
+#include <filesystem>
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
@@ -71,11 +73,12 @@ struct Row
   int64_t at{now_ns()};
   Goal goal{};
   Reading sample{};
+  SweepFrame sweep{};
   uint8_t phase{};
   size_t pose{}, dropped{}, record_peak{}, command_peak{};
   ArmValues target{};
   std::array<char, 32> name{};
-  std::array<char, 1024> message{};
+  std::array<char, 4096> message{};
 };
 
 struct Publication
@@ -105,6 +108,11 @@ std::string hex(const unsigned char * bytes, size_t count)
 }
 
 }  // namespace
+
+std::string trace_id(const GoalId & goal)
+{
+  return hex(goal.data(), goal.size());
+}
 
 std::string fingerprint(const std::string & path)
 {
@@ -140,6 +148,7 @@ const char * phase_name(uint8_t phase)
     case PHASE_CAPTURING: return "CAPTURING";
     case PHASE_FITTING: return "FITTING";
     case PHASE_ABORTING: return "ABORTING";
+    case PHASE_VERIFY_STOP: return "VERIFY_STOP";
     default: return "UNKNOWN";
   }
 }
@@ -156,17 +165,27 @@ std::string quote(const char * value)
   return result + '"';
 }
 
-template<typename Array>
-std::string vector_json(const Array & values)
+// State vectors contain all six arm coordinates. The ten gravity basis
+// coefficients must be serialized in full. A wire command also includes a
+// seventh motor slot that is logged separately in its own units.
+template<typename T, std::size_t N>
+std::string vector_json(const std::array<T, N> & values)
 {
   std::ostringstream out;
   out.imbue(std::locale::classic());
   out << std::setprecision(17) << '[';
-  for (size_t i = 0; i < 6; ++i) {
+  for (size_t i = 0; i < N; ++i) {
     if (i) {out << ',';}
     if (std::isfinite(values[i])) {out << values[i];} else {out << "null";}
   }
   return out.str() + ']';
+}
+
+std::string arm_json(const std::array<float, 7> & slots)
+{
+  std::array<float, 6> arm;
+  std::copy_n(slots.begin(), arm.size(), arm.begin());
+  return vector_json(arm);
 }
 
 std::string stamp(int64_t ns)
@@ -187,14 +206,17 @@ std::string serialize(const Publication & p)
       << ",\"control_epoch\":" << (c.boot_id ? std::to_string(c.epoch) : "null")
       << ",\"accepted_sequence\":" << (c.boot_id ? std::to_string(c.accepted) : "null")
       << ",\"fault_code\":" << (c.boot_id ? std::to_string(c.fault) : "null")
-      << ",\"q_ref\":" << vector_json(c.q);
+      << ",\"q_ref\":" << arm_json(c.q);
+  out << ",\"gripper_motor_rad\":";
+  if (std::isfinite(c.q[6])) {out << std::setprecision(17) << c.q[6];}
+  else {out << "null";}
   if (c.lease_id) {
     out << ",\"drive\":\"POS_VEL\",\"source_id\":\"" << c.source_id << "\""
-        << ",\"lease_id\":" << c.lease_id << ",\"velocity_limit\":" << vector_json(c.velocity_limit);
+        << ",\"lease_id\":" << c.lease_id << ",\"velocity_limit\":" << arm_json(c.velocity_limit);
   } else {
-    out << ",\"dq_ref\":" << vector_json(c.dq)
-        << ",\"kp\":" << vector_json(c.kp) << ",\"kd\":" << vector_json(c.kd)
-        << ",\"ff\":" << vector_json(c.ff);
+    out << ",\"dq_ref\":" << arm_json(c.dq)
+        << ",\"kp\":" << arm_json(c.kp) << ",\"kd\":" << arm_json(c.kd)
+        << ",\"ff\":" << arm_json(c.ff);
   }
   out << "}\n";
   return out.str();
@@ -212,12 +234,26 @@ std::string serialize(const Row & row, const std::string & hash)
         << ",\"drive\":\"" << (pos_vel ? "POS_VEL" : "MIT") << "\""
         << ",\"gravity_table_version\":2,\"plan_min_mm\":" << gravity_identification::table::kPlanMm
         << ",\"live_min_mm\":" << gravity_identification::table::kLiveMm
-        << ",\"goal_uuid\":\"" << hex(g.uuid.data(), g.uuid.size()) << "\""
+        << ",\"goal_uuid\":\"" << trace_id(g.uuid) << "\""
+        << ",\"command_id\":" << quote(g.command_id.data())
+        << ",\"preview_id\":" << quote(g.preview_id.data())
+        << ",\"profile\":\"" << (g.triple ? "triple" :
+          (g.mode == gravity_identification::kManagedWide ||
+          g.mode == gravity_identification::kManagedPosVelWide ? "wide" : "standard")) << "\""
+        << ",\"feedback_timeout_ms\":" << g.timeout_ms << ",\"transition_speed_rad_s\":" << g.transition_speed
         << ",\"urdf_sha256\":\"" << hash << "\",\"mode\":" << g.mode
+        << ",\"task_kind\":\"" << (g.friction ? "friction" : "gravity")
+        << "\",\"pose_count\":" << g.count << ",\"boot_id\":\"" << g.boot
+        << "\",\"source_id\":\"" << g.source << "\",\"control_epoch\":" << g.epoch
+        << ",\"lease_id\":" << g.lease << ",\"learned_gravity\":" << (g.learned_gravity ? "true" : "false")
         << ",\"joint_mask\":" << g.mask << ",\"settle_s\":" << g.settle
         << ",\"window_s\":" << g.window << ",\"tolerance_rad\":" << g.tolerance
         << ",\"speed_rad_s\":" << g.speed << ",\"drift_rad\":" << g.drift
         << ",\"max_effort_nm\":" << g.limit;
+    out << ",\"compensation_revision\":" << g.compensation_revision
+        << ",\"gravity_model_id\":\"" << gravity_identification::kBasis << "/" << hash << "\""
+        << ",\"gravity_source\":\"" << (pos_vel ? "none" : (g.learned_gravity ? "regressor" : "urdf")) << "\"";
+    if (g.learned_gravity) {out << ",\"gravity_beta\":" << vector_json(g.gravity_beta);}
     if (g.mode == gravity_identification::kManagedMeasured) {
       const gravity_identification::PoseError error{{}, {}, g.tolerance, true};
       ArmValues limits{};
@@ -234,11 +270,18 @@ std::string serialize(const Row & row, const std::string & hash)
         << ",\"target\":" << (row.pose ? vector_json(row.target) : "null");
     if (row.kind == Kind::State) {
       const auto & r = row.sample;
-      const auto ns = r.stamp > 0 && r.stamp < 9.e9 ? std::llround(r.stamp * 1.e9) : 0;
+      const auto ns = r.source_ns > 0 ? r.source_ns : r.stamp > 0 && r.stamp < 9.e9 ? std::llround(r.stamp * 1.e9) : 0;
       out << ",\"kind\":\"state\",\"phase\":\"" << phase_name(row.phase)
           << "\",\"source_ns\":" << stamp(ns) << ",\"q\":" << vector_json(r.position)
           << ",\"dq\":" << vector_json(r.velocity) << ",\"effort\":" << vector_json(r.measured)
-          << ",\"gravity\":" << vector_json(r.model);
+          << ",\"gravity\":" << vector_json(r.model)
+          << ",\"cycle\":" << r.cycle << ",\"gripper\":"
+          << (std::isfinite(r.gripper) ? std::to_string(r.gripper) : "null");
+      if (row.sweep.origin_ns > 0) {
+        out << ",\"sweep_origin_ns\":" << stamp(row.sweep.origin_ns)
+            << ",\"sweep_band\":" << row.sweep.band
+            << ",\"target_speed_rad_s\":" << row.sweep.target_speed;
+      }
     } else {
       out << ",\"kind\":\"event\",\"event\":" << quote(row.name.data())
           << ",\"message\":" << quote(row.message.data());
@@ -258,10 +301,13 @@ public:
   {
     if (fd_ >= 0) {::close(fd_); fd_ = -1;}
   }
-  void open(const GoalId & goal)
+  void open(const Goal & goal)
   {
     abandon();
-    name_ = hex(goal.data(), goal.size()) + ".jsonl";
+    name_ = trace_id(goal.uuid) + ".jsonl";
+    // The 24-pose wide run can exceed 128 MiB at 250 Hz. Keep the
+    // original cap for short runs and allocate no memory proportional to it.
+    max_bytes_ = (goal.count == 24 ? 256U : 128U) * 1024 * 1024;
     part_ = name_ + ".part";
     bytes_ = 0;
     fd_ = ::openat(directory_, part_.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -271,7 +317,7 @@ public:
   {
     if (fd_ < 0) {return;}
     bytes_ += line.size();
-    if (bytes_ > 128U * 1024 * 1024 ||
+    if (bytes_ > max_bytes_ ||
       ::write(fd_, line.data(), line.size()) != static_cast<ssize_t>(line.size()))
     {
       throw std::runtime_error("trace size limit or write failure");
@@ -289,7 +335,7 @@ public:
   }
 private:
   int directory_, fd_{-1};
-  size_t bytes_{0};
+  size_t bytes_{0}, max_bytes_{0};
   std::string name_, part_;
 };
 }  // namespace
@@ -315,6 +361,9 @@ struct Recorder::Impl
   int directory;
   Queue<Row, 512> rows;
   uint64_t token{};
+  std::atomic<uint64_t> opened{0}, completed{0};
+  uint64_t finished_token{};
+  std::atomic<bool> failed{false};
   double last_stamp{-1};
   std::atomic<bool> stopping{false};
   std::thread writer;
@@ -359,15 +408,17 @@ struct Recorder::Impl
         continue;
       }
       try {
-        if (row.kind == Kind::Start) {file.open(row.goal.uuid);}
+        if (row.kind == Kind::Start) {file.open(row.goal);}
         Publication p;
         while (commands.consumed() != row.through && commands.pop(p)) {
           if (p.token == row.token) {file.write(serialize(p));}
         }
         file.write(serialize(row, hash));
-        if (row.kind == Kind::End) {file.finish();}
+        if (row.kind == Kind::Start) {opened.store(row.token);}
+        if (row.kind == Kind::End) {file.finish(); completed.store(row.token);}
       } catch (...) {
         file.abandon();
+        failed.store(true);
         std::fprintf(stderr, "[gravity trace] file incomplete, check directory, size and free space\n");
       }
     }
@@ -405,6 +456,33 @@ std::unique_ptr<Recorder> Recorder::from_environment(const std::string & model) 
   }
 }
 
+std::unique_ptr<Recorder> Recorder::for_task(const std::string & model)
+{
+  const auto * configured = std::getenv("REBOTARM_DYNAMICS_TRACE_DIR");
+  if (configured && *configured) {return from_environment(model);}
+  const auto * home = std::getenv("HOME");
+  if (!home || home[0] != '/') {return nullptr;}
+  const auto dir = std::filesystem::path(home) / ".ros/rebotarm/identification";
+  std::filesystem::create_directories(dir);
+  if (owner.test_and_set(std::memory_order_acquire)) {return nullptr;}
+  try {
+    return std::unique_ptr<Recorder>(new Recorder(dir.c_str(), model));
+  } catch (...) {
+    owner.clear(std::memory_order_release);
+    throw;
+  }
+}
+
+bool Recorder::started() const noexcept
+{
+  return impl_->token && impl_->opened.load() == impl_->token && intact();
+}
+
+bool Recorder::flushed() const noexcept
+{
+  return impl_->finished_token && impl_->completed.load() == impl_->finished_token && intact();
+}
+
 Recorder::~Recorder()
 {
   impl_.reset();
@@ -416,6 +494,8 @@ void Recorder::start(const Goal & goal) noexcept
   Row row{Kind::Start};
   row.goal = goal;
   impl_->token = ++next_token;
+  impl_->finished_token = 0;
+  impl_->failed.store(false);
   impl_->last_stamp = -1;
   losses.store(0, std::memory_order_relaxed);
   commands.reset_peak();
@@ -425,13 +505,15 @@ void Recorder::start(const Goal & goal) noexcept
 }
 
 void Recorder::state(
-  const Reading & r, uint8_t phase, size_t pose, const ArmValues * target) noexcept
+  const Reading & r, uint8_t phase, size_t pose, const ArmValues * target,
+  SweepFrame sweep) noexcept
 {
   if (!impl_->token || r.stamp == impl_->last_stamp) {return;}
   impl_->last_stamp = r.stamp;
   Row row{Kind::State};
   row.phase = phase;
   row.sample = r;
+  row.sweep = sweep;
   if (target) {row.pose = pose + 1; row.target = *target;}
   impl_->emit(row);
 }
@@ -443,6 +525,11 @@ void Recorder::event(const char * name, size_t pose, const ArmValues * target, c
   if (target) {row.pose = pose + 1; row.target = *target;}
   impl_->annotate(row, name, message);
   impl_->emit(row);
+}
+
+bool Recorder::intact() const noexcept
+{
+  return !impl_->failed.load() && !losses.load();
 }
 
 void Recorder::finish(const char * outcome, const char * message) noexcept
@@ -457,6 +544,7 @@ void Recorder::finish(const char * outcome, const char * message) noexcept
   row.dropped = losses.load(std::memory_order_relaxed);
   row.record_peak = impl_->rows.peak();
   row.command_peak = commands.peak();
+  impl_->finished_token = impl_->token;
   impl_->emit(row);
   impl_->token = 0;
 }

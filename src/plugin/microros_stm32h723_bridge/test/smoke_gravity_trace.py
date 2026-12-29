@@ -17,7 +17,7 @@ from smoke_gravity_controller import fixture  # Requires isolated local ROS grap
 
 def check_timeout_trace(peer, full):
     assert not full
-    action = ActionClient(peer.node, gravity.GravityIdentification, gravity.ACTION)
+    action = ActionClient(peer.node, gravity.Identification, gravity.ACTION)
     lease = peer.node.create_publisher(GoalInfo, gravity.LEASE, 1)
     assert action.wait_for_server(timeout_sec=6)
     phases = []
@@ -53,16 +53,17 @@ def check_timeout_trace(peer, full):
                                  for p in (.5, .95, .99, 1)])
     if os.environ.get('REBOTARM_CONTROL_TIMING') == '1':
         print('Control timing', peer.trigger('control_timing'))
-    if not os.environ['REBOTARM_DYNAMICS_TRACE_DIR']:
-        action.destroy()
-        print('PASS J1/J3 timeout with tracing disabled', diagnostic)
-        return
-
     uuid = bytes(handle.goal_id.uuid).hex()
-    path = Path(os.environ['REBOTARM_DYNAMICS_TRACE_DIR']) / (uuid + '.jsonl')
+    root = os.environ.get('REBOTARM_DYNAMICS_TRACE_DIR') or str(Path.home() / '.ros/rebotarm/identification')
+    path = Path(root) / (uuid + '.jsonl')
     fixture.wait_until(path.is_file, label='trace closed')
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert rows[0]['schema'] == 'rebotarm.gravity.trace.v1' and rows[0]['goal_uuid'] == uuid
+    report = json.loads(result.result.report_json)
+    assert rows[0]['command_id'] == report['command_id']
+    assert rows[0]['preview_id'] == peer.preview['preview_id']
+    assert rows[0]['profile'] == 'standard' and rows[0]['task_kind'] == 'gravity'
+    assert report['selected_frames'] == 0 and report['raw_frames'] == report['rejected_frames']
     urdf = Path(fixture.get_package_share_directory('rebotarm_gazebo')) / 'urdf/rebotarm.urdf'
     assert rows[0]['urdf_sha256'] == hashlib.sha256(urdf.read_bytes()).hexdigest()
     assert rows[-1]['kind'] == 'end' and rows[-1]['outcome'] == 'failed'
@@ -73,6 +74,8 @@ def check_timeout_trace(peer, full):
     samples = [r for r in rows if r['kind'] == 'state']
     stamps = [int(r['source_ns']) for r in samples]
     assert stamps == sorted(set(stamps))
+    assert samples[-1]['phase'] == 'VERIFY_STOP'
+    assert all('sweep_band' not in row for row in samples)
     waiting = [r for r in samples if r['phase'] == 'HOLD_SETTLE']
     assert waiting and not any(r['phase'] == 'CAPTURING' for r in samples)
     last = waiting[-1]
@@ -88,6 +91,7 @@ def check_timeout_trace(peer, full):
     assert command['accepted_sequence'] < command['sequence']
     assert int(command['status_source_ns']) > 0 and command['control_epoch'] > 0
     actual = received[command['sequence']]
+    assert command["gripper_motor_rad"] == actual.position[6]
     for key, attr in [('q_ref', 'position'), ('dq_ref', 'velocity'), ('ff', 'effort'),
                       ('kp', 'kp'), ('kd', 'kd')]:
         assert command[key] == list(getattr(actual, attr)[:6])

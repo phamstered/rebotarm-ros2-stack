@@ -69,11 +69,11 @@ ros2_control 控制器层（controller_manager）
 
 `stm32h723_arm.launch.py` 用 launch 参数组合位置控制器与重力/标定。两个只读转发节点保留 `stm32_state_republisher.py` 进程入口及各自的反馈时钟。`_stm32_feedback` 扩展通过 rclcpp 单线程执行器收发消息，复用关节排序和输出缓冲区，逐帧由 Python `FeedbackClock` 判定源时间。动态 TF 不直接订阅 `/stm32/joint_states`：`robot_feedback_republisher` 先做时间戳准入，再发布未降频的 `/robot_feedback/joint_states`，以及按单调时钟限到 **20 Hz** 的 `/robot_feedback/tf_joint_states`。`robot_state_publisher` 把 `/joint_states` 重映射到后者，并设置 `ignore_timestamp=true`（只绕过 RSP 自己的旧 epoch 节流，不绕过 republisher 的准入）。ros2_control 的 `/joint_states` 在硬件 unconfigured 时可能停在最后一次位置，不能用于相机点云的实时 TF。准入规则与 `~/time_sync_status` 见 [数据采集质量](./data-collection)。
 
-[重力辨识](./gravity-identification)的受管模式下，Desk Bridge 将目标交给 `gravity_identification_controller`。MIT 插件独占六轴 effort，POS_VEL 插件只读。专用 JTC 换姿，按同一帧实测角与反馈力矩拟合。仅 MicroRosSystem 发送掩码 MIT 或 V2 命令，可选择在后台记录控制与采样过程。独立的 `/StartGravityID` 只用于旧版独占环境。
+受管七轴轨迹中的 `MicroRosSystem` 托管 `IdentificationManager`。Desk 原生会话通过 Bridge 管理两个独立 ActionServer，提交与预览绑定的目标。管理器在非实时线程检查普通 JTC、夹爪、当前启动代次、租约、场景和实测起点。按段持有 JTC 目标，独占运动，校验取消和停稳。硬件读写路径传递同帧观测和参考，检查实时净空，后台写入原始记录。应用层服务不直接发布电机命令。
 
-受管大行程由桌面预览、控制器独立复核。仅首段允许从[六轴 HOME 附近](./gravity-identification#大行程从-home-附近起步)直接进入采样区间。Bridge 传递已确认的实测起点和原范围，无需 MoveIt 提供在线 HOME，也不更改 JTC 容差。
+[重力辨识](./gravity-identification) 使用 MIT 或 POS_VEL，支持 12 / 24 个不同目标。Jetson 按实测构型构造重力回归矩阵，联合求解 10 个组合参数并留姿验证。普通 MIT 重力控制器在重力采集时使用原始 URDF 模型并抑制摩擦项。POS_VEL 没有 effort 命令。
 
-[自动摩擦辨识](./identification-compensation)使用插件安装的轨迹生成库，由 Desk Bridge 根据实测起点生成单轴轨迹并经当前受管 MIT JTC 下发。小行程默认两档，优先对称往返，只有一侧可用时核对起点和方向再生成单侧轨迹。可选三档由 Bridge 与轨迹库按已确认的起点、实际反馈和限位核对双侧、偏置或单侧方案。三档不与大行程混用。两条路径均可选大行程。重力节点按已加载的六轴 URDF、摩擦轨迹库按测试轴限位，分别重算有效范围并核对已确认的预览。桌面端从带源时间的 JointState 进行正反向配对。参数应用通过控制器的原子参数服务及回读完成，STM32 协议保持不变。
+[摩擦辨识](./identification-compensation) 在普通 MIT 轨迹中完成单轴往返，按档选取匀速段并配对，保留重力补偿。应用报告需单独复核，通过控制器的原子参数接口写入并回读。
 
 硬件 `write()` 转发当轮控制器力矩并按协议槽位限幅，无轨迹积分补偿。常规重力前馈来自 `gravity_compensation_controller`，标定由独立的互斥控制器计算。显式 MIT HOLD 仍可逐帧更新重力，见 [控制器](./controllers#mit-前馈力矩与主动-hold)。
 
@@ -99,7 +99,7 @@ ros2_control 控制器层（controller_manager）
 
 ## MoveIt 与仿真
 
-默认规划和真实 `move_group` 的 URDF 均在 `base_link` 下固定[工作台碰撞盒](./worktable)，顶面 z=0。SRDF 仅免检工作台与固定底座。物理模型与辨识所用的惯量不变，自动重力路径另有独立净空检查。
+默认规划和真实 `move_group` 的 URDF 均在 `base_link` 下固定[工作台碰撞盒](./worktable)，顶面 z=0。SRDF 只豁免工作台与固定底座的接触。两项自动辨识以相同的几何和 SRDF 建立 MoveIt 场景，按段重查并独立核验实时净空。物理模型的惯量不变。
 
 - **独立规划验证**：`rebotarm_moveit_config/demo.launch.py` → `mock_components/GenericSystem`
 - **仿真规划**：`gazebo_demo.launch.py` 包含 `rebotarm_gazebo.launch.py` + `move_group`

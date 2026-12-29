@@ -9,14 +9,29 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
+# Humble collects generated Python extension sources from the previous
+# build. An orphaned Action then breaks imports even after a successful link.
+set(legacy_id "${CMAKE_INSTALL_PREFIX}/share/${PROJECT_NAME}/action/GravityIdentification.action")
+if(EXISTS "${CMAKE_CURRENT_BINARY_DIR}/rosidl_generator_py/${PROJECT_NAME}/action/_gravity_identification.py"
+    OR EXISTS "${legacy_id}" OR IS_SYMLINK "${legacy_id}")
+  message(FATAL_ERROR "Legacy identification Action in overlay. Stop controllers, then run "
+    "python3 src/plugin/${PROJECT_NAME}/scripts/prepare_identification_build.py --archive "
+    "from the workspace root or use clean build and install bases.")
+endif()
+
 find_package(ament_cmake REQUIRED)
 find_package(ament_index_cpp REQUIRED)
+find_package(moveit_core REQUIRED)
+find_package(moveit_msgs REQUIRED)
+find_package(srdfdom REQUIRED)
+find_package(nlohmann_json REQUIRED)
 find_package(controller_interface REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # Pinocchio 4 uses modern FindPython3, while Humble's rosidl_generator_py still
 # consumes the legacy variable through python_cmake_module.
 set(PYTHON_EXECUTABLE "${Python3_EXECUTABLE}" CACHE FILEPATH "Python interpreter" FORCE)
+find_package(Eigen3 REQUIRED)
 find_package(pinocchio REQUIRED)
 # Pinocchio 4 may leave PYTHON_SOABI with a leading dot. Humble's
 # FindPythonExtra prepends another dot, producing an unimportable `..cpython`
@@ -55,15 +70,34 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/PrepareTrajectoryDrive.srv"
   "srv/PrepareGravityRelease.srv"
   "msg/VlaJointChunk.msg"
-  "action/GravityIdentification.action"
+  "action/Identification.action"
+  "srv/IdentificationControl.srv"
   DEPENDENCIES std_msgs action_msgs builtin_interfaces
 )
 
 # Both pluginlib DSOs must see the same bounded command mailbox.
 set(TRACE_LIBRARY ${PROJECT_NAME}_gravity_trace)
-add_library(${TRACE_LIBRARY} SHARED src/gravity_trace.cpp)
+add_library(${TRACE_LIBRARY} SHARED src/gravity_trace.cpp src/gravity_regressor.cpp)
 target_include_directories(${TRACE_LIBRARY} PRIVATE include)
-target_link_libraries(${TRACE_LIBRARY} PRIVATE OpenSSL::Crypto Threads::Threads)
+target_link_libraries(${TRACE_LIBRARY} PRIVATE OpenSSL::Crypto Threads::Threads Eigen3::Eigen)
+
+set(IDENTIFICATION_LIBRARY ${PROJECT_NAME}_identification)
+add_library(${IDENTIFICATION_LIBRARY} SHARED
+  src/friction_regression.cpp
+  src/identification_task.cpp
+  src/identification_manager.cpp
+  src/identification_planner.cpp
+  src/gravity_table.cpp
+  src/gravity_compensation.cpp
+)
+target_include_directories(${IDENTIFICATION_LIBRARY} PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+ament_target_dependencies(${IDENTIFICATION_LIBRARY}
+  ament_index_cpp controller_manager_msgs rclcpp rclcpp_action action_msgs
+  control_msgs moveit_core moveit_msgs trajectory_msgs urdf srdfdom)
+target_link_libraries(${IDENTIFICATION_LIBRARY}
+  pinocchio::pinocchio nlohmann_json::nlohmann_json ${TRACE_LIBRARY})
 
 set(HARDWARE_LIBRARY ${PROJECT_NAME}_hardware)
 add_library(${HARDWARE_LIBRARY} SHARED
@@ -90,16 +124,15 @@ ament_target_dependencies(${HARDWARE_LIBRARY}
 target_link_libraries(${HARDWARE_LIBRARY} yaml-cpp)
 target_link_libraries(${HARDWARE_LIBRARY} ${TRACE_LIBRARY})
 rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
+target_link_libraries(${IDENTIFICATION_LIBRARY} "${cpp_typesupport_target}")
+target_link_libraries(${HARDWARE_LIBRARY} ${IDENTIFICATION_LIBRARY})
 target_link_libraries(${HARDWARE_LIBRARY} "${cpp_typesupport_target}")
 
 pluginlib_export_plugin_description_file(hardware_interface microros_stm32h723_bridge.xml)
 
 set(GRAVITY_CONTROLLER_LIBRARY ${PROJECT_NAME}_gravity_controller)
 add_library(${GRAVITY_CONTROLLER_LIBRARY} SHARED
-  src/gravity_compensation.cpp
-  src/gravity_table.cpp
   src/gravity_compensation_controller.cpp
-  src/gravity_identification_controller.cpp
   src/joint4_calibration_controller.cpp
   src/vla_position_controller.cpp
 )
@@ -122,34 +155,10 @@ ament_target_dependencies(${GRAVITY_CONTROLLER_LIBRARY}
   std_msgs
   std_srvs
 )
-target_link_libraries(${GRAVITY_CONTROLLER_LIBRARY} pinocchio::pinocchio ${TRACE_LIBRARY})
+target_link_libraries(${GRAVITY_CONTROLLER_LIBRARY} pinocchio::pinocchio ${TRACE_LIBRARY} ${IDENTIFICATION_LIBRARY})
 target_link_libraries(${GRAVITY_CONTROLLER_LIBRARY} "${cpp_typesupport_target}")
 pluginlib_export_plugin_description_file(
   controller_interface gravity_compensation_controller.xml)
-
-set(GRAVITY_IDENTIFICATION_NODE gravity_identification_node)
-add_executable(${GRAVITY_IDENTIFICATION_NODE}
-  src/gravity_identification_node.cpp
-  src/gravity_compensation.cpp
-  src/gravity_table.cpp
-)
-target_include_directories(${GRAVITY_IDENTIFICATION_NODE} PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>
-)
-ament_target_dependencies(${GRAVITY_IDENTIFICATION_NODE}
-  urdf
-  ament_index_cpp
-  controller_manager_msgs
-  rcl_interfaces
-  rclcpp
-  rclcpp_action
-  sensor_msgs
-  std_msgs
-)
-target_link_libraries(${GRAVITY_IDENTIFICATION_NODE} pinocchio::pinocchio ${TRACE_LIBRARY})
-target_link_libraries(${GRAVITY_IDENTIFICATION_NODE} "${cpp_typesupport_target}")
-
 
 add_executable(compact_joint_state_bridge src/compact_joint_state_bridge.cpp)
 target_include_directories(compact_joint_state_bridge PRIVATE include)
@@ -169,12 +178,12 @@ install(FILES
   microros_stm32h723_bridge.xml
   gravity_compensation_controller.xml
   DESTINATION share/${PROJECT_NAME})
-install(TARGETS ${TRACE_LIBRARY} ${HARDWARE_LIBRARY} ${GRAVITY_CONTROLLER_LIBRARY}
+install(TARGETS ${TRACE_LIBRARY} ${IDENTIFICATION_LIBRARY} ${HARDWARE_LIBRARY} ${GRAVITY_CONTROLLER_LIBRARY}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
 )
-install(TARGETS ${GRAVITY_IDENTIFICATION_NODE} compact_joint_state_bridge
+install(TARGETS compact_joint_state_bridge
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 install(PROGRAMS
@@ -269,6 +278,7 @@ if(BUILD_TESTING)
   target_include_directories(test_drive_activation PRIVATE include)
   target_link_libraries(test_drive_activation ${HARDWARE_LIBRARY} "${cpp_typesupport_target}")
   ament_target_dependencies(test_drive_activation hardware_interface rclcpp rclcpp_lifecycle sensor_msgs std_srvs)
+  ament_add_pytest_test(test_identification_upgrade test/test_identification_upgrade.py)
   ament_add_pytest_test(test_apply_identification test/test_apply_identification.py)
   ament_add_gtest(test_friction_sweep test/test_friction_sweep.cpp)
   target_include_directories(test_friction_sweep PRIVATE include)
@@ -277,7 +287,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_identification_controller test/test_identification_controller.cpp
     ENV ROS_DOMAIN_ID=201 ROS_LOCALHOST_ONLY=1 TIMEOUT 30)
   target_include_directories(test_identification_controller PRIVATE include)
-  target_link_libraries(test_identification_controller ${GRAVITY_CONTROLLER_LIBRARY})
+  target_link_libraries(test_identification_controller ${GRAVITY_CONTROLLER_LIBRARY} ${TRACE_LIBRARY})
   target_compile_definitions(test_identification_controller PRIVATE
     TEST_URDF="${CMAKE_CURRENT_SOURCE_DIR}/../../rebotarm_gazebo/urdf/rebotarm.urdf")
   ament_target_dependencies(test_identification_controller controller_interface hardware_interface rclcpp rclcpp_lifecycle)
@@ -288,6 +298,18 @@ if(BUILD_TESTING)
   target_include_directories(test_gravity_trace PRIVATE include)
   target_link_libraries(test_gravity_trace ${TRACE_LIBRARY})
   ament_add_pytest_test(test_gravity_geometry test/test_gravity_geometry.py)
+  ament_add_gtest(test_identification_planner test/test_identification_planner.cpp)
+  target_include_directories(test_identification_planner PRIVATE include)
+  target_compile_definitions(test_identification_planner PRIVATE
+    B601_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/../../rebotarm_gazebo/urdf/rebotarm.urdf"
+    B601_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/../../rebotarm_moveit_config/config")
+  target_link_libraries(test_identification_planner ${IDENTIFICATION_LIBRARY})
+  ament_target_dependencies(test_identification_planner moveit_msgs)
+  ament_add_gtest(test_gravity_regressor test/test_gravity_regressor.cpp)
+  target_include_directories(test_gravity_regressor PRIVATE include)
+  target_compile_definitions(test_gravity_regressor PRIVATE
+    B601_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/../../rebotarm_gazebo/urdf/rebotarm.urdf")
+  target_link_libraries(test_gravity_regressor ${TRACE_LIBRARY} ${GRAVITY_CONTROLLER_LIBRARY})
   ament_add_gtest(test_gravity_table test/test_gravity_table.cpp src/gravity_table.cpp)
   target_include_directories(test_gravity_table PRIVATE include)
   target_compile_definitions(test_gravity_table PRIVATE

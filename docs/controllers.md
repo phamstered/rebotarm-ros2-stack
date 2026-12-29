@@ -16,19 +16,16 @@
 - CAN：`relay_real.yaml`（`mode: real`）
 - micro-ROS teleop：`relay_microros_arm.yaml`（`mode: ros2_control`）
 
-## 受管辨识预设
+## 辨识使用普通轨迹控制器
 
-| 模式 | 机械臂位置与速度 | 六轴 effort | 夹爪 |
-|---|---|---|---|
-| 重力辨识 · MIT | `gravity_id_arm_controller` | `gravity_identification_controller` | `gravity_id_gripper_controller` 保持当前位置，必须配置 |
-| 重力辨识 · POS_VEL | `gravity_id_arm_controller` | 无。`gravity_identification_controller` 只读取状态 | `gravity_id_gripper_controller` 保持当前位置，必须配置 |
-| 摩擦辨识 · MIT | `arm_trajectory_controller` | `gravity_compensation_controller` | 配置后由 `gripper_trajectory_controller` 保持 |
+| 受管驱动 | 可执行任务 | 机械臂 | 六轴 effort | 夹爪 |
+| --- | --- | --- | --- | --- |
+| MIT | 重力、摩擦 | `arm_trajectory_controller` | `gravity_compensation_controller` | `gripper_trajectory_controller` |
+| POS_VEL | 重力 | `arm_trajectory_controller` | 无 | `gripper_trajectory_controller` |
 
-三个预设都启用 `joint_state_broadcaster`。激活只建立保持，需在辨识页单独确认运动。重力模式只加载表中对应控制器和广播器，专用 JTC 接收整臂目标，普通 MoveIt、遥操和 J4 标定入口无法复用这些控制器。ROS 内部只允许可信的任务源访问控制接口。不要向专用 JTC 另发目标。MIT 重力控制器使用 `gravity_id/source_time`。POS_VEL 仅允许 `PosVelGravityIdentificationController` 读取 `gravity_id/pos_vel_source_time` 与 `gravity_id/pos_vel_velocity_limit`，不认领命令接口。两者按源时间关联同一帧的角度、速度和实测力矩。STM32 消息和固件无需更改。
+两组都须激活 `joint_state_broadcaster`。辨识管理器独立提供两个 ActionServer，不占用额外命令接口。启动服务不会运动，预览和确认是独立步骤。任务持有普通 JTC 的当前目标，禁止其他任务抢占。硬件插件核验 `gravity_table_version=2`，逐周期检查实测与参考净空。触发 `gravity_table_hold` 后禁止回零。
 
-自动重力的两个预设均须核对 `gravity_table_version=2`。硬件插件逐周期检查六轴实测与参考的桌面净空。触发后 `gravity_table_hold=true` 和 `hold_for_switch=true` 阻止后续运动。此时先核验停止、可靠支撑后失能，不走回零退出。详见[净空模型及适用范围](./gravity-identification#桌面净空)。
-
-见[模式切换](./trajectory-session)、[自动重力辨识](./gravity-identification)和[摩擦往返与参数应用](./identification-compensation)。
+见[模式切换](./trajectory-session)、[重力辨识](./gravity-identification)和[摩擦往返与参数应用](./identification-compensation)。
 
 ## Gazebo 路径
 
@@ -153,9 +150,9 @@ POS_VEL、旧版客户端或驱动、带夹爪的 TCP 目标及自动抓取仍�
 90% 只是电机侧前馈上限，不代表持续输出能力。电机还会叠加位置和速度反馈力矩。
 保持原有 Kp/Kd 和轨迹到位判据，调试时还需核验负载、温升和驱动保护。
 
-- 控制器对模型力矩乘以 `gravity_scales` 再加 `torque_biases`，再叠加逐轴可选的[摩擦前馈](./identification-compensation)，按关节名称限制输出。控制器读取六轴位置和速度，摩擦默认关闭。开启后按实测速度渐入，单轴摩擦增量限制为 0.3 N·m，适用于使用该控制器的 MIT 模式。插件按协议槽位再次限幅。较小配置或零值继续生效，负数及非有限上限拒绝加载。
+- 控制器默认使用 URDF 重力，显式启用后使用 `gravity_beta` 的六轴重力预测，相对模型的修正限速 2 N·m/s。可选[摩擦前馈](./identification-compensation)默认关闭，按实测速度渐入，单轴限制为 0.30 N·m。合计输出按关节名称限幅，插件按协议槽位再次限幅。较小配置或零值继续生效，负数及非有限上限拒绝加载。
 - MIT 轨迹、Teleop、VLA、纯重力和拖动示教使用相同的六轴前馈上限。带夹爪和通用 MIT 增益文件的第七槽为电机轴力矩，夹爪开度换算只作用于位置和速度。六轴重力控制器不写夹爪。无夹爪档、纯重力档和示教的第七槽力矩上限为零。
-- Joint4 标定独立采用 10/6.3 N·m，保留最大修正 1.5 N·m，拟合前按收紧后的上限判断饱和。重力辨识、单电机测试仍走各自的限制。POS_VEL 不允许 effort。
+- Joint4 标定独立采用 10/6.3 N·m，保留最大修正 1.5 N·m，拟合前按收紧后的上限判断饱和。辨识还检查任务上限，单电机测试有独立限制。POS_VEL 不允许 effort。
 - 配套固件支持主动 MIT HOLD 逐帧更新力矩。显式 `~/hold`、`~/hold_for_switch` 锁存位置、速度置零，继续使用当轮重力前馈，不自动恢复旧轨迹。同步控制器须每轮写 effort，未更新或切换接口时旧值清零。
 - 普通启动阶段的 HOLD 在目标改变或收到非零 effort 时转入 TRACK，保留拖动示教和纯重力的运行方式。JTC 正常到位维持末点 TRACK。显式 HOLD 优先级更高，不会被新 effort 切回 TRACK。
 - 升级前核对配套固件。旧版可能拒绝大于 10 N·m 的帧或丢弃 HOLD 前馈。断流、故障及输出关闭时不得依靠旧力矩保持，详见 [异常处理边界](./motor-control-v2#hold-与异常处理的边界)。
@@ -222,7 +219,7 @@ micro-ROS 一键守卫启动：`./scripts/start_arm_teleop.sh`（九段自检：
 DISABLE 一旦发出就保持到下一次 hardware `on_activate`：每帧序号递增，位置、速度、kp、kd、effort 为 0。当前实现不会在 DISABLE 后再跳回 RETURN，也没有轨迹积分项。未进容差时 RETURN 保持挂起，`start_arm_teleop.sh` 的退出清理不会在缺少 `mode=DISABLE, fault_code=0` 时拆掉控制器。现场被托住的臂可以另调 `/microros_stm32h723_hardware/disable` 直接释放输出；这不是回零成功。
 
 
-受管驱动一旦发出本生命周期的 DISABLE，状态查询中的 `ready` 即为 false，包括由 RETURN 正常转入 DISABLE 的情况。控制器仍可短暂显示为 active。重力辨识组要在[关闭证明通过后整组释放](./trajectory-shutdown#重力辨识后回零退出)，才能完成旧会话清理。
+受管驱动一旦发出本生命周期的 DISABLE，状态查询中的 `ready` 即为 false，包括由 RETURN 转入 DISABLE 的情况。控制器仍可短暂显示为 active。执行过辨识的普通轨迹组须在[关闭证明通过后整组释放](./trajectory-shutdown#重力辨识后回零退出)。
 
 ## 拖动示教与手动夹爪
 

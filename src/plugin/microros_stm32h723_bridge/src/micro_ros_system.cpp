@@ -136,13 +136,8 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
       throw std::runtime_error("trajectory_drive_mode must be legacy, MIT or POS_VEL");
     }
     managed_drive_ = trajectory_drive != "legacy";
-    identification_ = parameter_or(info_, "identification", "none");
-    if (identification_ != "none" &&
-      !(identification_ == "friction" && trajectory_drive == "MIT") &&
-      !(gravity_identification_active() && configured_joint_mask_ == 0x7fU && managed_drive_ &&
-      (identification_ == "gravity_pos_vel") == (trajectory_drive == "POS_VEL")))
-    {
-      throw std::runtime_error("invalid identification preset, drive or joint mask");
+    if (parameter_or(info_, "identification", "none") != "none") {
+      throw std::runtime_error("Identification presets were removed. Use ordinary managed JTC and /identification");
     }
     launch_pos_vel_ = trajectory_drive == "POS_VEL";
     pos_vel_drive_.store(launch_pos_vel_);
@@ -243,7 +238,8 @@ hardware_interface::CallbackReturn MicroRosSystem::on_init(
       prepare_drive_service_ = node_->create_service<srv::PrepareTrajectoryDrive>(
         "~/prepare_trajectory_drive",
         std::bind(&MicroRosSystem::prepare_trajectory_drive, this, std::placeholders::_1, std::placeholders::_2));
-      if (gravity_identification_active()) {
+      if (configured_joint_mask_ == 0x7fU) {
+        identification_manager_ = std::make_unique<identification::IdentificationManager>();
         gravity_release_service_ = node_->create_service<srv::PrepareGravityRelease>(
           "~/prepare_gravity_release",
           std::bind(&MicroRosSystem::prepare_gravity_release, this, std::placeholders::_1, std::placeholders::_2));
@@ -282,14 +278,6 @@ std::vector<hardware_interface::StateInterface> MicroRosSystem::export_state_int
     interfaces.emplace_back(
       joint_names_[i], hardware_interface::HW_IF_EFFORT, &state_effort_[protocol_index]);
   }
-  if (gravity_identification_active()) {
-    if (launch_pos_vel_) {
-      // The six arm joints have unit position scale. Only the gripper is converted.
-      interfaces.emplace_back("gravity_id", "pos_vel_velocity_limit", &pos_vel_raw_speed_cap_);
-    }
-    interfaces.emplace_back(
-      "gravity_id", launch_pos_vel_ ? "pos_vel_source_time" : "source_time", &identification_time_);
-  }
   return interfaces;
 }
 
@@ -318,9 +306,14 @@ hardware_interface::return_type MicroRosSystem::prepare_command_mode_switch(
   const std::vector<std::string> & start_interfaces,
   const std::vector<std::string> & stop_interfaces)
 {
-  // Identification owns a single group for this entire activation. In
-  // particular never drop or swap its effort owner while the arm is loaded.
-  if (gravity_identification_active() && !stop_interfaces.empty()) {
+  // Pin the complete ordinary JTC group from the first task until a verified
+  // DISABLE. There is no controller handover at the start or end of a task.
+  if (identification_protected() && !start_interfaces.empty()) {
+    std::lock_guard<std::mutex> lock(motor_control_mutex_);
+    gravity_release_deadline_ = {};
+    return hardware_interface::return_type::ERROR;
+  }
+  if (identification_protected() && !stop_interfaces.empty()) {
     std::scoped_lock lock(status_mutex_, motor_control_mutex_);
     if (!gravity_release_allowed_locked(start_interfaces, stop_interfaces)) {
       gravity_release_deadline_ = {};
@@ -392,7 +385,7 @@ hardware_interface::return_type MicroRosSystem::perform_command_mode_switch(
   {
     return hardware_interface::return_type::ERROR;
   }
-  if (gravity_identification_active() && !stop_interfaces.empty()) {
+  if (identification_protected() && !stop_interfaces.empty()) {
     std::lock_guard<std::mutex> lock(motor_control_mutex_);
     gravity_release_deadline_ = {};
   }
@@ -540,6 +533,7 @@ hardware_interface::CallbackReturn MicroRosSystem::on_activate(const rclcpp_life
     switch_hold_requested_.store(false);
     switch_hold_started_ = false;
     gravity_table_hold_.store(false);
+    identification_used_.store(false);
     motion_inhibited_.store(false);
     session_fault_.store(false);
     disable_sequence_ = 0;
@@ -627,13 +621,23 @@ hardware_interface::return_type MicroRosSystem::read(const rclcpp::Time &, const
   state_position_ = snapshot.position;
   state_velocity_ = snapshot.velocity;
   state_effort_ = snapshot.effort;
-  if (gravity_identification_active()) {
-    // Bind q, dq and measured effort to ONE independently sourced sample.
-    // Invalid admission stops the task, but never suppresses the normal
-    // gravity update (or overrides an explicit hardware stop).
+  if (identification_manager_) {
+    identification::Frame f;
+    f.cycle = ++identification_cycle_;
+    f.received = snapshot.received_at;
     identification_source_ns_ = snapshot.source_ns;
-    identification_time_ = identification_ready(snapshot.source_ns) ?
-      static_cast<double>(snapshot.source_ns) * 1e-9 : 0.0;
+    auto & r = f.sample;
+    r.source_ns = snapshot.source_ns;
+    r.stamp = static_cast<double>(r.source_ns) * 1e-9;
+    r.cycle = f.cycle;
+    std::copy_n(state_position_.begin(), 6, r.position.begin());
+    std::copy_n(state_velocity_.begin(), 6, r.velocity.begin());
+    std::copy_n(state_effort_.begin(), 6, r.measured.begin());
+    std::copy_n(command_position_.begin(), 6, f.reference.begin());
+    r.gripper = f.gripper = state_position_[6];
+    f.gripper_reference = command_position_[6];
+    f.admitted = identification_ready(snapshot.source_ns, &f);
+    identification_manager_->read(f);
   }
   // The synchronous gravity/calibration owner writes every read-update-write
   // cycle, including active HOLD. A skipped or failed update must not reuse
@@ -752,12 +756,12 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     command_mode_.store(msg::JointCommand::MODE_TRACK);
   }
 
-  // The action executor can lag one or more writes. In the two gravity
-  // presets only, freeze on this very write, including after JTC success
-  // and during an explicit return. Never intercept DISABLE or restart a
-  // frozen goal. Existing fresh-state and firmware admission still apply.
-  if (gravity_identification_active() && !switch_hold_started_.load() &&
-    command_mode_.load() != msg::JointCommand::MODE_DISABLE)
+  // Inspect both measured and commanded positions on this very write.
+  // Keep the table interlock on an explicit return after identification.
+  // An explicit DISABLE always wins, even with a stalled action worker.
+  if (identification_busy()) {identification_used_.store(true);}
+  if ((identification_busy() || (identification_used_ && safe_stop_requested_)) &&
+    !switch_hold_started_.load() && command_mode_.load() != msg::JointCommand::MODE_DISABLE)
   {
     const auto clearance = [](const auto & positions) {
         gravity_identification::ArmValues q;
@@ -767,13 +771,16 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
     const auto measured = clearance(state_position_);
     const auto reference = clearance(targets);
     const auto h = measured.mm < reference.mm ? measured : reference;
-    if (!(h.mm >= gravity_identification::table::kLiveMm)) {
-      gravity_table_hold_.store(true);
+    const bool table = !(h.mm >= gravity_identification::table::kLiveMm);
+    const bool permitted = !identification_manager_ || identification_manager_->permit(targets);
+    if (table || !permitted) {
+      if (identification_manager_) {identification_manager_->trip();}
+      gravity_table_hold_.store(table);
       switch_hold_requested_.store(true);
       safe_stop_requested_.store(false);
       if (!freeze_measured()) {return hardware_interface::return_type::ERROR;}
       command_mode_.store(msg::JointCommand::MODE_HOLD);
-      RCLCPP_ERROR(node_->get_logger(), "Gravity table hold: %s clearance %.3f mm", h.link, h.mm);
+      RCLCPP_ERROR(node_->get_logger(), "Identification hold: %s clearance %.3f mm, reference permitted=%d", h.link, h.mm, permitted);
     }
   }
 
@@ -782,7 +789,7 @@ hardware_interface::return_type MicroRosSystem::write(const rclcpp::Time &, cons
            hardware_interface::return_type::ERROR;
   }
 
-  const auto trace_token = gravity_identification_active() ? gravity_trace::active_goal() : 0;
+  const auto trace_token = identification_busy() ? gravity_trace::active_goal() : 0;
   msg::JointCommand message;
   message.header.stamp = node_->now();
   message.mode = command_mode_.load();
@@ -981,11 +988,11 @@ void MicroRosSystem::status_callback(const msg::HardwareStatus::SharedPtr messag
   feedback_cv_.notify_all();
 }
 
-bool MicroRosSystem::identification_ready(int64_t stamp)
+bool MicroRosSystem::identification_ready(int64_t stamp, identification::Frame * frame)
 {
   if (motion_inhibited_.load() || disable_requested_.load() || switch_hold_requested_.load() ||
     safe_stop_requested_.load() || position_claimed_mask_.load() != 127 ||
-    velocity_claimed_mask_.load() != 127 || effort_claimed_mask_.load() != (launch_pos_vel_ ? 0u : 63u) ||
+    velocity_claimed_mask_.load() != 127 || effort_claimed_mask_.load() != (pos_vel_drive_ ? 0u : 63u) ||
     !required_joints_active_.load())
   {
     return false;
@@ -998,7 +1005,15 @@ bool MicroRosSystem::identification_ready(int64_t stamp)
     };
   MotorModeGate::Snapshot drive;
   const auto & hw = status_.header.stamp;
-  return first_hold_ack_ && pos_vel_drive_.load() == launch_pos_vel_ &&
+  if (frame) {
+    frame->boot = drive_boot_id_;
+    frame->epoch = drive_epoch_;
+    frame->source = drive_source_id_;
+    frame->lease = drive_lease_id_;
+    frame->pos_vel = pos_vel_drive_.load();
+    frame->speed_cap = pos_vel_raw_speed_cap_;
+  }
+  return first_hold_ack_ &&
          status_received_ && !status_.fault_code && status_.active_joint_mask == 127 &&
          now - status_received_at_ < std::chrono::milliseconds(250) &&
          status_.mode <= msg::HardwareStatus::MODE_TRACK && status_.last_command_sequence &&
@@ -1008,7 +1023,7 @@ bool MicroRosSystem::identification_ready(int64_t stamp)
          motor_mode_gate_.fresh_snapshot(drive, now, std::chrono::milliseconds(250)) &&
          drive.protocol_version == 4 && drive.verified_joint_mask == 127 &&
          drive.enabled_joint_mask == 127 && drive.selected_joint_mask == 127 &&
-         (!launch_pos_vel_ || (drive.pos_vel_supported_mask == 127 &&
+         (!pos_vel_drive_ || (drive.pos_vel_supported_mask == 127 &&
          drive.mode == msg::JointCommandV2::MODE_TRACK && status_.mode == msg::HardwareStatus::MODE_TRACK &&
          !drive.reject_code)) &&
          drive.mode <= msg::HardwareStatus::MODE_TRACK && drive.last_command_sequence &&
@@ -1032,7 +1047,7 @@ bool MicroRosSystem::drive_ready_locked(const char * inhibit_stage)
       drive_lease_id_, drive_boot_id_, drive_epoch_, now, motor_control_status_timeout_) :
     motor_mode_gate_.mit_rejection(required_joint_mask_, require_motor_control_status_, now,
       motor_control_status_timeout_, managed_drive_, drive_boot_id_, drive_epoch_);
-  if (!reason && gravity_identification_active() && launch_pos_vel_) {
+  if (!reason && identification_busy() && pos_vel_drive_) {
     MotorModeGate::Snapshot drive;
     if (!pos_vel_drive_ || !motor_mode_gate_.fresh_snapshot(drive, now, motor_control_status_timeout_) ||
       drive.protocol_version != 4 || drive.pos_vel_supported_mask != 127 || drive.verified_joint_mask != 127 ||
@@ -1115,7 +1130,7 @@ bool MicroRosSystem::publish_pos_vel(const std::array<double, kJointCount> & tar
   message.mode = msg::JointCommandV2::MODE_TRACK;
   message.active_joint_mask = configured_joint_mask_;
   message.position = encoded.position; message.velocity_limit = encoded.velocity_limit;
-  const auto trace_token = gravity_identification_active() ? gravity_trace::active_goal() : 0;
+  const auto trace_token = identification_busy() ? gravity_trace::active_goal() : 0;
   ControlTiming::publish(control_timing_.get(), message.sequence,
     [&] { pos_vel_publisher_->publish(message); });
   if (trace_token) {
@@ -1318,6 +1333,11 @@ void MicroRosSystem::request_safe_stop(
     response->message = "Gravity table hold latched. RETURN blocked. Verify support before DISABLE";
     return;
   }
+  if (identification_busy()) {
+    response->success = false;
+    response->message = "Identification owns the trajectory. Cancel it and verify stop before RETURN";
+    return;
+  }
   safe_stop_requested_.store(true);
   response->success = true;
   response->message = "safe return requested; monitor /stm32/status for DISABLE confirmation";
@@ -1352,8 +1372,11 @@ void MicroRosSystem::report_trajectory_drive(
   std::ostringstream json;
   json << std::boolalpha << std::setprecision(17)
     << "{\"schema_version\":1,\"managed\":" << report.managed
-    << ",\"identification\":\"" << identification_ << "\""
-    << ",\"gravity_profiles_version\":1,\"gravity_table_version\":2"
+    << ",\"identification\":\"none\",\"identification_action_version\":" << (identification_manager_ ? 2 : 0)
+    << ",\"identification_busy\":" << identification_busy()
+    << ",\"identification_used\":" << identification_protected()
+    << ",\"identification_locked\":" << (identification_manager_ && identification_manager_->locked())
+    << ",\"gravity_table_version\":2"
     << ",\"gravity_table_hold\":" << gravity_table_hold_.load()
     << ",\"resident_switch\":" << report.managed
     << ",\"launch_drive_mode\":\"" << (report.launch_pos_vel ? "POS_VEL" : "MIT") << "\""
@@ -1467,6 +1490,7 @@ void MicroRosSystem::request_disable(
 
 void MicroRosSystem::stop_executor()
 {
+  identification_manager_.reset();
   if (executor_) {
     executor_->cancel();
   }
