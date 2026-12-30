@@ -484,6 +484,47 @@ TEST(IdentificationPreflight, DetectsExcursionsAndRecoversAfterQuietHold)
   EXPECT_TRUE(gate.ready());
 }
 
+TEST(IdentificationPreflight, RefreshesOnEveryLegButCountsOnlyAlternatingDirections)
+{
+  for (double sign : {-1., 1.}) {
+    gi::StartCheck gate;
+    gi::Reading r;
+    const auto step = [&](double q, int n) {
+        r.position[5] = sign * q;
+        for (int i = 0; i < n; ++i) {
+          r.source_ns += 10000000;
+          gate.observe(r);
+        }
+      };
+    step(0., 201);
+    ASSERT_TRUE(gate.ready());
+    step(.003, 40);
+    step(.006, 40);
+    step(.009, 1);
+    EXPECT_STREQ(gate.reason, "observing");
+    EXPECT_DOUBLE_EQ(gate.value, 2000.);
+    step(.009, 229);
+    EXPECT_FALSE(gate.ready());
+    EXPECT_EQ(gate.quiet_ms(), 290);
+    step(.009, 1);
+    EXPECT_TRUE(gate.ready());
+
+    // Allow an earlier hold to expire, then move again in the same direction.
+    step(.012, 2);
+    EXPECT_STREQ(gate.reason, "observing");
+    EXPECT_DOUBLE_EQ(gate.value, 1990.);
+    step(.009, 5);
+    EXPECT_STREQ(gate.reason, "observing");
+    step(.012, 100);
+    EXPECT_STREQ(gate.reason, "oscillation");
+    step(.015, 110);
+    EXPECT_FALSE(gate.ready());
+    EXPECT_STREQ(gate.reason, "observing");
+    step(.015, 121);
+    EXPECT_TRUE(gate.ready());
+  }
+}
+
 TEST(IdentificationStability, UsesRealTimesAndOnlyTheAcceptedWindow)
 {
   std::vector<gi::Reading> samples;
