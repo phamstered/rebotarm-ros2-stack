@@ -5,6 +5,7 @@
 #include "microros_stm32h723_bridge/friction_regression.hpp"
 #include "microros_stm32h723_bridge/gravity_regressor.hpp"
 #include "microros_stm32h723_bridge/identification_manager.hpp"
+#include "microros_stm32h723_bridge/identification_stability.hpp"
 
 namespace microros_stm32h723_bridge::identification
 {
@@ -32,6 +33,7 @@ struct Preview
   bool gravity() const {return kind == "gravity";}
   bool wide() const {return profile == "wide";}
   uint8_t trace_mode() const;
+  std::string anchor_issue(const Frame & current) const;
   void verify(const Frame & current) const;
   Segment segment(Planner & planner, const Frame & from, size_t index) const;
 };

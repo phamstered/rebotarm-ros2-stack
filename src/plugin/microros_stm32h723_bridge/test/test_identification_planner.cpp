@@ -320,6 +320,31 @@ TEST(IdentificationTasks, RestrictsClientInputsAndPinsPreviewToActualPoseAndSess
   EXPECT_TRUE(std::equal(first.poses.begin(), first.poses.end(), second.poses.begin()));
   EXPECT_LT(second.summary["condition"], first.summary["condition"]);
   EXPECT_NO_THROW(first.verify(seed));
+  EXPECT_EQ(first.summary["start_tolerance_rad"], .03);
+  EXPECT_EQ(first.summary["start_quiet_ms"], 300);
+  for (size_t j = 0; j < 6; ++j) {
+    for (double sign : {-1., 1.}) {
+      auto current = seed;
+      current.sample.position[j] += sign * .030;
+      current.sample.velocity[j] = sign * .020;
+      EXPECT_NO_THROW(first.verify(current));
+      current.sample.velocity[j] = sign * .020001;
+      EXPECT_TRUE(first.anchor_issue(current).empty());
+      EXPECT_THROW(first.verify(current), std::runtime_error);
+      current.sample.velocity[j] = 0.;
+      current.sample.position[j] += sign * .000001;
+      EXPECT_NE(first.anchor_issue(current).find("J" + std::to_string(j + 1)), std::string::npos);
+      EXPECT_THROW(first.verify(current), std::runtime_error);
+      current = seed;
+      current.sample.position[j] = NAN;
+      EXPECT_THROW(first.verify(current), std::runtime_error);
+    }
+  }
+  auto shifted = seed;
+  shifted.sample.position[5] += .004;
+  EXPECT_NO_THROW(first.verify(shifted));
+  EXPECT_EQ(first.segment(planner, shifted, 0).knots.front().q, shifted.sample.position);
+  EXPECT_EQ(gi::kStartTolerance, .003);
   for (int i = 0; i < 12; ++i) {
     auto other = seed;
     switch (i) {
@@ -327,7 +352,7 @@ TEST(IdentificationTasks, RestrictsClientInputsAndPinsPreviewToActualPoseAndSess
       case 1: ++other.epoch; break;
       case 2: ++other.lease; break;
       case 3: ++other.source; break;
-      case 4: other.sample.position[2] += .004; break;
+      case 4: other.sample.position[2] += .030001; break;
       case 5: other.sample.velocity[0] = .021; break;
       case 6: other.reference[1] += .001; break;
       case 7: other.gripper += .01; break;

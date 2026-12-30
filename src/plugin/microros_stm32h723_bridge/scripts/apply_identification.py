@@ -92,6 +92,18 @@ def verified_run(report, count):
     return settings, segments
 
 
+def check_stability(evidence):
+    """Check internal consistency only. No torque-noise cutoffs or refitting."""
+    if not isinstance(evidence, dict):
+        raise ValueError('missing gravity window stability')
+    names = ('position_span_rad', 'velocity_peak_rad_s', 'velocity_rms_rad_s',
+             'effort_std_nm', 'effort_span_nm', 'effort_slope_nm_s', 'effort_half_delta_nm')
+    for span, peak, rms, std, amplitude, _, delta in zip(*(vector(evidence.get(k), 6, k) for k in names)):
+        if (min(span, peak, rms, std, amplitude) < 0 or peak > .020 or rms > peak + 1e-9
+                or std > amplitude / 2 + 1e-9 or abs(delta) > amplitude + 1e-9):
+            raise ValueError('inconsistent gravity window stability')
+
+
 def gravity_proof(report):
     count = report['pose_count']
     settings, segments = verified_run(report, count)
@@ -143,6 +155,8 @@ def gravity_proof(report):
                     number(window.get('min_sample_clearance_mm'), 'sample clearance') < 80)
                 or (not (measured or plateau) and 'min_sample_clearance_mm' in window)):
             raise ValueError('incomplete or out-of-order gravity window')
+        if 'start_check' in plan or 'stability' in window:
+            check_stability(window.get('stability'))
         end = int(window['last_ns'])
         total += window['count']
         if window['review_mask']:

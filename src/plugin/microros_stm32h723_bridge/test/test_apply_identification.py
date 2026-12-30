@@ -45,6 +45,29 @@ def report(kind='gravity'):
     return dict(**result, joints=rows, axis=2, profile='standard', bands=bands)
 
 
+def test_stability_is_optional_for_legacy_and_descriptive_only():
+    data = report()
+    app.gravity_proof(data)
+    data['preview']['start_check'] = {'ready': False}  # Preview may precede final confirmation.
+    with pytest.raises(ValueError, match='missing gravity window stability'):
+        app.gravity_proof(data)
+    for row in data['windows']:
+        row['stability'] = dict(position_span_rad=[.002]*6, velocity_peak_rad_s=[.02]*6,
+                                velocity_rms_rad_s=[.009]*6, effort_std_nm=[.5]*6,
+                                effort_span_nm=[1.]*6, effort_slope_nm_s=[-2.]*6,
+                                effort_half_delta_nm=[-.7]*6)
+    app.gravity_proof(data)
+    for key, bad in (('effort_std_nm', [.51]*6), ('effort_slope_nm_s', [float('nan')]*6),
+                     ('effort_half_delta_nm', [1.1]*6), ('effort_span_nm', [1.]*5),
+                     ('velocity_peak_rad_s', [.020001]*6), ('velocity_rms_rad_s', [.021]*6)):
+        evidence = data['windows'][1]['stability']
+        saved = evidence[key]
+        evidence[key] = bad
+        with pytest.raises(ValueError):
+            app.gravity_proof(data)
+        evidence[key] = saved
+
+
 def test_require_valid_feedforward_source_for_each_drive_and_task():
     data = report('friction')
     plan = data['preview']

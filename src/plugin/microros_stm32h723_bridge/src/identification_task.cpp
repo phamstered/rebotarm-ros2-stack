@@ -38,20 +38,49 @@ uint8_t Preview::trace_mode() const
   return sampling == gi::Sampling::RelaxJ13 ? gi::kManagedMeasured : gi::kManaged;
 }
 
-void Preview::verify(const Frame & f) const
+std::string Preview::anchor_issue(const Frame & f) const
 {
   if (!f.admitted || f.pos_vel != seed.pos_vel || f.boot != seed.boot || f.epoch != seed.epoch ||
     f.source != seed.source || f.lease != seed.lease || f.speed_cap != seed.speed_cap ||
     compensation_state().revision.load() != revision)
   {
-    throw std::runtime_error("驱动、会话或补偿参数已变化，请重新预览");
+    return "驱动、会话或补偿参数已变化，请重新预览";
   }
-  if (!gi::stationary(f.sample.position, seed.sample.position, f.sample.velocity, .02,
-    gi::kStartTolerance) || std::abs(f.gripper - seed.gripper) > .001 ||
-    std::abs(f.gripper_reference - seed.gripper_reference) > 1e-6 ||
-    gi::largest_delta(f.reference, seed.reference) > 1.e-5)
+  if (!(std::abs(f.gripper - seed.gripper) <= .001) ||
+    !(std::abs(f.gripper_reference - seed.gripper_reference) <= 1e-6))
   {
-    throw std::runtime_error("起点变化超过 0.003 rad、夹爪变化或尚未停稳，请重新预览");
+    return "夹爪位置或参考值已变化，请重新预览";
+  }
+  for (size_t j = 0; j < gi::kArmDof; ++j) {
+    const auto q = f.sample.position[j], origin = seed.sample.position[j];
+    if (!(q >= origin - gi::kPreviewStartTolerance && q <= origin + gi::kPreviewStartTolerance)) {
+      return "J" + std::to_string(j + 1) + " 预览起点偏差 " + std::to_string(std::abs(q - origin)) +
+             " rad，要求 ≤ 0.030 rad，请重新预览";
+    }
+    if (!(std::abs(f.reference[j] - seed.reference[j]) <= 1.e-5)) {
+      return "J" + std::to_string(j + 1) + " 轨迹参考值已变化，请重新预览";
+    }
+    if (!std::isfinite(f.sample.velocity[j]) || !std::isfinite(f.sample.measured[j])) {
+      return "J" + std::to_string(j + 1) + " 反馈无效，请重新预览";
+    }
+  }
+  return {};
+}
+
+void Preview::verify(const Frame & f) const
+{
+  const auto issue = anchor_issue(f);
+  if (!issue.empty()) {throw std::runtime_error(issue);}
+  for (size_t j = 0; j < gi::kArmDof; ++j) {
+    const auto speed = std::abs(f.sample.velocity[j]);
+    if (speed > gi::kStillVelocity) {
+      throw std::runtime_error("J" + std::to_string(j + 1) + " 核验时速度绝对值 " +
+              std::to_string(speed) + " rad/s，要求 ≤ 0.020 rad/s");
+    }
+    // Friction's first knot, unlike gravity's, is fixed by the confirmed sweep.
+    if (!gravity() && std::abs(f.sample.position[j] - seed.sample.position[j]) > gi::kStartTolerance) {
+      throw std::runtime_error("摩擦往返首段接缝偏差超过 0.003 rad，请重新预览");
+    }
   }
 }
 
@@ -184,6 +213,7 @@ Preview plan_task(
   plan.token = make_id();
   plan.summary = {{"preview_id", plan.token}, {"kind", kind}, {"model_id", model_id},
     {"drive", frame.pos_vel ? "POS_VEL" : "MIT"}, {"pose_count", plan.count},
+    {"start_tolerance_rad", gi::kPreviewStartTolerance}, {"start_quiet_ms", 300},
     {"scene", live ? "move_group" : "local_moveit"}, {"start", q}, {"gripper_m", frame.gripper},
     {"segments", segments}, {"duration_s", duration}, {"clearance_mm", clearance},
     {"peak_effort_nm", maximum}, {"settings", settings}, {"valid_for_s", 120}};

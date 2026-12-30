@@ -125,6 +125,7 @@ struct IdentificationManager::Impl
     uint64_t generation{};
     Clock::time_point retire_after{};
     Json last = Json::object();
+    std::string invalidated;
   };
 
   // The controller manager calls read/permit. It never enters ROS action
@@ -141,6 +142,9 @@ struct IdentificationManager::Impl
   std::condition_variable arrived;
   std::array<Endpoint, 2> endpoints;
   Frame latest;
+  gi::StartCheck start_check;
+  std::optional<Preview> planning_seed;
+  std::string planning_issue;
   std::deque<Frame> frames;
   bool previewing{};
   std::string owner, command;
@@ -228,12 +232,49 @@ struct IdentificationManager::Impl
     if (owned) {compensation_state().task.store(Task::Idle);}
   }
 
+  // Must hold guard. A speed excursion resets readiness, whereas changes
+  // to the preview anchor invalidate the token even between status polls.
+  void observe_start(const Frame & f)
+  {
+    const auto gap = f.sample.source_ns - latest.sample.source_ns;
+    const bool reset = !fresh(f) || gap < 0 ||
+      f.boot != latest.boot || f.epoch != latest.epoch || f.source != latest.source ||
+      f.lease != latest.lease || f.pos_vel != latest.pos_vel || f.speed_cap != latest.speed_cap ||
+      (latest.cycle && f.cycle != latest.cycle + 1) || gap >= 250000000;
+    if (reset) {start_check.reset();}
+    if (fresh(f)) {start_check.observe(f.sample);}
+    if (owned) {return;}
+    const auto invalid = [&](const Preview & p) -> std::string {
+        if (reset || !fresh(f, p.timeout_ms) || gap >= p.timeout_ms * 1.e6) {
+          return "预览期间反馈中断或会话变化，请重新预览";
+        }
+        return p.anchor_issue(f);
+      };
+    if (planning_seed && planning_issue.empty()) {planning_issue = invalid(*planning_seed);}
+    for (auto & ep : endpoints) {
+      if (!ep.preview) {continue;}
+      ep.invalidated = invalid(*ep.preview);
+      if (!ep.invalidated.empty()) {ep.preview.reset();}
+    }
+  }
+
+  Json start_status(const Endpoint & ep) const
+  {
+    const bool current = fresh(latest, 50.);
+    return {{"ready", current && start_check.ready()}, {"revision", start_check.revision},
+      {"quiet_ms", current ? start_check.quiet_ms() : 0},
+      {"reason", current ? start_check.reason : "feedback"},
+      {"axis", current ? start_check.axis : 0}, {"value", current ? start_check.value : 0.},
+      {"invalidated", ep.invalidated}};
+  }
+
   void drain()
   {
     std::lock_guard<std::mutex> lock(guard);
     Frame f;
     while (input.pop(f)) {
       const bool same = f.sample.source_ns == latest.sample.source_ns;
+      observe_start(f);
       latest = f;
       if (!owned || (same && f.admitted)) {continue;}
       if (frames.size() >= 1024) {locked = true; break;}
@@ -321,6 +362,12 @@ struct IdentificationManager::Impl
       ep.preview.reset();
       generation = ++ep.generation;
       seed = latest;
+      ep.invalidated.clear();
+      planning_seed.emplace();
+      planning_seed->seed = seed;
+      planning_seed->kind = req.kind;
+      planning_seed->revision = compensation_state().revision.load();
+      planning_issue.clear();
       previewing = true;
     }
     try {
@@ -340,7 +387,11 @@ struct IdentificationManager::Impl
       if (!ep.server || ep.stopping || ep.generation != generation || !fresh(latest, plan.timeout_ms)) {
         throw std::runtime_error("预览期间会话已变化，请重试");
       }
-      plan.verify(latest);
+      planning_seed.reset();
+      if (!planning_issue.empty()) {throw std::runtime_error(planning_issue);}
+      const auto issue = plan.anchor_issue(latest);
+      if (!issue.empty()) {throw std::runtime_error(issue);}
+      plan.summary["start_check"] = start_status(ep);
       plan.summary["session"] = {{"manager_pid", ::getpid()}, {"boot_id", std::to_string(seed.boot)},
         {"source_id", std::to_string(seed.source)}, {"control_epoch", seed.epoch}, {"lease_id", seed.lease}};
       ep.preview = std::move(plan);
@@ -348,6 +399,7 @@ struct IdentificationManager::Impl
       return ep.preview->summary;
     } catch (...) {
       std::lock_guard<std::mutex> lock(guard);
+      planning_seed.reset();
       previewing = false;
       throw;
     }
@@ -383,6 +435,7 @@ struct IdentificationManager::Impl
           {"owner", owner}, {"command_id", command}, {"locked", bool(locked)}, {"version", 2},
           {"ready", fresh(latest)}, {"manager_pid", ::getpid()}, {"boot_id", std::to_string(latest.boot)},
           {"control_epoch", latest.epoch}, {"drive", latest.pos_vel ? "POS_VEL" : "MIT"},
+          {"start_check", start_status(ep)},
           {"last", ep.last}};
         rep.state_json = s.dump();
       }
@@ -403,7 +456,7 @@ struct IdentificationManager::Impl
           != std::string::npos || !ep.preview || ep.stopping || !ep.server ||
           g->preview_id != ep.preview->token || ep.preview->expires <= Clock::now() ||
           previewing || shutdown || owned || locked || moving[0] || moving[1] ||
-          !fresh(latest, ep.preview->timeout_ms))
+          !start_check.ready() || !fresh(latest, std::min(50., ep.preview->timeout_ms)))
         {
           return reject;
         }
@@ -616,6 +669,27 @@ struct IdentificationManager::Impl
     {
       std::lock_guard<std::mutex> lock(guard);
       if (moving[0] || moving[1]) {throw std::runtime_error("已有在途轨迹");}
+      if (!task.pose) {
+        p.verify(latest);
+        if (!fresh(latest, std::min(50., p.timeout_ms))) {
+          throw std::runtime_error("首段发送前反馈过期，未下发轨迹");
+        }
+        if (!start_check.ready()) {
+          const auto joint = start_check.axis ? "J" + std::to_string(start_check.axis) + " " : "";
+          const std::string reason = start_check.reason;
+          const auto why = reason == "oscillation" ? "反复换向" :
+            reason == "observing" ? "位移后观察中" :
+            reason == "history" ? "连续反馈不足 2 s" :
+            reason == "gap" ? "反馈间隔过长" :
+            reason == "speed" ? "近期速度超限" :
+            reason == "span" ? "近期位置变化过大" : "等待静稳";
+          throw std::runtime_error("首段发送前" + joint + why + "，连续静稳 " +
+                  std::to_string(start_check.quiet_ms()) + "/300 ms，未下发轨迹");
+        }
+        if (gi::largest_delta(latest.sample.position, from) > gi::kStartTolerance) {
+          throw std::runtime_error("首段接缝偏差超过 0.003 rad，未下发轨迹");
+        }
+      }
     }
     const Corridor gate{task.frame.reference, p.gravity() ? from : leg.low,
       p.gravity() ? knots.back().q : leg.high, p.seed.gripper_reference};
@@ -776,9 +850,14 @@ struct IdentificationManager::Impl
         for (size_t j = 0; j < 6; ++j) {mean[j] += sample.position[j] / window.samples.size();}
       }
       task.previous_mean = mean;
+      const auto quality = gi::window_stability(window.samples);
       task.windows_used.push_back({{"pose", task.pose + 1}, {"count", window.samples.size()},
         {"first_ns", std::to_string(window.samples.front().source_ns)},
         {"last_ns", std::to_string(window.samples.back().source_ns)},
+        {"stability", {{"position_span_rad", quality.position_span},
+          {"velocity_peak_rad_s", quality.velocity_peak}, {"velocity_rms_rad_s", quality.velocity_rms},
+          {"effort_std_nm", quality.effort_std}, {"effort_span_nm", quality.effort_span},
+          {"effort_slope_nm_s", quality.effort_slope}, {"effort_half_delta_nm", quality.effort_half_delta}}},
         {"position", mean}, {"measured_effort_nm", data.measured},
         {"nominal_effort_nm", data.nominal}, {"review_mask", review}});
       if (check_scene) {task.windows_used.back()["min_sample_clearance_mm"] = sample_clearance;}
