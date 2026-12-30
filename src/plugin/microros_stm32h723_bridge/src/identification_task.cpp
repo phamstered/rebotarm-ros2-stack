@@ -33,7 +33,9 @@ double field(const Json & cfg, const char * key, double fallback, double min, do
 uint8_t Preview::trace_mode() const
 {
   if (seed.pos_vel) {return wide() ? gi::kManagedPosVelWide : gi::kManagedPosVel;}
-  return wide() ? gi::kManagedWide : (relaxed ? gi::kManagedMeasured : gi::kManaged);
+  if (wide()) {return gi::kManagedWide;}
+  if (sampling == gi::Sampling::MeasuredJ123) {return gi::kManagedMeasuredJ123;}
+  return sampling == gi::Sampling::RelaxJ13 ? gi::kManagedMeasured : gi::kManaged;
 }
 
 void Preview::verify(const Frame & f) const
@@ -94,7 +96,7 @@ Preview plan_task(
     const auto & key = entry.key();
     if (key == "profile" || key == "drive" || key == "max_effort_nm" || key == "timeout_ms" ||
       (plan.gravity() && (key == "pose_count" || key == "joint_mask" || key == "relax_j13" ||
-      key == "speed" || key == "settle_s" || key == "window_s")) ||
+      key == "sampling_policy" || key == "speed" || key == "settle_s" || key == "window_s")) ||
       (!plan.gravity() && key == "axis")) {continue;}
     throw std::invalid_argument("未知辨识参数 " + key);
   }
@@ -115,14 +117,20 @@ Preview plan_task(
     }
     plan.count = size_t(count);
     plan.mask = uint32_t(mask);
-    plan.relaxed = settings.value("relax_j13", false);
+    if (settings.value("relax_j13", false)) {plan.sampling = gi::Sampling::RelaxJ13;}
+    if (settings.contains("sampling_policy")) {
+      if (settings.at("sampling_policy") != "measured_j123" || plan.sampling != gi::Sampling::Strict) {
+        throw std::invalid_argument("未知或重复的采样策略");
+      }
+      plan.sampling = gi::Sampling::MeasuredJ123;
+    }
     plan.speed = field(settings, "speed", .15, .001, .15);
     plan.settle = field(settings, "settle_s", 1.5, .01, 60.);
     plan.window = field(settings, "window_s", 1., .1, 60.);
-    if ((plan.relaxed && (plan.wide() || frame.pos_vel)) ||
+    if ((plan.sampling != gi::Sampling::Strict && (plan.wide() || frame.pos_vel)) ||
       (frame.pos_vel && plan.speed > frame.speed_cap))
     {
-      throw std::invalid_argument("仅 MIT 小行程允许放宽 J1、J3，POS_VEL 还须核对速度上限");
+      throw std::invalid_argument("仅 MIT 小行程允许放宽采样容差，POS_VEL 还须核对速度上限");
     }
     plan.poses = gi::gravity_poses(gi::kCenters, gi::kAmplitudes,
       plan.wide() ? &planner.wide : nullptr, plan.count);
@@ -165,6 +173,9 @@ Preview plan_task(
     {"scene", live ? "move_group" : "local_moveit"}, {"start", q}, {"gripper_m", frame.gripper},
     {"segments", segments}, {"duration_s", duration}, {"clearance_mm", clearance},
     {"peak_effort_nm", maximum}, {"settings", settings}, {"valid_for_s", 120}};
+  if (plan.sampling == gi::Sampling::MeasuredJ123) {
+    plan.summary["tolerance_by_joint_rad"] = gi::PoseError{{}, {}, .03, plan.sampling}.limits();
+  }
   plan.summary["gravity_source"] = frame.pos_vel ? "none" :
     (plan.learned_gravity ? "regressor" : "urdf");
   if (plan.learned_gravity) {plan.summary["gravity_beta"] = plan.gravity_beta;}

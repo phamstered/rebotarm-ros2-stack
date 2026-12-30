@@ -41,6 +41,7 @@ public:
   Segment friction(
     const ArmValues & from, double opening, unsigned axis, const std::string & profile,
     double effort);
+  double check_sample(const ArmValues & q, double opening, size_t pose) const;
   ArmValues nominal(const ArmValues & q);
   ArmRanges hard{}, wide{};
 

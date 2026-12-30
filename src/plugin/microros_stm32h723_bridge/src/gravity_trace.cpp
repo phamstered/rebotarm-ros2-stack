@@ -254,11 +254,13 @@ std::string serialize(const Row & row, const std::string & hash)
         << ",\"gravity_model_id\":\"" << gravity_identification::kBasis << "/" << hash << "\""
         << ",\"gravity_source\":\"" << (pos_vel ? "none" : (g.learned_gravity ? "regressor" : "urdf")) << "\"";
     if (g.learned_gravity) {out << ",\"gravity_beta\":" << vector_json(g.gravity_beta);}
-    if (g.mode == gravity_identification::kManagedMeasured) {
-      const gravity_identification::PoseError error{{}, {}, g.tolerance, true};
-      ArmValues limits{};
-      for (size_t j = 0; j < limits.size(); ++j) {limits[j] = error.limit(j);}
-      out << ",\"tolerance_by_joint_rad\":" << vector_json(limits);
+    const bool measured = g.mode == gravity_identification::kManagedMeasuredJ123;
+    if (measured || g.mode == gravity_identification::kManagedMeasured) {
+      using gravity_identification::Sampling;
+      if (measured) {out << ",\"sampling_policy\":\"measured_j123\"";}
+      const gravity_identification::PoseError error{{}, {}, g.tolerance,
+        measured ? Sampling::MeasuredJ123 : Sampling::RelaxJ13};
+      out << ",\"tolerance_by_joint_rad\":" << vector_json(error.limits());
     }
   } else if (row.kind == Kind::End) {
     out << ",\"kind\":\"end\",\"outcome\":" << quote(row.name.data())

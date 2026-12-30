@@ -97,9 +97,18 @@ def gravity_proof(report):
     settings, segments = verified_run(report, count)
     mask, windows = report.get('joint_mask'), report.get('windows')
     relax = settings.get('relax_j13', False)
+    measured = 'sampling_policy' in settings
+    limits = [.055, .040, .065, .030, .030, .030] if measured else [.055, .03, .055, .03, .03, .03]
+    allowed_mask = 7 if measured else (5 if relax else 0)
+    if measured:
+        if (settings['sampling_policy'] != 'measured_j123' or relax
+                or report['preview'].get('tolerance_by_joint_rad') != limits):
+            raise ValueError('invalid measured sampling policy or limits')
+    elif 'tolerance_by_joint_rad' in report['preview']:
+        raise ValueError('unexpected sampling tolerance')
     if (report.get('basis') != BASIS[:-1] or settings.get('pose_count') != count
             or settings.get('profile') not in ('standard', 'wide') or type(relax) is not bool
-            or (relax and (settings['drive'] != 'MIT' or settings['profile'] != 'standard'))
+            or ((relax or measured) and (settings['drive'] != 'MIT' or settings['profile'] != 'standard'))
             or type(mask) is not int or mask <= 0 or mask & ~62 or mask != settings.get('joint_mask')
             or not isinstance(windows, list) or len(windows) != count or report.get('rank') != 10
             or not 1 <= number(report.get('condition'), 'condition') <= 100
@@ -114,7 +123,9 @@ def gravity_proof(report):
                 or not positive_id(window.get('first_ns')) or not positive_id(window.get('last_ns'))
                 or not end < int(window['first_ns']) < int(window['last_ns'])
                 or type(window.get('review_mask')) is not int
-                or window['review_mask'] not in ((0, 1, 4, 5) if relax else (0,))):
+                or window['review_mask'] & ~allowed_mask
+                or (measured and number(window.get('min_sample_clearance_mm'), 'sample clearance') < 80)
+                or (not measured and 'min_sample_clearance_mm' in window)):
             raise ValueError('incomplete or out-of-order gravity window')
         end = int(window['last_ns'])
         total += window['count']
@@ -122,7 +133,7 @@ def gravity_proof(report):
             review.append(i)
         position = vector(window.get('position'), 6, 'position')
         for j, (actual, target) in enumerate(zip(position, leg['target'])):
-            allowed = .055 if window['review_mask'] & (1 << j) else .030
+            allowed = limits[j] if window['review_mask'] & (1 << j) else .030
             if abs(actual - target) > allowed + 1e-9:
                 raise ValueError('position outside sampling tolerance')
         vector(window.get('measured_effort_nm'), 6, 'measured_effort_nm')
@@ -145,6 +156,8 @@ def gravity_proof(report):
 
 def friction_proof(report, selected):
     settings, segments = verified_run(report, 1)
+    if 'sampling_policy' in settings or 'tolerance_by_joint_rad' in report['preview']:
+        raise ValueError('gravity sampling policy on friction task')
     axis, profile = report.get('axis'), report.get('profile')
     targets = [.08, .16]
     if profile == 'triple':

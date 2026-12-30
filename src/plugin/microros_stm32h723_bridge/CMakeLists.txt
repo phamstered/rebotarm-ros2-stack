@@ -328,6 +328,8 @@ if(BUILD_TESTING)
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_trace.py)
   add_test(NAME managed_gravity_measured_window
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_window.py)
+  add_test(NAME managed_gravity_measured_j123_window
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_window.py)
   add_test(NAME managed_gravity_pos_vel_window
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/smoke_gravity_window.py --preset gravity_pos_vel)
   add_test(NAME managed_gravity_lifecycle
@@ -349,11 +351,13 @@ if(BUILD_TESTING)
   set_tests_properties(managed_gravity_lifecycle managed_gravity_home_lifecycle managed_friction_lifecycle
     managed_gravity_reset_lifecycle managed_gravity_return_lifecycle managed_gravity_trace
     managed_gravity_pos_vel_return managed_gravity_pos_vel_reset
-    managed_gravity_measured_window managed_gravity_pos_vel_window
+    managed_gravity_measured_window managed_gravity_measured_j123_window managed_gravity_pos_vel_window
     managed_gravity_table managed_gravity_pos_vel_table
     managed_gravity_capture_table managed_gravity_pos_vel_capture_table
     PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE
     ENVIRONMENT "ROS_DOMAIN_ID=203;ROS_LOCALHOST_ONLY=1;FASTRTPS_DEFAULT_PROFILES_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../../joint_state_relay/config/fastdds_udp.xml")
+  set_property(TEST managed_gravity_measured_j123_window
+    APPEND PROPERTY ENVIRONMENT "TEST_MEASURED_J123=1")
   set_property(TEST managed_gravity_table managed_gravity_pos_vel_table
     APPEND PROPERTY ENVIRONMENT "TEST_GRAVITY_PHASE=3")
   set_property(TEST managed_gravity_capture_table managed_gravity_pos_vel_capture_table

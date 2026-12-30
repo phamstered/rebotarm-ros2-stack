@@ -83,11 +83,23 @@ struct PoseError
 {
   ArmValues measured, target;
   double tolerance;
-  bool measured_j13{false};
+  Sampling sampling{Sampling::Strict};
 
   double limit(std::size_t joint) const
   {
-    return measured_j13 && (joint == 0 || joint == 2) ? kMeasuredTolerance : tolerance;
+    if (sampling == Sampling::MeasuredJ123) {
+      if (joint == 1) {return .040;}
+      if (joint == 2) {return .065;}
+    }
+    return sampling != Sampling::Strict && (joint == 0 || joint == 2) ?
+           kMeasuredTolerance : tolerance;
+  }
+
+  ArmValues limits() const
+  {
+    ArmValues result{};
+    for (size_t j = 0; j < result.size(); ++j) {result[j] = limit(j);}
+    return result;
   }
 
   bool within() const
@@ -100,10 +112,11 @@ struct PoseError
 
   uint8_t review_mask() const
   {
-    if (!measured_j13) {return 0;}
     uint8_t mask = 0;
-    for (std::size_t j : {0u, 2u}) {
-      if (std::abs(measured[j] - target[j]) > tolerance) {mask |= 1u << j;}
+    for (std::size_t j = 0; j < kArmDof; ++j) {
+      if (limit(j) > tolerance && std::abs(measured[j] - target[j]) > tolerance) {
+        mask |= 1u << j;
+      }
     }
     return mask;
   }
@@ -123,7 +136,10 @@ struct PoseError
   {
     std::string detail = "第 " + std::to_string(pose + 1) + " 姿，采样容差 " +
       std::to_string(tolerance) + " rad";
-    if (measured_j13) {detail += "（J1、J3 为 0.055 rad）";}
+    if (sampling == Sampling::RelaxJ13) {detail += "（J1、J3 为 0.055 rad）";}
+    if (sampling == Sampling::MeasuredJ123) {
+      detail += "（按实测姿态采样，J1 0.055、J2 0.040、J3 0.065 rad）";
+    }
     for (std::size_t j = 0; j < kArmDof; ++j) {
       const auto delta = std::abs(measured[j] - target[j]);
       if (delta <= limit(j)) {continue;}
@@ -137,8 +153,13 @@ struct PoseError
 inline std::string review_note(std::size_t pose, uint8_t mask)
 {
   if (!mask) {return {};}
-  return "第 " + std::to_string(pose + 1) + " 姿 " +
-         (mask == 5 ? "J1、J3" : (mask == 1 ? "J1" : "J3")) + " 超过 0.030 rad，待复核";
+  std::string joints;
+  for (std::size_t j = 0; j < kArmDof; ++j) {
+    if (!(mask & (1u << j))) {continue;}
+    if (!joints.empty()) {joints += "、";}
+    joints += "J" + std::to_string(j + 1);
+  }
+  return "第 " + std::to_string(pose + 1) + " 姿 " + joints + " 超过 0.030 rad，待复核";
 }
 
 inline bool ready_for_next(

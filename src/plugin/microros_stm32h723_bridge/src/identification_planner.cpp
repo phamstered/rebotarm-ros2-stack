@@ -66,6 +66,22 @@ struct Planner::Impl
   // A new task thread must never rebuild the mesh BVHs inside the watchdog.
   planning_scene::PlanningSceneConstPtr base;
   planning_scene::PlanningSceneConstPtr scene;
+
+  double checked_clearance(
+    moveit::core::RobotState & point, const ArmValues & q, size_t pose) const
+  {
+    const auto h = gi::table::minimum(q);
+    if (!(h.mm >= gi::table::kPlanMm)) {
+      throw std::runtime_error(gi::table::violation(h, gi::table::kPlanMm, pose));
+    }
+    if (!point.satisfiesBounds(robot->getJointModelGroup("arm"), 1e-8) ||
+      !scene->isStateValid(point))
+    {
+      throw std::runtime_error("MoveIt 检测到自碰撞、环境碰撞或越限，第 " +
+        std::to_string(pose) + " 段");
+    }
+    return h.mm;
+  }
 };
 
 Planner::Planner(const std::string & physical, const std::string & config)
@@ -119,6 +135,21 @@ ArmValues Planner::nominal(const ArmValues & q)
   return result;
 }
 
+// Called on the Action worker only. A position accepted by JTC can be off
+// the previewed path. Check the measured arm and fingers in the same scene.
+double Planner::check_sample(const ArmValues & q, double opening, size_t pose) const
+{
+  if (!gi::inside(q, hard) || !(opening >= 0 && opening <= .0715)) {
+    throw std::invalid_argument("实测采样姿态或夹爪开度无效");
+  }
+  moveit::core::RobotState point(impl_->robot);
+  point.setToDefaultValues();
+  point.setVariablePosition("gripper_finger_left_joint", opening);
+  point.setJointGroupPositions(impl_->robot->getJointModelGroup("arm"), q.data());
+  point.update();
+  return impl_->checked_clearance(point, q, pose);
+}
+
 void Planner::plan(
   Segment & leg, double opening, const ArmRanges & limits, double effort, size_t pose)
 {
@@ -161,12 +192,7 @@ void Planner::plan(
       point.update();
       ArmValues q{};
       point.copyJointGroupPositions(group, q.data());
-      gi::table::require_clearance(q, gi::table::kPlanMm, pose);
-      leg.clearance = std::min(leg.clearance, gi::table::minimum(q).mm);
-      if (!point.satisfiesBounds(group, 1e-8) || !impl_->scene->isStateValid(point)) {
-        throw std::runtime_error("MoveIt 检测到自碰撞、环境碰撞或越限，第 " +
-          std::to_string(pose) + " 段");
-      }
+      leg.clearance = std::min(leg.clearance, impl_->checked_clearance(point, q, pose));
       const auto g = nominal(q);
       for (size_t i = 0; i < 6; ++i) {
         if (!(std::abs(g[i]) <= gi::effort_limit(i, gi::kIdentificationEffortLimits[i], effort))) {

@@ -17,7 +17,8 @@ struct Preview
   uint32_t mask{gi::kFitAxes};
   unsigned axis{0};
   double speed{.15}, effort{10.}, settle{1.5}, window{1.}, timeout_ms{250.};
-  bool relaxed{}, live_scene{};
+  gi::Sampling sampling{gi::Sampling::Strict};
+  bool live_scene{};
   uint64_t revision{};
   bool learned_gravity{};
   gi::Parameters gravity_beta{};
