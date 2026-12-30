@@ -255,6 +255,12 @@ std::string serialize(const Row & row, const std::string & hash)
         << ",\"gravity_source\":\"" << (pos_vel ? "none" : (g.learned_gravity ? "regressor" : "urdf")) << "\"";
     if (g.learned_gravity) {out << ",\"gravity_beta\":" << vector_json(g.gravity_beta);}
     const bool measured = g.mode == gravity_identification::kManagedMeasuredJ123;
+    if (pos_vel && g.plateau) {
+      using Obs = gravity_identification::PlateauObservation;
+      out << ",\"sampling_policy\":\"pos_vel_plateau\",\"observation_s\":" << Obs::duration
+          << ",\"observation_range_rad\":" << Obs::range
+          << ",\"observation_speed_rad_s\":" << Obs::speed << ",\"max_gap_s\":" << Obs::gap;
+    }
     if (measured || g.mode == gravity_identification::kManagedMeasured) {
       using gravity_identification::Sampling;
       if (measured) {out << ",\"sampling_policy\":\"measured_j123\"";}

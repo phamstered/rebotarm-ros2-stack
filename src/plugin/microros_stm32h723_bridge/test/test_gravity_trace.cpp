@@ -177,6 +177,23 @@ TEST_F(GravityTrace, DistinguishesVelocityLimitsFromFeedforward)
   EXPECT_NE(read().find(review_note(0, 5)), std::string::npos);
 }
 
+TEST_F(GravityTrace, PosVelObservationDoesNotEnableRelaxedJointTolerance)
+{
+  auto recorder = make();
+  ASSERT_TRUE(recorder);
+  goal.mode = kManagedPosVel;
+  goal.plateau = true;
+  goal.transition_speed = .5;
+  recorder->start(goal);
+  recorder->finish("success", "ok");
+  recorder.reset();
+  const auto text = read();
+  EXPECT_NE(text.find("\"sampling_policy\":\"pos_vel_plateau\""), std::string::npos);
+  EXPECT_NE(text.find("\"observation_s\":2,"), std::string::npos);
+  EXPECT_NE(text.find("\"transition_speed_rad_s\":0.5"), std::string::npos);
+  EXPECT_EQ(text.find("\"tolerance_by_joint_rad\""), std::string::npos);
+}
+
 TEST_F(GravityTrace, MeasuredJ123RecordsThePolicyAndReviewedAxes)
 {
   auto recorder = make();

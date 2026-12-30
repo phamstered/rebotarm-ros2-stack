@@ -2,6 +2,7 @@
 #pragma once
 
 #include <charconv>
+#include <deque>
 #include <optional>
 #include "microros_stm32h723_bridge/gravity_profiles.hpp"
 #include "microros_stm32h723_bridge/gravity_identification_path.hpp"
@@ -59,13 +60,18 @@ inline bool in_wide_approach(
   return true;
 }
 
-// Two zero-velocity knots give JTC the same cubic path as preflight. Its
-// maximum speed is 1.5 * distance / duration. Round time up to a millisecond.
+// The B601 MoveIt joint limits also apply to our direct JTC goals. For two
+// zero-velocity knots the cubic peaks are 1.5*d/T and 6*d/T^2. Round T up.
+constexpr double kPlanVelocity = 2.;
+constexpr double kPlanAcceleration = 2.;
+constexpr double kPosVelVelocity = 1.;  // Tightest B601 motor (J1-J3).
 inline int64_t duration_ms(const ArmValues & from, const ArmValues & to, double peak)
 {
-  if (!(peak >= 0.001 && peak <= 0.15F)) {throw std::invalid_argument("invalid speed");}
-  return static_cast<int64_t>(std::ceil(std::max(
-      1000., 1500. * largest_delta(from, to) / std::min(0.15, peak))));
+  if (!(peak >= .001 && peak <= kPlanVelocity)) {throw std::invalid_argument("invalid speed");}
+  const auto distance = largest_delta(from, to);
+  const auto seconds = std::max({1., 1.5 * distance / peak,
+      std::sqrt(6. * distance / kPlanAcceleration)});
+  return static_cast<int64_t>(std::ceil(1000. * seconds));
 }
 
 struct Reading
@@ -169,6 +175,44 @@ inline bool ready_for_next(
   return previous.within() && stationary(previous.measured, reference, velocity, speed, drift);
 }
 
+// POS_VEL only. First observe a small bounded region near the goal. This
+// history never earns quiet time and none of it is copied into the fit.
+struct PlateauObservation
+{
+  static constexpr double duration = 2., range = .005, speed = .10, gap = .050;
+  static constexpr double settle = .30, window = .20, drift = .002;
+  struct Point {double stamp; ArmValues q;};
+  std::deque<Point> history;
+  bool qualified{};
+  size_t gaps{};
+
+  bool admit(const Reading & r, const ArmValues & target)
+  {
+    if (!history.empty() && r.stamp - history.back().stamp > gap) {
+      history.clear();
+      ++gaps;
+    }
+    if (!stationary(r.position, target, r.velocity, speed, range)) {
+      history.clear();
+      return false;
+    }
+    history.push_back({r.stamp, r.position});
+    while (history.size() > 1 && r.stamp - history[1].stamp >= duration) {history.pop_front();}
+    if (history.size() > 2048) {throw std::runtime_error("静稳观察帧数异常");}
+    if (r.stamp - history.front().stamp < duration) {return false;}
+    auto low = r.position, high = r.position;
+    for (const auto & p : history) {
+      for (size_t j = 0; j < kArmDof; ++j) {
+        low[j] = std::min(low[j], p.q[j]);
+        high[j] = std::max(high[j], p.q[j]);
+        if (high[j] - low[j] > range) {return false;}
+      }
+    }
+    qualified = true;
+    return true;
+  }
+};
+
 // Source time, never executor ticks, earns settling and capture credit.
 struct Capture
 {
@@ -177,6 +221,31 @@ struct Capture
   std::vector<Reading> samples;
 
   std::optional<PoseError> waiting;
+  PlateauObservation observation;
+  double longest{};
+  ArmValues peaks{};
+  std::array<size_t, kArmDof> fast{}, drifting{};
+
+  std::string timeout_detail(size_t pose, double required, double speed, double drift, bool plateau) const
+  {
+    auto detail = "静稳或采样超时。第 " + std::to_string(pose + 1) + " 姿，" +
+      (first ? "采样未完成" : "尚未开始采样") + "，最长连续静稳 " +
+      std::to_string(longest) + " / " + std::to_string(required) + " s，已采 " +
+      std::to_string(samples.size()) + " 帧。";
+    if (plateau) {
+      detail += observation.qualified ? "已通过位置观察。" : "未通过连续 2 s 位置观察。";
+      detail += "反馈间隔超过 50 ms 共 " + std::to_string(observation.gaps) + " 次。";
+    }
+    detail += "速度上限 " + std::to_string(speed) + " rad/s，漂移上限 " +
+      std::to_string(drift) + " rad。";
+    for (size_t j = 0; j < kArmDof; ++j) {
+      if (!fast[j] && !drifting[j]) {continue;}
+      detail += " J" + std::to_string(j + 1) + " 超速 " + std::to_string(fast[j]) +
+        " 帧，峰值 " + std::to_string(peaks[j]) + " rad/s，漂移超限 " +
+        std::to_string(drifting[j]) + " 帧。";
+    }
+    return detail;
+  }
 
   // JTC success and the sampling window are separate. Out-of-band samples
   // before capture earn no settling time. A live window must never restart.
@@ -189,6 +258,7 @@ struct Capture
         const std::string reason = first ? "采样中偏离目标" : "换姿后位置偏差超过 0.1 rad";
         throw std::runtime_error(reason + "。" + error.detail(pose));
       }
+      observation.history.clear();
       waiting = error;
       quiet_since = 0;
       last = 0;
@@ -200,24 +270,56 @@ struct Capture
     return !waiting;
   }
 
-  bool append(const Reading & r, double speed, double drift, double settle, double window)
+  bool append(
+    const Reading & r, double speed, double drift, double settle, double window,
+    const ArmValues * plateau_target = nullptr)
   {
-    if (!(r.stamp > 0) || r.stamp < last || (last && r.stamp - last >= .25)) {
+    if (!(r.stamp > 0) || !std::isfinite(r.stamp) || r.stamp < last ||
+      (last && r.stamp - last >= .25))
+    {
       throw std::runtime_error("state time jumped during capture");
     }
     if (last == r.stamp) {return false;}
     last = r.stamp;
     if (!quiet_since) {reference = r.position;}
+    for (size_t j = 0; j < kArmDof; ++j) {
+      const auto v = std::abs(r.velocity[j]);
+      peaks[j] = std::max(peaks[j], v);
+      if (v > speed) {++fast[j];}
+      if (std::abs(r.position[j] - reference[j]) > drift) {++drifting[j];}
+    }
+    if (plateau_target && !observation.admit(r, *plateau_target)) {
+      if (first) {throw std::runtime_error("短窗采样中位置不稳或反馈不连续");}
+      quiet_since = 0;
+      return false;
+    }
     if (!stationary(r.position, reference, r.velocity, speed, drift)) {
-      if (first) {throw std::runtime_error("motion detected during capture");}
+      if (first) {
+        for (size_t j = 0; j < kArmDof; ++j) {
+          const auto v = std::abs(r.velocity[j]);
+          const auto delta = std::abs(r.position[j] - reference[j]);
+          if (!(v <= speed && delta <= drift)) {
+            throw std::runtime_error("采样中检测到运动。J" + std::to_string(j + 1) +
+                    " 速度 " + std::to_string(v) + " rad/s，漂移 " + std::to_string(delta) + " rad");
+          }
+        }
+      }
       quiet_since = 0;
       return false;
     }
     if (!quiet_since) {quiet_since = r.stamp;}
+    if (!first) {longest = std::max(longest, r.stamp - quiet_since);}
     if (r.stamp - quiet_since < settle) {return false;}
     if (!first) {first = r.stamp;}
     samples.push_back(r);
     if (r.stamp - first < window) {return false;}
+    // The report is validated in nanoseconds. A rounded seconds timestamp
+    // must never credit a window a few nanoseconds short.
+    if (plateau_target && r.source_ns > 0 &&
+      r.source_ns - samples.front().source_ns < std::llround(window * 1e9)) {return false;}
+    if (plateau_target && samples.size() < 10) {
+      throw std::runtime_error("连续短窗需要至少 10 帧独立反馈");
+    }
     if (samples.size() < 5) {throw std::runtime_error("need five independent capture samples");}
     return true;
   }

@@ -16,8 +16,11 @@ struct Preview
   size_t count{12};
   uint32_t mask{gi::kFitAxes};
   unsigned axis{0};
-  double speed{.15}, effort{10.}, settle{1.5}, window{1.}, timeout_ms{250.};
+  double speed{.5}, effort{10.}, settle{1.5}, window{1.}, timeout_ms{250.};
   gi::Sampling sampling{gi::Sampling::Strict};
+  bool plateau{};
+  double drift() const {return plateau ? gi::PlateauObservation::drift : .01;}
+  double observation() const {return plateau ? gi::PlateauObservation::duration : 0.;}
   bool live_scene{};
   uint64_t revision{};
   bool learned_gravity{};

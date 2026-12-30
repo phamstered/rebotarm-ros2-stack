@@ -84,13 +84,19 @@ TEST(ManagedGravity, CubicVelocityBoundAndEndpoints)
   const auto poses = gi::gravity_poses(gi::kCenters, gi::kAmplitudes, nullptr);
   ASSERT_EQ(12u, poses.size());
   for (const auto & target : poses) {
-    for (const double limit : {.001, .07, .15}) {
+    for (const double limit : {.001, .07, .15, .151, .5, 1., 2.}) {
       const auto duration = gi::duration_ms(q, target, limit) / 1000.0;
       EXPECT_GE(duration, 1.0);
+      EXPECT_LE(6. * gi::largest_delta(q, target) / (duration * duration), 2. + 1e-10);
       EXPECT_LE(1.5 * gi::largest_delta(q, target) / duration, limit + 1e-10);
     }
     q = target;
   }
+  q.fill(1.);
+  EXPECT_EQ(gi::duration_ms({}, q, .5), 3000);
+  EXPECT_EQ(gi::duration_ms({}, q, 2.), 1733);
+  EXPECT_THROW(gi::duration_ms(q, q, 2.0001), std::invalid_argument);
+  EXPECT_THROW(gi::duration_ms(q, q, NAN), std::invalid_argument);
   EXPECT_THROW(gi::duration_ms(q, q, 0), std::invalid_argument);
 }
 
@@ -272,4 +278,111 @@ TEST(ManagedGravity, RecordedThirdAndFifthHoldsStillRequireFreshStillSamples)
     r.velocity[2] = .020001;
     EXPECT_THROW(cap.append(r, .02, .01, 1.5, 1.), std::runtime_error);
   }
+}
+
+TEST(ManagedGravity, QuietDiagnosticAndOptInPosVelPlateauDoNotAverageAcrossMotion)
+{
+  gi::Capture strict, short_window;
+  gi::Reading r;
+  const gi::ArmValues q{};
+  bool complete = false;
+  // J5 breaks every long quiet period while oscillating in a small region.
+  for (int i = 0; i <= 750; ++i) {
+    r.stamp = 10. + i * .01;
+    r.velocity[4] = i % 75 < 6 ? .081 : .007;
+    r.position[4] = i % 150 < 75 ? -.0019 : .0019;
+    ASSERT_FALSE(strict.append(r, .02, .01, 1.5, 1.));
+    if (!complete) {complete = short_window.append(r, .02, .002, .3, .2, &q);}
+  }
+  EXPECT_NEAR(strict.longest, .68, 1e-8);
+  EXPECT_TRUE(strict.samples.empty());
+  const auto why = strict.timeout_detail(2, 1.5, .02, .01, false);
+  EXPECT_NE(why.find("第 3 姿"), std::string::npos);
+  EXPECT_NE(why.find("J5 超速 61 帧"), std::string::npos);
+  ASSERT_TRUE(complete);
+  EXPECT_GE(short_window.first - 10., 2.3);
+  EXPECT_GE(short_window.samples.size(), 20u);
+  EXPECT_GE(short_window.last - short_window.first, .2);
+  for (const auto & a : short_window.samples) {EXPECT_LE(std::abs(a.velocity[4]), .02);}
+}
+
+TEST(ManagedGravity, PlateauRequiresContinuityAndAnUnbrokenLowSpeedWindow)
+{
+  const gi::ArmValues q{};
+  gi::Capture c;
+  gi::Reading r;
+  r.stamp = 5.;
+  auto tick = [&]() {r.stamp += .01; return c.append(r, .02, .002, .30, .20, &q);};
+  for (int i = 0; i < 200; ++i) {
+    r.position[0] = i % 2 ? .003 : -.003;
+    ASSERT_FALSE(tick());
+  }
+  EXPECT_FALSE(c.quiet_since);
+  r.position[0] = .0051;
+  ASSERT_FALSE(tick());
+  r.position[0] = 0.;
+  for (int i = 0; i < 195; ++i) {ASSERT_FALSE(tick());}
+  r.stamp += .06;
+  ASSERT_FALSE(tick());
+  EXPECT_EQ(c.observation.gaps, 1u);
+  for (int i = 0; i < 195; ++i) {ASSERT_FALSE(tick());}
+  EXPECT_FALSE(c.quiet_since);
+  r.velocity[3] = .101;
+  ASSERT_FALSE(tick());
+  r.velocity[3] = .01;
+  for (int i = 0; i < 220; ++i) {ASSERT_FALSE(tick());}
+  ASSERT_TRUE(c.quiet_since);
+  EXPECT_FALSE(c.first);
+  r.position[3] = .0021;
+  ASSERT_FALSE(tick());
+  EXPECT_FALSE(c.quiet_since);
+  for (int i = 0; i < 36; ++i) {ASSERT_FALSE(tick());}
+  ASSERT_TRUE(c.first);
+  const auto count = c.samples.size();
+  EXPECT_FALSE(c.append(r, .02, .002, .3, .2, &q));
+  EXPECT_EQ(c.samples.size(), count);
+  auto gap = c;
+  r.velocity[4] = .02001;
+  EXPECT_THROW(tick(), std::runtime_error);
+  r.velocity[4] = 0.;
+  r.stamp += .06;
+  EXPECT_THROW(gap.append(r, .02, .002, .3, .2, &q), std::runtime_error);
+}
+
+TEST(ManagedGravity, J5BurstNearTheEndOfTheFirstTwoSecondsCannotEnterTheFit)
+{
+  gi::ArmValues target{};
+  gi::Capture window;
+  gi::Reading frame;
+  bool complete = false;
+  for (int i = 0; i <= 320; ++i) {
+    frame.stamp = 3. + i * .01;
+    // The wrist can appear quiet from 1.31 to 1.95 s, then reverse again.
+    const bool burst = i == 130 || (i >= 196 && i < 244);
+    frame.velocity[4] = burst ? .022 : .007;
+    frame.position[4] = i < 196 ? -.0019 : .0019;
+    complete = window.append(frame, .02, .002, .3, .2, &target);
+    if (i < 244) {ASSERT_FALSE(window.first);}
+    if (complete) {break;}
+  }
+  ASSERT_TRUE(complete);
+  EXPECT_GE(window.first, 5.74);
+  EXPECT_LE(window.last, 6.);
+  for (const auto & s : window.samples) {EXPECT_LT(std::abs(s.velocity[4]), .02);}
+}
+
+TEST(ManagedGravity, PlateauRejectsSparseCapture)
+{
+  const gi::ArmValues q{};
+  gi::Capture c;
+  gi::Reading r;
+  auto run = [&]() {
+      for (int i = 0; i < 100; ++i) {
+        r.stamp = 1. + .04 * i;
+        if (c.append(r, .02, .002, .3, .2, &q)) {return;}
+      }
+    };
+  EXPECT_THROW(run(), std::runtime_error);
+  EXPECT_GE(c.samples.size(), 5u);
+  EXPECT_LT(c.samples.size(), 10u);
 }

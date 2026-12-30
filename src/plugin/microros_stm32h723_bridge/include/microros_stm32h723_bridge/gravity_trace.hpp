@@ -35,6 +35,7 @@ struct Goal
   uint64_t compensation_revision{};
   std::array<double, 10> gravity_beta{};
   double timeout_ms{}, transition_speed{};
+  bool plateau{};
 };
 
 struct Command
