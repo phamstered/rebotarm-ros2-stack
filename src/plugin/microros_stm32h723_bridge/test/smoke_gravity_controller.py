@@ -96,8 +96,12 @@ def settings(peer):
 
 def goal(peer, kind='gravity', **kwargs):
     spec = settings(peer) if kind == 'gravity' else dict(drive='MIT', profile='standard', axis=1)
+    fixture.wait_until(lambda: control(peer, 'get_status', kind)['start_check']['ready'],
+                       6, 'continuous stationary feedback')
     preview = control(peer, 'preview', kind, dict(spec, **kwargs))
     assert preview['drive'] == spec['drive'] and preview['clearance_mm'] >= 80
+    assert preview['start_tolerance_rad'] == .03 and preview['start_quiet_ms'] == 300
+    assert not preview['start_check']['invalidated']
     if kind == 'gravity':
         assert preview['rank'] == 10 and preview['pose_count'] == peer.count
         assert len(preview['segments']) == peer.count and 1 <= preview['condition'] <= 100
@@ -258,9 +262,25 @@ def exercise(peer, full=False):
     drift = goal(peer)
     peer.feedback_position_override = initial[0] + .01
     time.sleep(.1)
+    waiting = control(peer, 'get_status')['start_check']
+    assert not waiting['ready'] and not waiting['invalidated'], waiting
     assert not fixture.result(action.send_goal_async(drift)).accepted
     peer.feedback_position_override = None
-    time.sleep(.15)
+    invalidated = goal(peer)
+    peer.feedback_position_override = initial[0] + .031
+    fixture.wait_until(lambda: 'J1' in control(peer, 'get_status')['start_check']['invalidated'])
+    peer.feedback_position_override = None
+    fixture.wait_until(lambda: control(peer, 'get_status')['start_check']['ready'])
+    assert not fixture.result(action.send_goal_async(invalidated)).accepted
+    spike = goal(peer)
+    peer.feedback_velocity_override = .021978
+    fixture.wait_until(lambda: control(peer, 'get_status')['start_check']['reason'] == 'speed')
+    assert not fixture.result(action.send_goal_async(spike)).accepted
+    peer.feedback_velocity_override = None
+    fixture.wait_until(lambda: control(peer, 'get_status')['start_check']['ready'])
+    assert not control(peer, 'get_status')['start_check']['invalidated']
+    assert not control(peer, 'get_status')['owner']
+    print('PASS brief motion disarms, out-of-range excursion invalidates even after recovery')
     if full:
         reply, events = run_goal(peer, action, goal(peer))
         assert reply.status == GoalStatus.STATUS_SUCCEEDED and reply.result.success

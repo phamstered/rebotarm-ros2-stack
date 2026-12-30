@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "microros_stm32h723_bridge/identification_stability.hpp"
 #include "microros_stm32h723_bridge/managed_gravity.hpp"
 
 namespace gi = microros_stm32h723_bridge::gravity_identification;
@@ -385,4 +386,130 @@ TEST(ManagedGravity, PlateauRejectsSparseCapture)
   EXPECT_THROW(run(), std::runtime_error);
   EXPECT_GE(c.samples.size(), 5u);
   EXPECT_LT(c.samples.size(), 10u);
+}
+
+TEST(IdentificationPreflight, RequiresSourceContinuityAndDisarmsOnTransientMotion)
+{
+  gi::StartCheck gate;
+  gi::Reading r;
+  r.source_ns = 1798646701606000000LL;
+  r.velocity[5] = -.02;
+  gate.observe(r);
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_FALSE(gate.ready());
+    r.source_ns += 50000000;
+    gate.observe(r);
+    gate.observe(r);
+  }
+  EXPECT_FALSE(gate.ready());
+  EXPECT_STREQ(gate.reason, "history");
+  EXPECT_EQ(gate.quiet_ms(), 300);
+  for (int i = 0; i < 34; ++i) {
+    EXPECT_FALSE(gate.ready());
+    r.source_ns += 50000000;
+    gate.observe(r);
+  }
+  ASSERT_TRUE(gate.ready());
+  r.source_ns++;
+  r.velocity[5] = -.020001;
+  gate.observe(r);
+  EXPECT_FALSE(gate.ready());
+  EXPECT_EQ(gate.revision, 1u);
+  EXPECT_EQ(gate.axis, 6u);
+  EXPECT_STREQ(gate.reason, "speed");
+  r.velocity[5] = .007326;
+  for (int i = 0; i < 31; ++i) {
+    r.source_ns += 10000000;
+    gate.observe(r);
+    EXPECT_EQ(gate.ready(), i == 30);
+  }
+  EXPECT_STREQ(gate.reason, "ready");
+  r.source_ns += 50000001;
+  gate.observe(r);
+  EXPECT_FALSE(gate.ready());
+  EXPECT_STREQ(gate.reason, "gap");
+  r.source_ns--;
+  gate.observe(r);
+  EXPECT_EQ(gate.last, 0);
+  EXPECT_FALSE(gate.ready());
+  r.velocity[0] = NAN;
+  gate.observe(r);
+  EXPECT_EQ(gate.last, 0);
+}
+
+TEST(IdentificationPreflight, DetectsExcursionsAndRecoversAfterQuietHold)
+{
+  gi::StartCheck gate;
+  gi::Reading r;
+  const auto step = [&](double q, int n = 1) {
+      r.position[5] = q;
+      for (int i = 0; i < n; ++i) {
+        r.source_ns += 10000000;
+        gate.observe(r);
+      }
+    };
+  step(0., 201);
+  step(.002);
+  EXPECT_TRUE(gate.ready());
+  step(-.0001);
+  EXPECT_FALSE(gate.ready());
+  EXPECT_STREQ(gate.reason, "span");
+  step(-.0001, 40);
+  EXPECT_FALSE(gate.ready());
+  EXPECT_STREQ(gate.reason, "observing");
+  step(.003, 40);
+  EXPECT_FALSE(gate.ready());
+  EXPECT_STREQ(gate.reason, "observing");
+  step(-.0001, 40);
+  EXPECT_FALSE(gate.ready());
+  EXPECT_STREQ(gate.reason, "oscillation");
+  EXPECT_EQ(gate.axis, 6u);
+  r.source_ns += 50000001;
+  step(-.0001, 50);
+  EXPECT_FALSE(gate.ready());
+  step(-.0001, 150);  // 200 samples span 199 intervals after the gap.
+  EXPECT_FALSE(gate.ready());
+  EXPECT_STREQ(gate.reason, "history");
+  EXPECT_EQ(gate.value, 10.);
+  step(-.0001);
+  EXPECT_TRUE(gate.ready());
+  gate.reset();
+  for (int k = 0; k < 200; ++k) {
+    r.velocity[5] = k % 2 ? .021978 : -.021978;
+    step(k % 2 ? .000381 : .0);
+    EXPECT_STREQ(gate.reason, "speed");
+  }
+  r.velocity[5] = 0.;
+  step(0., 31);
+  EXPECT_TRUE(gate.ready());
+}
+
+TEST(IdentificationStability, UsesRealTimesAndOnlyTheAcceptedWindow)
+{
+  std::vector<gi::Reading> samples;
+  for (const int ms : {0, 10, 20, 60, 100}) {
+    auto & r = samples.emplace_back();
+    r.source_ns = 1798646701606000000LL + ms * 1000000;
+    r.measured.fill(-1.23456789);
+    r.measured[2] = 1. - .002 * ms;
+    r.velocity[2] = ms == 20 ? -.02 : 0.;
+    r.position[2] = ms * .00001;
+  }
+  const auto q = gi::window_stability(samples);
+  EXPECT_EQ(q.effort_std[0], 0.);
+  EXPECT_EQ(q.effort_span[0], 0.);
+  EXPECT_EQ(q.effort_slope[0], 0.);
+  EXPECT_EQ(q.effort_half_delta[0], 0.);
+  EXPECT_NEAR(q.position_span[2], .001, 1e-12);
+  EXPECT_NEAR(q.velocity_peak[2], .02, 1e-12);
+  EXPECT_NEAR(q.velocity_rms[2], .02 / std::sqrt(5.), 1e-12);
+  EXPECT_NEAR(q.effort_span[2], .2, 1e-12);
+  EXPECT_NEAR(q.effort_std[2], std::sqrt(.005504), 1e-12);
+  EXPECT_NEAR(q.effort_slope[2], -2., 1e-12);
+  EXPECT_NEAR(q.effort_half_delta[2], -.14, 1e-12);
+  EXPECT_THROW(gi::window_stability({}), std::invalid_argument);
+  samples[2].source_ns = samples[1].source_ns;
+  EXPECT_THROW(gi::window_stability(samples), std::invalid_argument);
+  samples[1].measured[0] = NAN;
+  EXPECT_THROW(gi::window_stability(samples), std::invalid_argument);
 }
