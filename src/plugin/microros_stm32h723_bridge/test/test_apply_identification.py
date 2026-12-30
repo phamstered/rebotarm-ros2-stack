@@ -298,3 +298,37 @@ def test_three_speeds_depend_on_the_confirmed_travel(width, speeds):
     data['preview']['segments'][0].update(speeds=[.08, .11, .16])
     with pytest.raises(ValueError):
         app.parameters(data, ['joint2'], True)
+
+
+def test_pos_vel_plateau_requires_session_cap_short_quiet_window_and_clearance():
+    def plateau():
+        data = report()
+        plan = data['preview']
+        plan.update(drive='POS_VEL', gravity_source='none', motor_speed_limit=.5)
+        plan['session'].update(lease_id=1)
+        plan['settings'].update(drive='POS_VEL', sampling_policy='pos_vel_plateau',
+                                speed=.5, settle_s=.30, window_s=.20)
+        for i, w in enumerate(data['windows'], 1):
+            start = 1000000000 * i
+            w.update(first_ns=str(start), last_ns=str(start+200000000), min_sample_clearance_mm=80)
+        return data
+
+    assert app.parameters(plateau(), app.JOINTS, True)[1]['gravity_enabled']
+    for mutate in (
+        lambda r: r['windows'][0].update(review_mask=1),
+        lambda r: r['windows'][0].update(position=[.015001]*6),
+        lambda r: r['windows'][0].update(last_ns='1199999999'),
+        lambda r: r['windows'][0].update(count=9),
+        lambda r: r['windows'][0].update(min_sample_clearance_mm=79.99),
+        lambda r: r['windows'][0].pop('min_sample_clearance_mm'),
+        lambda r: r['preview'].pop('motor_speed_limit'),
+        lambda r: r['preview'].update(motor_speed_limit=.49),
+        lambda r: r['preview']['settings'].update(sampling_policy='other'),
+        lambda r: r['preview']['settings'].update(relax_j13=True),
+        lambda r: r['preview']['settings'].update(settle_s=.29),
+        lambda r: r['preview']['settings'].update(window_s=.19),
+    ):
+        data = plateau()
+        mutate(data)
+        with pytest.raises(ValueError):
+            app.parameters(data, app.JOINTS, True)

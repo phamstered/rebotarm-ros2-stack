@@ -250,7 +250,7 @@ def exercise(peer, full=False):
     action = ActionClient(peer.node, Identification, ACTION)
     assert action.wait_for_server(timeout_sec=6)
     initial = list(peer.model.position)
-    for bad in (dict(pose_count=18), dict(joint_mask=31), dict(speed=.151),
+    for bad in (dict(pose_count=18), dict(joint_mask=31), dict(speed=2.001),
                 dict(profile='unknown'), dict(max_effort_nm=.001), dict(output_yaml_path='/tmp/invalid')):
         control(peer, 'preview', settings=dict(settings(peer), **bad), reject=True)
     invalid = Identification.Goal(kind='gravity', command_id='invalid', preview_id='invalid')

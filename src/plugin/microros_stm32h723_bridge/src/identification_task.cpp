@@ -75,6 +75,9 @@ Preview plan_task(
   {
     throw std::invalid_argument("请核对普通七轴轨迹、反馈和补偿控制器状态");
   }
+  if (frame.pos_vel && (!std::isfinite(frame.speed_cap) || frame.speed_cap < .001)) {
+    throw std::invalid_argument("POS_VEL 会话速度上限无效");
+  }
   Preview plan;
   plan.kind = kind;
   plan.model_id = model_id;
@@ -119,18 +122,29 @@ Preview plan_task(
     plan.mask = uint32_t(mask);
     if (settings.value("relax_j13", false)) {plan.sampling = gi::Sampling::RelaxJ13;}
     if (settings.contains("sampling_policy")) {
-      if (settings.at("sampling_policy") != "measured_j123" || plan.sampling != gi::Sampling::Strict) {
-        throw std::invalid_argument("未知或重复的采样策略");
+      const auto & policy = settings.at("sampling_policy");
+      if (plan.sampling != gi::Sampling::Strict) {
+        throw std::invalid_argument("重复的采样策略");
       }
-      plan.sampling = gi::Sampling::MeasuredJ123;
+      if (policy == "measured_j123") {
+        plan.sampling = gi::Sampling::MeasuredJ123;
+      } else if (policy == "pos_vel_plateau" && frame.pos_vel) {
+        plan.plateau = true;
+      } else {
+        throw std::invalid_argument("采样策略无效或与驱动不匹配");
+      }
     }
-    plan.speed = field(settings, "speed", .15, .001, .15);
-    plan.settle = field(settings, "settle_s", 1.5, .01, 60.);
-    plan.window = field(settings, "window_s", 1., .1, 60.);
-    if ((plan.sampling != gi::Sampling::Strict && (plan.wide() || frame.pos_vel)) ||
-      (frame.pos_vel && plan.speed > frame.speed_cap))
-    {
-      throw std::invalid_argument("仅 MIT 小行程允许放宽采样容差，POS_VEL 还须核对速度上限");
+    if (plan.sampling != gi::Sampling::Strict && (plan.wide() || frame.pos_vel)) {
+      throw std::invalid_argument("仅 MIT 小行程允许放宽采样容差");
+    }
+    const auto cap = frame.pos_vel ? std::min(gi::kPosVelVelocity, double(frame.speed_cap)) :
+      gi::kPlanVelocity;
+    plan.speed = field(settings, "speed", std::min(.5, cap), .001, cap);
+    using Obs = gi::PlateauObservation;
+    plan.settle = field(settings, "settle_s", plan.plateau ? Obs::settle : 1.5, .01, 60.);
+    plan.window = field(settings, "window_s", plan.plateau ? Obs::window : 1., .1, 60.);
+    if (plan.plateau && (plan.settle != Obs::settle || plan.window != Obs::window)) {
+      throw std::invalid_argument("连续短窗要求静稳 0.30 s、采样 0.20 s");
     }
     plan.poses = gi::gravity_poses(gi::kCenters, gi::kAmplitudes,
       plan.wide() ? &planner.wide : nullptr, plan.count);
@@ -155,7 +169,7 @@ Preview plan_task(
     auto row = Json{{"index", i + 1}, {"target", plan.poses[i]}, {"clearance_mm", leg.clearance},
       {"peak_effort_nm", leg.peak_effort}, {"duration_s", leg.knots.back().seconds}};
     if (plan.gravity()) {
-      duration += plan.settle + plan.window;
+      duration += plan.observation() + plan.settle + plan.window;
     } else {
       row["limits"] = {leg.low[plan.axis], leg.high[plan.axis]};
       auto targets = Json::array();
@@ -173,6 +187,7 @@ Preview plan_task(
     {"scene", live ? "move_group" : "local_moveit"}, {"start", q}, {"gripper_m", frame.gripper},
     {"segments", segments}, {"duration_s", duration}, {"clearance_mm", clearance},
     {"peak_effort_nm", maximum}, {"settings", settings}, {"valid_for_s", 120}};
+  if (plan.gravity() && frame.pos_vel) {plan.summary["motor_speed_limit"] = frame.speed_cap;}
   if (plan.sampling == gi::Sampling::MeasuredJ123) {
     plan.summary["tolerance_by_joint_rad"] = gi::PoseError{{}, {}, .03, plan.sampling}.limits();
   }

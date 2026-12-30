@@ -24,7 +24,7 @@ The [headless Runtime](docs/runtime.md) runs perception, task admission, motion 
 
 先使用普通七轴受管轨迹。在各自面板启动服务、预览并确认单次运动。两项 ActionServer 独立启停，任务互斥。普通 JTC 逐段执行，不需要专用控制模式。启动服务不发运动命令。
 
-- [自动重力辨识](docs/gravity-identification.md) 支持 MIT 与 POS_VEL、小行程与大行程、12 姿或 24 姿。MIT 小行程可选按实测姿态采样，逐帧复检碰撞和净空。按同帧实测角和反馈力矩求解 10 个重力组合参数。保留原始记录，未启用积分。
+- [自动重力辨识](docs/gravity-identification.md) 支持 MIT 与 POS_VEL、小行程与大行程、12 姿或 24 姿。换姿速度可填写，默认 0.5 rad/s，仍受规划及会话上限约束。POS_VEL 可选连续短窗。MIT 小行程可选按实测姿态采样，逐帧复检碰撞和净空。按同帧实测角和反馈力矩求解 10 个重力组合参数。保留原始记录，未启用积分。
 - [自动摩擦辨识与补偿](docs/identification-compensation.md) 支持 MIT 单轴往返、两档或小行程三档速度。结果须先复核，再单独决定是否应用。
 
 **工作台与 `base_link` 的 z=0 齐平。** 两种任务都使用 [MoveIt 规划场景](docs/worktable.md) 和实时净空保护。接触或疑似接触时停用整批数据。升级需[清理旧接口构建产物并配套更新 Bridge 和桌面](docs/build-run.md#升级辨识接口)。

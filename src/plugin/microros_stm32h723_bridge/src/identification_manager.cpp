@@ -711,18 +711,19 @@ struct IdentificationManager::Impl
     gi::Capture window;
     const auto boundary = Clock::now();
     const auto arrival = boundary + 5s;
-    const auto timeout = arrival + std::chrono::duration<double>(p.settle + p.window);
+    const auto timeout = arrival + std::chrono::duration<double>(
+      p.observation() + p.settle + p.window);
     uint8_t review = 0;
     task.count = 0;
     feedback(task, "WAIT_ARRIVAL", gi::PHASE_HOLD_SETTLE);
-    const bool measured = p.sampling == gi::Sampling::MeasuredJ123;
+    const bool check_scene = p.sampling == gi::Sampling::MeasuredJ123 || p.plateau;
     double sample_clearance = INFINITY;
-    if (measured && refresh_world() != p.live_scene) {
+    if (check_scene && refresh_world() != p.live_scene) {
       throw std::runtime_error("实测采样前规划场景来源已变化");
     }
     // Refresh time counts against arrival. Drain older frames through next()
     // for safety and recording, without awarding them settling credit.
-    const auto eligible_after = measured ? Clock::now() : boundary;
+    const auto eligible_after = check_scene ? Clock::now() : boundary;
     while (true) {
       const auto f = next(task, false, true);
       struct WindowRecord {
@@ -739,16 +740,19 @@ struct IdentificationManager::Impl
       if (f.received <= eligible_after) {continue;}
       const auto & r = f.sample;
       const auto now = Clock::now();
-      if (now > timeout) {throw std::runtime_error("静稳或采样超时");}
+      if (now > timeout) {
+        throw std::runtime_error(window.timeout_detail(task.pose, p.settle, .02, p.drift(), p.plateau));
+      }
       gi::PoseError err{r.position, task.target(), .03, p.sampling};
       if (!window.at_pose(err, task.pose, now >= arrival)) {
         task.quiet = 0;
         feedback(task, "WAIT_ARRIVAL", gi::PHASE_HOLD_SETTLE, err.detail(task.pose));
         continue;
       }
-      const double clearance = measured ?
+      const double clearance = check_scene ?
         planner->check_sample(r.position, f.gripper, task.pose + 1) : INFINITY;
-      const bool complete = window.append(r, .02, .01, p.settle, p.window);
+      const bool complete = window.append(
+        r, .02, p.drift(), p.settle, p.window, p.plateau ? &task.target() : nullptr);
       task.quiet = window.quiet_since ? std::min(p.settle, r.stamp - window.quiet_since) : 0.;
       task.count = window.samples.size();
       if (window.first) {
@@ -758,7 +762,9 @@ struct IdentificationManager::Impl
         review |= err.review_mask();
         feedback(task, "CAPTURING", gi::PHASE_CAPTURING, gi::review_note(task.pose, err.review_mask()));
       } else {
-        feedback(task, "SETTLING", gi::PHASE_HOLD_SETTLE);
+        const auto hint = !p.plateau ? "" : window.quiet_since ?
+          "位置观察通过，等待连续低速 0.30 s" : "连续短窗要求位置稳定 2 s，再等待连续低速";
+        feedback(task, "SETTLING", gi::PHASE_HOLD_SETTLE, hint);
       }
       if (!complete) {continue;}
       record.commit();
@@ -775,7 +781,7 @@ struct IdentificationManager::Impl
         {"last_ns", std::to_string(window.samples.back().source_ns)},
         {"position", mean}, {"measured_effort_nm", data.measured},
         {"nominal_effort_nm", data.nominal}, {"review_mask", review}});
-      if (measured) {task.windows_used.back()["min_sample_clearance_mm"] = sample_clearance;}
+      if (check_scene) {task.windows_used.back()["min_sample_clearance_mm"] = sample_clearance;}
       if (review) {
         task.relaxed.push_back(task.pose + 1);
         task.review_notes += " " + gi::review_note(task.pose, review);
@@ -839,11 +845,12 @@ struct IdentificationManager::Impl
     task.trace = gravity_trace::Recorder::for_task(physical);
     if (!task.trace) {throw std::runtime_error("原始数据记录器不可用");}
     const auto & seed = p.seed;
-    gravity_trace::Goal header{uuid, p.trace_mode(), p.mask, p.settle, p.window, .03, .02, .01,
+    gravity_trace::Goal header{uuid, p.trace_mode(), p.mask, p.settle, p.window, .03, .02, p.drift(),
       p.effort, uint32_t(p.count), seed.boot, seed.source, seed.epoch, seed.lease,
       !p.gravity(), p.learned_gravity};
     header.compensation_revision = p.revision;
     header.gravity_beta = p.gravity_beta;
+    header.plateau = p.plateau;
     header.triple = p.profile == "triple";
     header.timeout_ms = p.timeout_ms;
     header.transition_speed = p.gravity() ? p.speed : 0.;
@@ -876,7 +883,7 @@ struct IdentificationManager::Impl
       if (i == 0) {p.verify(task.frame);}
       else {
         gi::PoseError previous{task.frame.sample.position, p.poses[i - 1], .03, p.sampling};
-        if (!gi::ready_for_next(previous, task.previous_mean, task.frame.sample.velocity, .02, .01)) {
+        if (!gi::ready_for_next(previous, task.previous_mean, task.frame.sample.velocity, .02, p.drift())) {
           throw std::runtime_error("上一姿态已发生偏移或尚未停稳");
         }
       }

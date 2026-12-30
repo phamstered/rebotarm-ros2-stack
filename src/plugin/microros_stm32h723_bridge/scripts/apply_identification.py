@@ -97,11 +97,24 @@ def gravity_proof(report):
     settings, segments = verified_run(report, count)
     mask, windows = report.get('joint_mask'), report.get('windows')
     relax = settings.get('relax_j13', False)
-    measured = 'sampling_policy' in settings
+    measured = settings.get('sampling_policy') == 'measured_j123'
+    plateau = settings.get('sampling_policy') == 'pos_vel_plateau'
+    if 'sampling_policy' in settings and not (measured or plateau):
+        raise ValueError('unknown gravity sampling policy')
+    plan = report['preview']
+    pos_vel = settings['drive'] == 'POS_VEL'
+    if plateau and (not pos_vel or relax or settings.get('settle_s') != .30
+                    or settings.get('window_s') != .20 or 'motor_speed_limit' not in plan):
+        raise ValueError('invalid POS_VEL plateau settings')
+    # Older POS_VEL reports did not record the session cap; they were limited to .15.
+    cap = min(1., number(plan.get('motor_speed_limit', .15), 'speed cap')) if pos_vel else 2.
+    if (not pos_vel and 'motor_speed_limit' in plan) or ('speed' in settings and
+            not .001 <= number(settings['speed'], 'speed') <= cap):
+        raise ValueError('invalid gravity transition speed')
     limits = [.055, .040, .065, .030, .030, .030] if measured else [.055, .03, .055, .03, .03, .03]
     allowed_mask = 7 if measured else (5 if relax else 0)
     if measured:
-        if (settings['sampling_policy'] != 'measured_j123' or relax
+        if (relax
                 or report['preview'].get('tolerance_by_joint_rad') != limits):
             raise ValueError('invalid measured sampling policy or limits')
     elif 'tolerance_by_joint_rad' in report['preview']:
@@ -124,8 +137,11 @@ def gravity_proof(report):
                 or not end < int(window['first_ns']) < int(window['last_ns'])
                 or type(window.get('review_mask')) is not int
                 or window['review_mask'] & ~allowed_mask
-                or (measured and number(window.get('min_sample_clearance_mm'), 'sample clearance') < 80)
-                or (not measured and 'min_sample_clearance_mm' in window)):
+                or (plateau and (window['count'] < 10
+                                 or int(window['last_ns']) - int(window['first_ns']) < 200000000))
+                or ((measured or plateau) and
+                    number(window.get('min_sample_clearance_mm'), 'sample clearance') < 80)
+                or (not (measured or plateau) and 'min_sample_clearance_mm' in window)):
             raise ValueError('incomplete or out-of-order gravity window')
         end = int(window['last_ns'])
         total += window['count']
@@ -134,7 +150,7 @@ def gravity_proof(report):
         position = vector(window.get('position'), 6, 'position')
         for j, (actual, target) in enumerate(zip(position, leg['target'])):
             allowed = limits[j] if window['review_mask'] & (1 << j) else .030
-            if abs(actual - target) > allowed + 1e-9:
+            if abs(actual - target) > (.005 if plateau else allowed) + 1e-9:
                 raise ValueError('position outside sampling tolerance')
         vector(window.get('measured_effort_nm'), 6, 'measured_effort_nm')
         vector(window.get('nominal_effort_nm'), 6, 'nominal_effort_nm')

@@ -208,6 +208,7 @@ TEST(IdentificationTasks, PinsTheGravitySourceAndParametersActuallyUsedWhileSwee
   EXPECT_EQ(gravity.summary["gravity_source"], "urdf");
   EXPECT_FALSE(gravity.summary.contains("gravity_beta"));
   EXPECT_FALSE(gravity.summary.contains("tolerance_by_joint_rad"));
+  EXPECT_DOUBLE_EQ(gravity.speed, .5);
   EXPECT_EQ(gravity.trace_mode(), gi::kManaged);
   id::Json measured{{"drive", "MIT"}, {"sampling_policy", "measured_j123"}};
   const auto plan = id::plan_task(planner, "gravity", measured, seed, false, state.model_id);
@@ -221,6 +222,7 @@ TEST(IdentificationTasks, PinsTheGravitySourceAndParametersActuallyUsedWhileSwee
     std::invalid_argument);
   for (const auto & bad : std::vector<id::Json>{
       {{"sampling_policy", nullptr}}, {{"sampling_policy", "auto"}}, {{"profile", "wide"}},
+      {{"sampling_policy", "pos_vel_plateau"}}, {{"speed", 2.001}},
       {{"relax_j13", true}}, {{"tolerance_by_joint_rad", {.08, .08, .08, .08, .08, .08}}}})
   {
     auto spec = measured;
@@ -268,6 +270,41 @@ TEST(IdentificationTasks, RestrictsClientInputsAndPinsPreviewToActualPoseAndSess
     SCOPED_TRACE(spec.dump());
     EXPECT_THROW(plan(spec), std::exception);
   }
+  auto cfg = good;
+  cfg["sampling_policy"] = "pos_vel_plateau";
+  cfg.erase("speed");
+  const auto slow = plan(cfg);
+  EXPECT_DOUBLE_EQ(slow.speed, .12);
+  EXPECT_TRUE(slow.plateau);
+  EXPECT_DOUBLE_EQ(slow.drift(), .002);
+  EXPECT_DOUBLE_EQ(slow.settle, .30);
+  EXPECT_DOUBLE_EQ(slow.window, .20);
+  EXPECT_EQ(slow.sampling, gi::Sampling::Strict);
+  EXPECT_EQ(slow.summary["motor_speed_limit"], .12);
+  EXPECT_FALSE(slow.summary.contains("tolerance_by_joint_rad"));
+  for (const auto & bad : std::vector<id::Json>{
+      {{"relax_j13", true}}, {{"window_s", .19}}, {{"settle_s", .299}}})
+  {
+    auto invalid = cfg;
+    invalid.update(bad);
+    EXPECT_THROW(plan(invalid), std::invalid_argument);
+  }
+  for (double cap : {0., -1., double(NAN), double(INFINITY)}) {
+    seed.speed_cap = cap;
+    EXPECT_THROW(plan(cfg), std::invalid_argument);
+  }
+  seed.speed_cap = .5;
+  const auto normal = plan(cfg);
+  EXPECT_DOUBLE_EQ(normal.speed, .5);
+  EXPECT_LT(normal.summary["duration_s"], slow.summary["duration_s"]);
+  cfg["speed"] = .501;
+  EXPECT_THROW(plan(cfg), std::invalid_argument);
+  seed.speed_cap = 1.5;
+  cfg["speed"] = 1.001;
+  EXPECT_THROW(plan(cfg), std::invalid_argument);
+  cfg["speed"] = 1.;
+  EXPECT_DOUBLE_EQ(plan(cfg).speed, 1.);
+  seed.speed_cap = .12;
   const auto first = plan(good);
   EXPECT_EQ(first.summary["gravity_source"], "none");
   EXPECT_FALSE(first.summary.contains("gravity_beta"));
