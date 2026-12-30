@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "microros_stm32h723_bridge/friction_regression.hpp"
 #include "microros_stm32h723_bridge/identification_task.hpp"
+#include <chrono>
+#include <future>
 #include <gtest/gtest.h>
 #include "microros_stm32h723_bridge/identification_planner.hpp"
 
@@ -54,6 +56,68 @@ TEST(IdentificationPlanner, ValidatesBothTrajectoriesAtAllKnotsAndBetweenThem)
   EXPECT_THROW(planner.gravity(q, gi::kManagedHome, .02, false, true, .15, 10, 1), std::runtime_error);
 }
 }  // namespace
+
+TEST(IdentificationPlanner, WorkerRefreshesWholeSnapshotsWithinTheReferenceWatchdog)
+{
+  using Scene = moveit_msgs::msg::PlanningScene;
+  id::Planner planner(B601_MODEL, B601_CONFIG);
+  const auto q = gi::kCenters;
+  const auto leg = [&]() {
+      return planner.gravity(q, gi::kManagedHome, .02, false, true, .15, 10, 1);
+    };
+  // Preview runs on the executor. Each accepted goal starts a new worker
+  // with a cold per-thread collision geometry cache.
+  planner.scene(Scene{});
+  ASSERT_NO_THROW(leg());
+  Scene world;
+  auto & object = world.world.collision_objects.emplace_back();
+  object.id = "fixture";
+  object.header.frame_id = "base_link";
+  auto & box = object.primitives.emplace_back();
+  box.type = box.BOX;
+  box.dimensions = {3., 3., 2.};
+  auto & pose = object.primitive_poses.emplace_back();
+  pose.orientation.w = 1.;
+  pose.position.x = 4.;
+  for (const auto & snapshot : {Scene{}, world}) {
+    auto worker = std::async(std::launch::async, [&]() {
+        const auto start = std::chrono::steady_clock::now();
+        planner.scene(snapshot);
+        leg();
+        return std::chrono::steady_clock::now() - start;
+      });
+    const auto elapsed = std::chrono::duration<double>(worker.get()).count();
+    EXPECT_LT(elapsed, 2.0) << "seconds for the first leg with " <<
+      snapshot.world.collision_objects.size() << " external objects";
+  }
+
+  pose.position.x = 0.;
+  planner.scene(world);
+  EXPECT_THROW(leg(), std::runtime_error);
+  pose.position.x = 4.;
+  auto invalid = world;
+  auto & removal = invalid.world.collision_objects.emplace_back();
+  removal.operation = removal.REMOVE;
+  EXPECT_THROW(planner.scene(invalid), std::runtime_error);
+  EXPECT_THROW(leg(), std::runtime_error);  // No partial import of the clear snapshot.
+  planner.scene(world);
+  EXPECT_NO_THROW(leg());
+  pose.position.x = 0.;
+  planner.scene(world);
+  EXPECT_THROW(leg(), std::runtime_error);
+  planner.scene(Scene{});
+  EXPECT_NO_THROW(leg());
+  EXPECT_NO_THROW(planner.friction(q, .02, 2, "triple", 10));
+  const gi::ArmValues unsafe{.45, -1.1, -.35, .30, -.25, .35};
+  EXPECT_THROW(planner.gravity(q, unsafe, .02, false, true, .15, 10, 1), std::runtime_error);
+
+  Scene attached;
+  attached.robot_state.attached_collision_objects.emplace_back();
+  EXPECT_THROW(planner.scene(attached), std::runtime_error);
+  Scene octomap;
+  octomap.world.octomap.octomap.data.push_back(1);
+  EXPECT_THROW(planner.scene(octomap), std::runtime_error);
+}
 
 TEST(IdentificationPlanner, PairsByMeasuredPoseAndSpeedAndDropsReversalsAndTransients)
 {
