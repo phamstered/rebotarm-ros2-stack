@@ -24,22 +24,23 @@ struct Reversals
   static constexpr int64_t observation_ns = 2000000000LL;
   double low{}, high{};
   int direction{};
-  int64_t previous{}, last{}, inhibit_until{};
-  bool repeated{};
+  int64_t previous{}, last{}, inhibit_until{}, repeated_until{};
 
   bool observe(int64_t now, double q, bool first)
   {
     if (first) {low = high = q;}
     low = std::min(low, q);
     high = std::max(high, q);
-    const int next = direction <= 0 && q - low > PlateauObservation::drift ? 1 :
-      direction >= 0 && high - q > PlateauObservation::drift ? -1 : 0;
+    // Each full excursion restarts observation, even in the same direction.
+    // Keep alternating directions separate from successive one-way steps.
+    const int next = q - low > PlateauObservation::drift ? 1 :
+      high - q > PlateauObservation::drift ? -1 : 0;
     if (next) {
-      // Cover the quiet gap between successive legs from the first displacement,
-      // but only diagnose repeated motion after three alternating excursions.
-      repeated = previous && now - previous <= 3000000000LL;
       inhibit_until = now + observation_ns;
-      previous = last;
+      if (next != direction) {
+        if (previous && now - previous <= 3000000000LL) {repeated_until = inhibit_until;}
+        previous = last;
+      }
       last = now;
       direction = next;
       low = high = q;
@@ -101,7 +102,7 @@ struct StartCheck
         const auto saved = leg;
         leg = {};
         leg.inhibit_until = saved.inhibit_until;
-        leg.repeated = saved.repeated;
+        leg.repeated_until = saved.repeated_until;
       }
       last = 0;
     }
@@ -115,7 +116,7 @@ struct StartCheck
       const auto q = r.position[j];
       const auto v = std::abs(r.velocity[j]);
       if (legs[j].observe(now, q, !last)) {
-        if (legs[j].repeated) {reversing = j + 1;} else {observing = j + 1;}
+        if (now < legs[j].repeated_until) {reversing = j + 1;} else {observing = j + 1;}
       }
       low[j] = std::min(low[j], q);
       high[j] = std::max(high[j], q);
