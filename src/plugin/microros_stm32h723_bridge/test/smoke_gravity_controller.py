@@ -40,6 +40,7 @@ class Peer(fixture.Peer):
     feedback_paused = False
     pos_vel_gravity = False
     measured = False
+    measured_j123 = False
 
     def prepare_sensor(self):
         # The POS_VEL command has no effort. Independently synthesize sensor
@@ -86,7 +87,8 @@ class Peer(fixture.Peer):
 
 
 def settings(peer):
-    return dict(drive='POS_VEL' if peer.pos_vel_gravity else 'MIT',
+    return dict(**({'sampling_policy': 'measured_j123'} if peer.measured_j123 else {}),
+                drive='POS_VEL' if peer.pos_vel_gravity else 'MIT',
                 profile='wide' if peer.wide else 'standard', joint_mask=30, pose_count=peer.count,
                 relax_j13=peer.measured, window_s=.2, settle_s=.25, speed=min(.15, peer.speed_limit),
                 max_effort_nm=10., timeout_ms=250.)
@@ -382,7 +384,9 @@ def main(gravity_test=exercise, friction_test=check_friction, speed_limit=.2):
     parser.add_argument('--home-start', action='store_true',
                         help='start wide gravity near HOME, add --wide to run the selected 12 or 24 poses')
     parser.add_argument('--preset', choices=['gravity', 'gravity_pos_vel', 'friction'], default='gravity')
-    parser.add_argument('--measured', action='store_true', help='standard MIT with J1/J3 offsets')
+    sampling = parser.add_mutually_exclusive_group()
+    sampling.add_argument('--measured-j123', action='store_true', help='MIT measured sampling with J1–J3 offsets')
+    sampling.add_argument('--measured', action='store_true', help='standard MIT with J1/J3 offsets')
     shutdown_case = parser.add_mutually_exclusive_group()
     shutdown_case.add_argument('--reset', action='store_true', help='only exercise simulated gravity reset cleanup')
     shutdown_case.add_argument('--return-after-timeout', action='store_true')
@@ -390,8 +394,8 @@ def main(gravity_test=exercise, friction_test=check_friction, speed_limit=.2):
     if (args.reset or args.return_after_timeout) and (
             args.preset == 'friction' or args.full or args.wide or args.home_start):
         parser.error('shutdown tests require a standard gravity preset')
-    if args.measured and (args.preset != 'gravity' or args.wide or args.home_start or not args.full):
-        parser.error('--measured requires --full and standard MIT gravity')
+    if (args.measured or args.measured_j123) and (args.preset != 'gravity' or args.wide or args.home_start or not args.full):
+        parser.error('measured sampling requires --full and standard MIT gravity')
     if args.preset == 'friction' and (args.full or args.wide or args.home_start):
         parser.error('--wide, --home-start and --full apply only to gravity')
     rclpy.init()
@@ -399,6 +403,7 @@ def main(gravity_test=exercise, friction_test=check_friction, speed_limit=.2):
     peer.wide = args.wide or args.home_start
     peer.pos_vel_gravity = args.preset == 'gravity_pos_vel'
     peer.measured = args.measured
+    peer.measured_j123 = args.measured_j123
     peer.count = args.poses
     peer.speed_limit = speed_limit
     peer.prepare_sensor()

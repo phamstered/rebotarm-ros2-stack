@@ -43,6 +43,13 @@ TEST(IdentificationPlanner, ValidatesBothTrajectoriesAtAllKnotsAndBetweenThem)
   EXPECT_THROW(planner.friction(q, .02, 0, "invalid", 10), std::invalid_argument);
   EXPECT_THROW(planner.friction(q, .1, 0, "triple", 10), std::invalid_argument);
   EXPECT_THROW(planner.friction(q, .02, 2, "triple", 1), std::runtime_error);
+  const gi::ArmValues third{.40875149, -1.07862186, -.74444962, .27981186, -.24700546, .34008503};
+  EXPECT_GE(planner.check_sample(third, .02, 3), 80);
+  EXPECT_THROW(planner.check_sample(unsafe, .02, 3), std::runtime_error);
+  EXPECT_THROW(planner.check_sample(third, NAN, 3), std::invalid_argument);
+  auto invalid = third;
+  invalid[2] = .1;
+  EXPECT_THROW(planner.check_sample(invalid, .02, 3), std::invalid_argument);
   moveit_msgs::msg::PlanningScene world;
   auto & obstacle = world.world.collision_objects.emplace_back();
   obstacle.id = "blocking";
@@ -52,6 +59,7 @@ TEST(IdentificationPlanner, ValidatesBothTrajectoriesAtAllKnotsAndBetweenThem)
   box.dimensions = {3, 3, 2};
   obstacle.primitive_poses.emplace_back().orientation.w = 1;
   planner.scene(world);
+  EXPECT_THROW(planner.check_sample(third, .02, 3), std::runtime_error);
   EXPECT_THROW(planner.friction(q, .02, 2, "triple", 10), std::runtime_error);
   EXPECT_THROW(planner.gravity(q, gi::kManagedHome, .02, false, true, .15, 10, 1), std::runtime_error);
 }
@@ -199,6 +207,27 @@ TEST(IdentificationTasks, PinsTheGravitySourceAndParametersActuallyUsedWhileSwee
     seed, false, state.model_id);
   EXPECT_EQ(gravity.summary["gravity_source"], "urdf");
   EXPECT_FALSE(gravity.summary.contains("gravity_beta"));
+  EXPECT_FALSE(gravity.summary.contains("tolerance_by_joint_rad"));
+  EXPECT_EQ(gravity.trace_mode(), gi::kManaged);
+  id::Json measured{{"drive", "MIT"}, {"sampling_policy", "measured_j123"}};
+  const auto plan = id::plan_task(planner, "gravity", measured, seed, false, state.model_id);
+  EXPECT_EQ(plan.trace_mode(), gi::kManagedMeasuredJ123);
+  EXPECT_EQ(plan.summary["settings"], measured);
+  EXPECT_EQ(plan.summary["tolerance_by_joint_rad"], (id::Json{.055, .040, .065, .03, .03, .03}));
+  EXPECT_EQ(plan.poses, gravity.poses);
+  auto friction = measured;
+  friction["axis"] = 1;
+  EXPECT_THROW(id::plan_task(planner, "friction", friction, seed, false, state.model_id),
+    std::invalid_argument);
+  for (const auto & bad : std::vector<id::Json>{
+      {{"sampling_policy", nullptr}}, {{"sampling_policy", "auto"}}, {{"profile", "wide"}},
+      {{"relax_j13", true}}, {{"tolerance_by_joint_rad", {.08, .08, .08, .08, .08, .08}}}})
+  {
+    auto spec = measured;
+    spec.update(bad);
+    EXPECT_THROW(id::plan_task(planner, "gravity", spec, seed, false, state.model_id),
+      std::invalid_argument);
+  }
   state.beta.fill(0.);
   state.learned = false;
   ++state.revision;
@@ -229,6 +258,7 @@ TEST(IdentificationTasks, RestrictsClientInputsAndPinsPreviewToActualPoseAndSess
       {{"pose_count", 16}}, {{"pose_count", 12.1}}, {{"joint_mask", 127}}, {{"joint_mask", 0}},
       {{"speed", .13}}, {{"speed", 0}}, {{"speed", "0.1"}}, {{"drive", "MIT"}},
       {{"timeout_ms", 251}}, {{"max_effort_nm", 29}}, {{"window_s", .01}}, {{"settle_s", -.1}},
+      {{"sampling_policy", "measured_j123"}},
       {{"relax_j13", true}}, {{"profile", "third-party"}}, {{"joint_mask", 31}},
       {{"pose_set_id", {"TABLE_Z0_V1"}}}, {{"mode", 9}}, {{"hot_reload", true}},
       {{"target", {0, 0, 0, 0, 0, 0}}}, {{"axis", 1}}})

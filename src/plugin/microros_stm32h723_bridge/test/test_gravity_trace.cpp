@@ -177,6 +177,21 @@ TEST_F(GravityTrace, DistinguishesVelocityLimitsFromFeedforward)
   EXPECT_NE(read().find(review_note(0, 5)), std::string::npos);
 }
 
+TEST_F(GravityTrace, MeasuredJ123RecordsThePolicyAndReviewedAxes)
+{
+  auto recorder = make();
+  ASSERT_TRUE(recorder);
+  goal.mode = kManagedMeasuredJ123;
+  recorder->start(goal);
+  recorder->event("captured", 4, nullptr, review_note(4, 7).c_str());
+  recorder->finish("failed", "later failure");
+  recorder.reset();
+  const auto text = read();
+  EXPECT_NE(text.find("\"sampling_policy\":\"measured_j123\""), std::string::npos);
+  EXPECT_NE(text.find("\"tolerance_by_joint_rad\":[0.055"), std::string::npos);
+  EXPECT_NE(text.find(review_note(4, 7)), std::string::npos);
+}
+
 TEST_F(GravityTrace, OverflowAcrossGoalsIsBoundedAndReported)
 {
   auto recorder = make();

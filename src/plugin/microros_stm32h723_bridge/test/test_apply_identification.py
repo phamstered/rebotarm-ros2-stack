@@ -219,6 +219,42 @@ def test_gravity_checks_all_folds_and_pose_records():
     assert app.parameters(data, app.JOINTS, True)[1]['gravity_enabled']
 
 
+def test_measured_j123_requires_exact_limits_review_bits_and_checked_clearance():
+    def measured():
+        data = report()
+        data['preview']['settings'].update(sampling_policy='measured_j123')
+        data['preview']['tolerance_by_joint_rad'] = [.055, .04, .065, .03, .03, .03]
+        for window in data['windows']:
+            window.update(min_sample_clearance_mm=80)
+        data.update(review_poses=[1])
+        data['windows'][0].update(review_mask=7, position=[.051, -.022074, .06555, .01, .01, .01])
+        return data
+
+    assert app.parameters(measured(), app.JOINTS, True)[1]['gravity_enabled']
+    for mutate in (
+        lambda r: r['windows'][0].update(review_mask=5),
+        lambda r: r['windows'][0].update(review_mask=15),
+        lambda r: r['windows'][0].update(position=[.01, .050001, .01, .01, .01, .01]),
+        lambda r: r['windows'][0].update(position=[.01, .01, .075001, .01, .01, .01]),
+        lambda r: r['windows'][0].update(min_sample_clearance_mm=79.99),
+        lambda r: r['windows'][0].pop('min_sample_clearance_mm'),
+        lambda r: r['preview'].pop('tolerance_by_joint_rad'),
+        lambda r: r['preview'].update(tolerance_by_joint_rad=[.1]*6),
+        lambda r: r['preview']['settings'].update(profile='wide'),
+        lambda r: r['preview']['settings'].update(sampling_policy=None),
+        lambda r: r['preview']['settings'].update(relax_j13=True),
+        lambda r: r['preview']['settings'].pop('sampling_policy'),
+    ):
+        data = measured()
+        mutate(data)
+        with pytest.raises(ValueError):
+            app.parameters(data, app.JOINTS, True)
+    data = report('friction')
+    data['preview']['settings'].update(sampling_policy='measured_j123')
+    with pytest.raises(ValueError):
+        app.parameters(data, ['joint2'], True)
+
+
 def test_friction_v1_is_preview_only_and_v2_checks_the_measurement_and_robot():
     data = report('friction')
     legacy = {**data, 'schema': 'rebotarm.identification.v1'}

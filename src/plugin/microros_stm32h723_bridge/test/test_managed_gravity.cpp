@@ -170,7 +170,7 @@ TEST(ManagedGravity, ArrivalReportsEveryOutOfBandJointAndOneBasedPose)
 
 TEST(ManagedGravity, MeasuredAppliesOnlyToJ1J3AndReviewPersistsAcrossSamples)
 {
-  gi::PoseError e{{}, {}, .03, true};
+  gi::PoseError e{{}, {}, .03, gi::Sampling::RelaxJ13};
   for (size_t i = 0; i < 6; ++i) {
     const bool selected = i == 0 || i == 2;
     e.measured.fill(0);
@@ -193,7 +193,7 @@ TEST(ManagedGravity, MeasuredAppliesOnlyToJ1J3AndReviewPersistsAcrossSamples)
     measured[0] = q.first;
     measured[2] = q.second;
     gi::PoseError strict{measured, target, .03};
-    gi::PoseError relaxed{measured, target, .03, true};
+    gi::PoseError relaxed{measured, target, .03, gi::Sampling::RelaxJ13};
     gi::Capture capture;
     EXPECT_FALSE(capture.at_pose(strict, 0, false));
     EXPECT_TRUE(capture.at_pose(relaxed, 0, false));
@@ -213,5 +213,63 @@ TEST(ManagedGravity, MeasuredAppliesOnlyToJ1J3AndReviewPersistsAcrossSamples)
     capture = {};
     relaxed.measured[2] = target[2] + .100001;
     EXPECT_THROW(capture.at_pose(relaxed, 0, false), std::runtime_error);
+  }
+}
+
+TEST(ManagedGravity, MeasuredJ123BoundsBothSignsWithoutChangingTheOtherAxes)
+{
+  gi::PoseError e{{}, {}, .03, gi::Sampling::MeasuredJ123};
+  const gi::ArmValues limits{.055, .040, .065, .030, .030, .030};
+  EXPECT_EQ(e.limits(), limits);
+  for (size_t j = 0; j < 6; ++j) {
+    for (const double sign : {-1., 1.}) {
+      e.measured = {};
+      e.measured[j] = sign * limits[j];
+      EXPECT_TRUE(e.within());
+      EXPECT_EQ(e.review_mask(), j < 3 ? 1u << j : 0);
+      e.measured[j] += sign * 1e-6;
+      EXPECT_FALSE(e.within());
+      gi::Capture waiting;
+      EXPECT_FALSE(waiting.at_pose(e, 2, false));
+      EXPECT_THROW(waiting.at_pose(e, 2, true), std::runtime_error);
+      waiting.first = 1;
+      EXPECT_THROW(waiting.at_pose(e, 2, false), std::runtime_error);
+      e.measured[j] = NAN;
+      EXPECT_THROW(e.maximum(), std::runtime_error);
+    }
+  }
+  EXPECT_EQ(gi::review_note(4, 2), "第 5 姿 J2 超过 0.030 rad，待复核");
+  EXPECT_EQ(gi::review_note(4, 7), "第 5 姿 J1、J2、J3 超过 0.030 rad，待复核");
+}
+
+TEST(ManagedGravity, RecordedThirdAndFifthHoldsStillRequireFreshStillSamples)
+{
+  const auto poses = gi::gravity_poses(gi::kCenters, gi::kAmplitudes, nullptr);
+  for (const size_t index : {2u, 4u}) {
+    gi::Reading r{};
+    r.position = index == 2 ?
+      gi::ArmValues{.40875149, -1.07862186, -.74444962, .27981186, -.24700546, .34008503} :
+      gi::ArmValues{.40875149, -.33207417, -1.2155714, .27981186, .23594284, -.34161091};
+    gi::PoseError err{r.position, poses[index], .03, gi::Sampling::RelaxJ13};
+    gi::Capture cap;
+    EXPECT_FALSE(cap.at_pose(err, index, false));
+    EXPECT_THROW(cap.at_pose(err, index, true), std::runtime_error);
+    err.sampling = gi::Sampling::MeasuredJ123;
+    ASSERT_TRUE(cap.at_pose(err, index, false));
+    EXPECT_EQ(err.review_mask(), index == 2 ? 5 : 7);
+    EXPECT_TRUE(gi::ready_for_next(err, r.position, {}, .02, .01));
+    auto shifted = r.position;
+    shifted[1] += .011;
+    EXPECT_FALSE(gi::ready_for_next(err, shifted, {}, .02, .01));
+    for (int i = 0; i <= 260; ++i) {
+      r.stamp = 1 + i * .01;
+      r.velocity[2] = i < 10 ? .020001 : .007326;
+      EXPECT_EQ(cap.append(r, .02, .01, 1.5, 1.), i == 260);
+    }
+    ASSERT_EQ(cap.samples.size(), 101u);
+    EXPECT_EQ(cap.samples.front().position, r.position);
+    r.stamp += .01;
+    r.velocity[2] = .020001;
+    EXPECT_THROW(cap.append(r, .02, .01, 1.5, 1.), std::runtime_error);
   }
 }

@@ -12,6 +12,9 @@ constexpr uint8_t kManagedWide = 5;
 constexpr uint8_t kManagedMeasured = 6;
 constexpr uint8_t kManagedPosVel = 7;
 constexpr uint8_t kManagedPosVelWide = 8;
+constexpr uint8_t kManagedMeasuredJ123 = 9;
+
+enum class Sampling {Strict, RelaxJ13, MeasuredJ123};
 constexpr double kMeasuredTolerance = .055;
 
 constexpr bool pos_vel_profile(uint32_t mode)

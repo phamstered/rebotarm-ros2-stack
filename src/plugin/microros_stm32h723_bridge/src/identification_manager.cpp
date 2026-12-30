@@ -715,6 +715,14 @@ struct IdentificationManager::Impl
     uint8_t review = 0;
     task.count = 0;
     feedback(task, "WAIT_ARRIVAL", gi::PHASE_HOLD_SETTLE);
+    const bool measured = p.sampling == gi::Sampling::MeasuredJ123;
+    double sample_clearance = INFINITY;
+    if (measured && refresh_world() != p.live_scene) {
+      throw std::runtime_error("实测采样前规划场景来源已变化");
+    }
+    // Refresh time counts against arrival. Drain older frames through next()
+    // for safety and recording, without awarding them settling credit.
+    const auto eligible_after = measured ? Clock::now() : boundary;
     while (true) {
       const auto f = next(task, false, true);
       struct WindowRecord {
@@ -728,22 +736,25 @@ struct IdentificationManager::Impl
         }
         ~WindowRecord() {commit();}
       } record{task, f.sample};
-      if (f.received <= boundary) {continue;}
+      if (f.received <= eligible_after) {continue;}
       const auto & r = f.sample;
       const auto now = Clock::now();
       if (now > timeout) {throw std::runtime_error("静稳或采样超时");}
-      gi::PoseError err{r.position, task.target(), .03, p.relaxed};
+      gi::PoseError err{r.position, task.target(), .03, p.sampling};
       if (!window.at_pose(err, task.pose, now >= arrival)) {
         task.quiet = 0;
         feedback(task, "WAIT_ARRIVAL", gi::PHASE_HOLD_SETTLE, err.detail(task.pose));
         continue;
       }
+      const double clearance = measured ?
+        planner->check_sample(r.position, f.gripper, task.pose + 1) : INFINITY;
       const bool complete = window.append(r, .02, .01, p.settle, p.window);
       task.quiet = window.quiet_since ? std::min(p.settle, r.stamp - window.quiet_since) : 0.;
       task.count = window.samples.size();
       if (window.first) {
         record.phase = gi::PHASE_CAPTURING;
         ++task.selected;
+        sample_clearance = std::min(sample_clearance, clearance);
         review |= err.review_mask();
         feedback(task, "CAPTURING", gi::PHASE_CAPTURING, gi::review_note(task.pose, err.review_mask()));
       } else {
@@ -764,6 +775,7 @@ struct IdentificationManager::Impl
         {"last_ns", std::to_string(window.samples.back().source_ns)},
         {"position", mean}, {"measured_effort_nm", data.measured},
         {"nominal_effort_nm", data.nominal}, {"review_mask", review}});
+      if (measured) {task.windows_used.back()["min_sample_clearance_mm"] = sample_clearance;}
       if (review) {
         task.relaxed.push_back(task.pose + 1);
         task.review_notes += " " + gi::review_note(task.pose, review);
@@ -863,7 +875,7 @@ struct IdentificationManager::Impl
       fence(task, Clock::now());
       if (i == 0) {p.verify(task.frame);}
       else {
-        gi::PoseError previous{task.frame.sample.position, p.poses[i - 1], .03, p.relaxed};
+        gi::PoseError previous{task.frame.sample.position, p.poses[i - 1], .03, p.sampling};
         if (!gi::ready_for_next(previous, task.previous_mean, task.frame.sample.velocity, .02, .01)) {
           throw std::runtime_error("上一姿态已发生偏移或尚未停稳");
         }
