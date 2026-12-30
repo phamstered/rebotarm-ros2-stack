@@ -62,7 +62,10 @@ moveit::core::RobotModelPtr load_model(const std::string & physical, const std::
 struct Planner::Impl
 {
   moveit::core::RobotModelPtr robot;
-  planning_scene::PlanningScenePtr scene;
+  // Build the immutable collision geometry once, before the first goal.
+  // A new task thread must never rebuild the mesh BVHs inside the watchdog.
+  planning_scene::PlanningSceneConstPtr base;
+  planning_scene::PlanningSceneConstPtr scene;
 };
 
 Planner::Planner(const std::string & physical, const std::string & config)
@@ -73,7 +76,8 @@ Planner::Planner(const std::string & physical, const std::string & config)
   const auto * arm = impl_->robot->getJointModelGroup("arm");
   const std::vector<std::string> names{"joint1", "joint2", "joint3", "joint4", "joint5", "joint6"};
   if (!arm || arm->getVariableNames() != names) {throw std::runtime_error("MoveIt 六轴顺序错误");}
-  scene(moveit_msgs::msg::PlanningScene{});
+  impl_->base = std::make_shared<planning_scene::PlanningScene>(impl_->robot);
+  impl_->scene = impl_->base;
   gravity_.initialize(physical, names);
   for (std::size_t j = 0; j < 6; ++j) {
     const auto bounds = gravity_.revolute_limits(j);
@@ -89,10 +93,16 @@ void Planner::scene(const moveit_msgs::msg::PlanningScene & world)
   if (!world.robot_state.attached_collision_objects.empty()) {
     throw std::runtime_error("检测到附加物体，请先核对负载与几何");
   }
-  auto current = std::make_shared<planning_scene::PlanningScene>(impl_->robot);
   if (!world.world.octomap.octomap.data.empty()) {
     throw std::runtime_error("当前场景包含动态占据地图，禁止使用静态辨识路径");
   }
+  // Each reply is a complete snapshot. Always branch from the empty world,
+  // never from the previous reply or a partially imported object list.
+  if (world.world.collision_objects.empty()) {
+    impl_->scene = impl_->base;
+    return;
+  }
+  auto current = impl_->base->diff();
   for (const auto & object : world.world.collision_objects) {
     if (object.operation != object.ADD || !current->processCollisionObjectMsg(object)) {
       throw std::runtime_error("不能核验规划场景中的障碍物 " + object.id);
