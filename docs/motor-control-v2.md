@@ -44,9 +44,10 @@ HOLD/TRACK/RETURN/DISABLE。驱动模式不追加到 V1。
 | V2 `JointCommandV2` | `/stm32/joint_commands_v2` | 仅 POS_VEL；HOLD/TRACK，7 轴位置和逐轴正值速度上限 |
 | `MotorControlStatus` | `/stm32/motor_control_status` | 运行身份、实际模式读回、选中/使能/验证/支持掩码、事务、拒绝原因和故障 |
 | `MotorControl` 服务 | `/stm32/motor_control` | CONFIGURE / ACQUIRE / RELEASE / CANCEL |
+| `ReadMotorParameters` 服务 | `/stm32/read_motor_parameters` | 失能时按固定清单读取七轴驱动参数 |
 
 自定义 V1 `command_topic` 时，V2 命令名为 `command_topic + "_v2"`，状态和服务名取
-其父命名空间加 `/motor_control_status`、`/motor_control`。例如模拟器默认使用
+其父命名空间加 `/motor_control_status`、`/motor_control`、`/read_motor_parameters`。例如模拟器默认使用
 `/posvel_test/joint_commands`，不会连接生产 `/stm32` 端点。
 
 V2 用 `boot_id + control_epoch + source_id + lease_id` 约束周期帧；每帧有共享的
@@ -71,6 +72,30 @@ DISABLE 撤销 lease，故障 11 下仍可请求关闭输出，但不能清除�
 不能解释为一定关闭输出；停止结果仍以反馈为准。
 [配套固件 #57](https://github.com/phamstered/rebotarm-executor/pull/57) 将 ACQUIRE 后的首帧窗口从 500 ms 调整为 2000 ms，仅适用于尚未接收合法 V2 帧且七轴持续有新鲜关闭证明的阶段。证明失效或窗口到期即撤销空闲租约，重复 ACQUIRE 不能延长原期限。旧版仍可能是 500 ms，单看协议 v4 无法区分。
 第一帧受理后仍使用 100 ms 指令超时（HOLD 也需要持续刷新）。空闲 lease 到期不会使能输出。
+
+## 七轴驱动参数快照
+
+`microros_stm32h723_bridge/srv/ReadMotorParameters` 使用默认可靠服务 QoS。普通固件提供服务，Jetson Bridge 负责异步轮询。ROS 2 控制插件没有新增周期任务。单轴台架、旧固件或未提供该服务的模拟器不会产生七轴快照。原有 V1、V2 消息、模式切换和租约协议保持不变。
+
+1. 读取新鲜的 `MotorControlStatus`，确认 `mode=3`、无使能轴、无租约、无故障且未切换模式。驱动实物须有可靠支撑。服务不会代发 DISABLE，固件另行核验七轴真实、停机后且不超过 100 ms 的失能反馈。上电后的首次读取不产生 V1 停机证明。
+2. 第一次请求使用新生成的非零 `uint64 snapshot_id`，并填入 `boot_id`、`control_epoch` 和 `command_sequence`（来自 `last_command_sequence`）。`page=0` 启动一次固定扫描。请求不接受 RID、关节掩码、控制命令或待写数值。
+3. 保留身份字段，轮询 `page=1`。`PENDING` 表示尚在采集。`READY` 后按页读到 `page=7`，页号对应 joint1 到 joint7。每页检查响应回显、`duration_ms` 和完整 RID 顺序。采集期间客户端轮询间隔须小于 1.2 秒，整轮上限 6 秒，完成页最多保留 8 秒。页读取不会重发 CAN。`BUSY`、`NOT_DISABLED`、`STALE`、`INVALID`、`ABORTED` 都终止当前请求，禁止拼接不同快照。
+4. 每页 24 项，`register_ids`、`results`、`raw_values` 按相同下标排列。结果为 `OK=1`、`TIMEOUT=2`、`TX_ERROR=3`、`NONFINITE=4`。只有 OK 可作数值使用，真实零值有效。超时和发送失败的占位字为零，非有限值保留原始位。
+
+| RID（按返回顺序） | 参数 | 原始字解释 |
+| --- | --- | --- |
+| 4, 5, 6 | ACC, DEC, MAX_SPD | float32 |
+| 7, 8, 9 | MST_ID, ESC_ID, TIMEOUT | uint32 |
+| 11, 12 | Damp, Inertia | float32 |
+| 13, 14 | hw_ver, sw_ver | uint32 |
+| 20, 21, 22, 23, 24 | Gr, PMAX, VMAX, TMAX, I_BW | float32 |
+| 25, 26, 27, 28 | KP_ASR, KI_ASR, KP_APR, KI_APR | float32 |
+| 31, 32, 33, 34 | Deta, V_BW, IQ_c1, VL_c1 | float32 |
+| 36 | sub_ver | uint32 |
+
+保留 CAN 小端原始字，float32 按位重解释。不同固件对 ACC、DEC 的单位和 Deta 的支持可能不同，不按输出轴单位推算。每项在不同时间读回，不能用作同一时刻的运动反馈。
+
+按[构建说明](./build-run.md)重新构建并加载该包后再编译上位机 Bridge。`ros2 interface show microros_stm32h723_bridge/srv/ReadMotorParameters` 可检查本机接口。`ros2 service type /stm32/read_motor_parameters` 用于核对服务发现。`test_motor_parameters` 用实际 Humble 序列化检查大小、身份和位模式，配套 Bridge 使用隔离命名空间和模拟服务验证七轴汇总。
 
 ## MIT 生命周期准入
 
