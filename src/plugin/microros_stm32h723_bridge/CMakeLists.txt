@@ -67,6 +67,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/JointCommandV2.msg"
   "msg/MotorControlStatus.msg"
   "srv/MotorControl.srv"
+  "srv/ReadMotorParameters.srv"
   "srv/PrepareTrajectoryDrive.srv"
   "srv/PrepareGravityRelease.srv"
   "msg/VlaJointChunk.msg"
@@ -243,6 +244,7 @@ if(BUILD_TESTING)
   set_tests_properties(jtc_endpoint_tolerance PROPERTIES TIMEOUT 120
     ENVIRONMENT "ROS_DOMAIN_ID=232;ROS_LOCALHOST_ONLY=1;FASTRTPS_DEFAULT_PROFILES_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../../joint_state_relay/config/fastdds_udp.xml"
     RUN_SERIAL TRUE)
+  ament_add_pytest_test(test_motor_parameters test/test_motor_parameters.py)
   ament_add_pytest_test(test_motor_control_sim test/test_motor_control_sim.py)
   ament_add_pytest_test(test_motor_control_v2_ros test/test_motor_control_v2_ros.py
     ENV ROS_DOMAIN_ID=219 ROS_LOCALHOST_ONLY=1 TIMEOUT 40)

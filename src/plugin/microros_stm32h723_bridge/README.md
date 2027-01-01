@@ -24,6 +24,11 @@ See [gravity identification](../../../docs/gravity-identification.md),
 [friction and runtime compensation](../../../docs/identification-compensation.md)
 and [upgrading the action interfaces](../../../docs/build-run.md).
 
+`ReadMotorParameters.srv` defines the optional [seven-axis snapshot](../../../docs/motor-control-v2.md#七轴驱动参数快照).
+The STM32 serves the requests. The desktop Bridge polls the fixed-size replies.
+The hardware plugin neither polls registers nor changes the active control loop for this diagnostic.
+Rebuild and source this overlay before building the Bridge.
+
 The package also generates independent `JointCommandV2`, `MotorControlStatus`,
 and `MotorControl` interfaces for POS_VEL tasks. Managed trajectory sessions select
 MIT or POS_VEL explicitly; each write requires fresh matching mode and ownership

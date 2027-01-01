@@ -1,0 +1,33 @@
+# A fresh nonzero client nonce. Bind every call to one MotorControlStatus.
+uint64 snapshot_id
+uint64 boot_id
+uint32 control_epoch
+uint32 command_sequence
+# 0 starts a fixed, read-only seven-axis scan. 1..7 fetch a completed joint.
+uint8 page
+---
+uint8 PENDING=1
+uint8 READY=2
+uint8 BUSY=3
+uint8 NOT_DISABLED=4
+uint8 STALE=5
+uint8 INVALID=6
+uint8 ABORTED=7
+uint8 state
+uint64 snapshot_id
+uint64 boot_id
+uint32 control_epoch
+uint32 command_sequence
+uint8 page
+# From first admission to final result, MCU monotonic time.
+uint32 duration_ms
+# Only READY has a payload. Ordered RIDs and exact little-endian CAN words.
+# 4,5,6,7,8,9,11,12,13,14,20,21,22,23,24,25,26,27,28,31,32,33,34,36
+# uint32: 7,8,9,13,14,36. All others are IEEE-754 binary32.
+uint8 OK=1
+uint8 TIMEOUT=2
+uint8 TX_ERROR=3
+uint8 NONFINITE=4
+uint8[24] register_ids
+uint8[24] results
+uint32[24] raw_values

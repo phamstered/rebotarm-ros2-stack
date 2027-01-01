@@ -20,6 +20,8 @@ The [headless Runtime](docs/runtime.md) runs perception, task admission, motion 
 
 同一受管会话在 MIT 与 POS_VEL 间切换时，可复用 Controller Manager。确认支撑、停稳和关闭输出后，重建控制器并重新取得驱动身份。首次启动、同模式重建和轴组变更仍使用独立 launch。详见[模式切换状态机](docs/trajectory-session.md)和[服务超时处理](docs/trajectory-scheduling.md)。
 
+[七轴驱动参数快照](docs/motor-control-v2.md#七轴驱动参数快照)通过独立的 `ReadMotorParameters` 服务逐轴读取位置环、速度环、加减速、滤波和版本等参数。采集前须确认机械臂已有可靠支撑且七轴失能。采集不会请求停机、接管控制或写入寄存器。
+
 ## 重力与摩擦力辨识
 
 先使用普通七轴受管轨迹。在各自面板启动服务、预览并确认单次运动。两项 ActionServer 独立启停，任务互斥。普通 JTC 逐段执行，不需要专用控制模式。启动服务不发运动命令。
